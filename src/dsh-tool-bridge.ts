@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type ToolsService from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 
 /** The MCP server name Claude sees: the bridged tools read `mcp__dsh__<name>`. */
@@ -14,21 +16,10 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  this bridge nothing could register one for a Claude session. */
 export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = ['sentinel_watch', 'sentinel_list', 'sentinel_cancel']
 
-/** The parts of the Host's tool registry the bridge uses, as
- *  `@deepseek-ai/dsh-tools` 0.2.3 declares them (`lib/types/executor.d.ts`).
- *  `execute` takes a batch of raw model calls, `arguments` as JSON text. The
- *  0.1.7 dev dependency still declares a single-call `execute`; typing the
- *  bridge from it made every bridged call fail on the 0.2.3 Host. */
-export interface DshToolRegistry {
-  schemas(scope?: Agent): readonly { name: string; description?: string; parameters?: unknown }[]
-  execute(input: {
-    readonly calls: readonly { type: 'tool-call'; id: string; name: string; arguments: string }[]
-    readonly signal: AbortSignal
-    readonly agent?: Agent
-  }): Promise<{
-    readonly results: readonly { readonly callId: string; readonly result: { readonly isError?: boolean; readonly content: readonly unknown[] } }[]
-  }>
-}
+/** The parts of the Host's tool registry the bridge uses, typed from the
+ *  Host package. `execute` takes a batch of raw model calls; a hand-written
+ *  single-call shape here once made every bridged call fail on the Host. */
+export type DshToolRegistry = Pick<ToolsService, 'schemas' | 'execute'>
 
 type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
@@ -104,7 +95,7 @@ export function bridgedDshTools(
           return { isError: true, content: [{ type: 'text', text: 'The DSH session behind this Claude session is not available.' }] }
         }
         const signal = (extra as { signal?: AbortSignal } | undefined)?.signal ?? new AbortController().signal
-        const id = randomUUID()
+        const id = randomUUID() as ToolCallId
         const batch = await registry.execute({
           calls: [{ type: 'tool-call', id, name: schema.name, arguments: JSON.stringify(args) }],
           signal,
