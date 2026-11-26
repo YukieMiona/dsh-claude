@@ -15,14 +15,17 @@ import { closeSync, openSync, readSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import type { JobHandle, JobOutcome, JobRegistry, JobSourceRead } from '@deepseek-ai/dsh-jobs'
 
-declare module '@deepseek-ai/dsh-jobs/view' {
+// The registry treats a kind as an opaque id. DSH 0.2.3 declares `bash`,
+// `pwsh`, `pty-send` and `workflow`; this plugin adds the two it starts.
+declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
+    subagent: 'subagent'
     claude: 'claude'
   }
 }
 
 export type ClaudeHostJobStatus = 'completed' | 'failed' | 'stopped' | 'killed'
-/** `bash` and `subagent` are the Host's own kinds; `claude` covers the rest (workflows). */
+/** `bash` is the Host's own kind; `subagent` and `claude` (the rest, such as workflows) are this plugin's. */
 export type ClaudeHostJobKind = 'bash' | 'subagent' | 'claude'
 
 export function hostJobKind(taskType: string | undefined): ClaudeHostJobKind {
