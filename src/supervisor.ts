@@ -393,6 +393,11 @@ interface SupervisorEntry {
   pump: Promise<void>
 }
 
+/** The folder a session's CLI runs in. */
+function agentCwd(agent: Agent): string {
+  return agent.session.header.cwd ?? process.cwd()
+}
+
 function abortFailure(): Error {
   const error = new Error('Claude Code turn aborted')
   error.name = 'AbortError'
@@ -645,6 +650,10 @@ export class ClaudeSupervisor {
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
   readonly #dshTools: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
   readonly #contextWindows = new Map<string, number>()
+  /** The last slash-command catalog read in each working folder, and the
+   *  request in flight for a folder with no catalog yet. */
+  readonly #commandCatalogs = new Map<string, readonly SlashCommand[]>()
+  readonly #catalogRequests = new Map<string, Promise<readonly SlashCommand[]>>()
   #disposed = false
   #admissionGate: Promise<void> = Promise.resolve()
   /** FIFO user turns live outside the gate while capacity-blocked, so
@@ -709,8 +718,31 @@ export class ClaudeSupervisor {
     }))
   }
 
+  /** The slash commands for a session.
+   *
+   *  Each request for a session without a process starts and resumes a CLI.
+   *  After a plugin reload every loaded Claude session asks at once, so on
+   *  2026-11-25 this started 20 processes in 6 minutes. The catalog depends on
+   *  the working folder (project commands and skills), not on the session, so
+   *  a session without a process takes the catalog of its folder, and only
+   *  the first session of a folder starts a process for it. */
   supportedCommands(agent: Agent, model = this.#config.defaultModel): Promise<readonly SlashCommand[]> {
-    return this.#runMetadata(agent, model, query => query.supportedCommands())
+    const cwd = agentCwd(agent)
+    const read = () => this.#runMetadata(agent, model, query => query.supportedCommands())
+      .then(commands => { this.#commandCatalogs.set(cwd, commands); return commands })
+    if (this.#hasLiveEntry(agent)) return read()
+    const cached = this.#commandCatalogs.get(cwd)
+    if (cached !== undefined) return Promise.resolve(cached)
+    const pending = this.#catalogRequests.get(cwd)
+    if (pending !== undefined) return pending
+    const request = read().finally(() => { this.#catalogRequests.delete(cwd) })
+    this.#catalogRequests.set(cwd, request)
+    return request
+  }
+
+  #hasLiveEntry(agent: Agent): boolean {
+    const state = this.#entries.get(agent.id as string)?.state
+    return state !== undefined && state !== 'disposed' && state !== 'disconnected' && state !== 'outcome-unknown'
   }
 
   /** Cache a window under both the selector id the caller asked for and the
@@ -759,6 +791,9 @@ export class ClaudeSupervisor {
    *  idle-time metadata bridge uses this; a user-triggered refresh runs
    *  probePlanUsage instead so it never waits on, or perturbs, a session. */
   planUsage(agent: Agent, model = this.#config.defaultModel): Promise<unknown> {
+    // Plan limits belong to the account: read them only over a process that
+    // already runs. Starting one for them repeated the reload burst.
+    if (!this.#hasLiveEntry(agent)) return Promise.reject(new ClaudeMetadataDeferredError())
     return this.#runMetadata(agent, model, query => readPlanUsageFrom(query))
   }
 
@@ -1701,7 +1736,7 @@ export class ClaudeSupervisor {
     cancellationSignal?: AbortSignal,
   ): Promise<SupervisorEntry> {
     const sessionId = agent.id as string
-    const cwd = agent.session.header.cwd ?? process.cwd()
+    const cwd = agentCwd(agent)
     const input = new AsyncQueue<SDKUserMessage>()
     const lifetime = new AbortController()
     const projection = await this.#sidecar.importLegacy(sessionId, agent.session.snapshotEvents())

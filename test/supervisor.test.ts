@@ -445,7 +445,7 @@ describe('Claude supervisor', () => {
 
   it('lets a user turn start before queued metadata requests of other sessions', async () => {
     const transport = factory()
-    const [first, second, third, user] = ['a', 'b', 'c', 'user'].map(id => fakeAgent(id)) as [ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>]
+    const [first, second, third, user] = ['a', 'b', 'c', 'user'].map(id => fakeAgent(id, id === 'user' ? '/workspace' : `/workspace/${id}`)) as [ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>, ReturnType<typeof fakeAgent>]
     const runtime = supervisor(transport.create)
     const running = runtime.supportedCommands(first.agent)
     await vi.waitFor(() => expect(transport.queries).toHaveLength(1))
@@ -462,6 +462,35 @@ describe('Claude supervisor', () => {
     query.push(result('done'))
     await collect(await output)
     expect(transport.queries).toHaveLength(2)
+    await runtime.dispose()
+  })
+
+  it('gives a session without a process the command catalog of its folder', async () => {
+    const transport = factory()
+    const [first, second, other] = [fakeAgent('a'), fakeAgent('b'), fakeAgent('c', '/elsewhere')]
+    const runtime = supervisor(transport.create)
+    const running = runtime.supportedCommands(first.agent)
+    const shared = runtime.supportedCommands(second.agent)
+    await vi.waitFor(() => expect(transport.queries).toHaveLength(1))
+    transport.queries[0]!.push(init())
+    const catalog = await running
+    expect(await shared).toBe(catalog)
+    expect(await runtime.supportedCommands(second.agent)).toBe(catalog)
+    expect(transport.queries).toHaveLength(1)
+
+    const elsewhere = runtime.supportedCommands(other.agent)
+    await vi.waitFor(() => expect(transport.queries).toHaveLength(2))
+    transport.queries[1]!.push(init())
+    await elsewhere
+    await runtime.dispose()
+  })
+
+  it('reads plan usage only over a process that already runs', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    await expect(runtime.planUsage(owner.agent)).rejects.toBeInstanceOf(ClaudeMetadataDeferredError)
+    expect(transport.queries).toHaveLength(0)
     await runtime.dispose()
   })
 
@@ -526,9 +555,10 @@ describe('Claude supervisor', () => {
       await settled
 
       // Metadata shares turn admission's gate, so the wedged process must be
-      // discarded and the gate released: the next request runs on a fresh one.
+      // discarded and the gate released: a session of another folder (no
+      // cached catalog) starts a fresh process and is answered.
       expect(runtime.snapshots()).toHaveLength(0)
-      await expect(runtime.supportedCommands(owner.agent)).resolves.toHaveLength(1)
+      await expect(runtime.supportedCommands(fakeAgent('fresh', '/fresh').agent)).resolves.toHaveLength(1)
       expect(transport.queries).toHaveLength(2)
       await runtime.dispose()
     } finally {
@@ -553,11 +583,11 @@ describe('Claude supervisor', () => {
       await vi.advanceTimersByTimeAsync(CLAUDE_METADATA_TIMEOUT_MS)
       await settled
 
+      // The session lost its process, so it gets its folder's cached catalog;
+      // the dead query is never asked again.
       expect(runtime.snapshots()).toHaveLength(0)
       await expect(runtime.supportedCommands(owner.agent)).resolves.toHaveLength(1)
-      expect(transport.queries).toHaveLength(2)
-      // Same model, so nothing would have forced a switch: only the discard
-      // keeps the dead query from serving the next read.
+      expect(transport.queries).toHaveLength(1)
       expect(query.supportedCommands).toHaveBeenCalledTimes(2)
       await runtime.dispose()
     } finally {
