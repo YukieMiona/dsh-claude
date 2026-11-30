@@ -1874,7 +1874,7 @@ export class ClaudeSupervisor {
       }
     }
     const userQuestion = createUserQuestionBridge(this.#userQuestions, activeInteraction)
-    const canUseTool = createPermissionBridge(this.#approval, activeInteraction, userQuestion, this.planFeedback)
+    const canUseTool = createPermissionBridge(this.#approval, activeInteraction, userQuestion, this.planFeedback, this.#userQuestions)
     const options: ClaudeOptions = {
       pathToClaudeCodeExecutable: this.#config.executablePath,
       cwd,

@@ -1,6 +1,7 @@
-import type { CanUseTool, HookCallbackMatcher, HookEvent, PermissionResult } from '@anthropic-ai/claude-agent-sdk'
+import type { CanUseTool, HookCallbackMatcher, HookEvent, PermissionResult, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalOutcome, ApprovalService } from '@deepseek-ai/dsh-user-approval'
+import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
 import {
   boundText,
   safeDetail,
@@ -12,6 +13,40 @@ import { PLAN_FEEDBACK_TITLE } from './constants.ts'
 import { planFeedbackMessage, planNotesText, type PlanFeedbackGate } from './plan-feedback.ts'
 
 export type ApprovalRequester = Pick<ApprovalService, 'request'>
+export type PermissionQuestionAsker = Pick<UserQuestionService, 'ask'>
+
+/** The answers of a permission question that offers a lasting grant. */
+const ALLOW_ONCE = 'Allow once'
+const REJECT = 'Reject'
+
+/** What one "always" answer would allow, in Claude Code's own rule syntax.
+ *  Undefined when Claude Code suggested nothing a user could read. */
+export function alwaysRuleText(suggestions: readonly PermissionUpdate[] | undefined): string | undefined {
+  const parts: string[] = []
+  for (const update of suggestions ?? []) {
+    if (update.type === 'addRules' && update.behavior === 'allow') {
+      for (const rule of update.rules) parts.push(rule.ruleContent === undefined ? rule.toolName : `${rule.toolName}(${rule.ruleContent})`)
+    } else if (update.type === 'addDirectories') {
+      parts.push(...update.directories)
+    } else if (update.type === 'setMode') {
+      parts.push(`${update.mode} mode`)
+    }
+  }
+  return parts.length === 0 ? undefined : parts.join(', ')
+}
+
+/** The scope an approval question must state: the rule an "always" answer
+ *  grants, then the call being decided. */
+function scopeDetail(rule: string, input: Readonly<Record<string, unknown>>): string {
+  const call = safeDetail(input)
+  return boundText(call === undefined ? `Rule: ${rule}` : `Rule: ${rule}\nInput: ${call}`, MAX_REASON_CHARS)
+}
+
+/** Where Claude Code writes the grant: the session only, or a settings file. */
+function alwaysScope(suggestions: readonly PermissionUpdate[]): string {
+  const destinations = new Set(suggestions.map(update => update.destination))
+  return destinations.size === 1 && destinations.has('session') ? 'for this session' : 'in this project'
+}
 
 export interface ActivePermissionContext {
   agent: Agent
@@ -107,10 +142,22 @@ export function permissionReason(
 }
 
 export function mapApprovalOutcome(
-  outcome: ApprovalOutcome,
+  outcome: ApprovalOutcome | 'allowed-always',
   input: Record<string, unknown>,
   toolUseID: string,
+  suggestions?: PermissionUpdate[],
 ): PermissionResult {
+  if (outcome === 'allowed-always') {
+    // Claude Code's own "always allow": the rules it suggested go back as
+    // updatedPermissions, and it stops asking for matching calls.
+    return {
+      behavior: 'allow',
+      updatedInput: input,
+      ...(suggestions === undefined || suggestions.length === 0 ? {} : { updatedPermissions: suggestions }),
+      toolUseID,
+      decisionClassification: 'user_permanent',
+    }
+  }
   if (outcome === 'allowed-once') {
     return {
       behavior: 'allow',
@@ -172,6 +219,7 @@ export function createPermissionBridge(
   activeContext: ActivePermissionContextProvider,
   userQuestion?: UserQuestionBridge,
   planFeedback?: PlanFeedbackGate,
+  questions?: PermissionQuestionAsker,
 ): CanUseTool {
   return async (toolName, input, options) => {
     if (toolName === 'AskUserQuestion') {
@@ -243,9 +291,15 @@ export function createPermissionBridge(
         ? undefined
         : planFeedback.wait(options.toolUseID, AbortSignal.any([options.signal, revision.signal]))
       const decided = new AbortController()
-      const asked = alreadyFullAccess
+      // DSH's approval dialog can only allow once or reject. When Claude Code
+      // offers a lasting rule, ask a DSH question instead: the same decision
+      // with a third answer that grants the rule.
+      const rule = plan === undefined && questions !== undefined ? alwaysRuleText(options.suggestions) : undefined
+      const asked: Promise<ApprovalOutcome | 'allowed-always'> = alreadyFullAccess
         ? Promise.resolve<ApprovalOutcome>('allowed-once')
-        : approval.request({
+        : rule !== undefined
+          ? askWithAlways(questions!, active.agent, reason, `Always allow ${rule} ${alwaysScope(options.suggestions!)}`, scopeDetail(rule, input), options.signal)
+          : approval.request({
             agent: active.agent,
             toolName,
             reason,
@@ -298,19 +352,22 @@ export function createPermissionBridge(
       // access switch mid-read must not overturn a rejection they just made.
       const fullAccess = alreadyFullAccess || (!userDecides && await active.hasFullAccess?.() === true)
       const effectiveOutcome = fullAccess ? 'allowed-once' : outcome
-      const result = mapApprovalOutcome(effectiveOutcome, input, options.toolUseID)
+      const result = mapApprovalOutcome(effectiveOutcome, input, options.toolUseID, options.suggestions)
       if (result.behavior === 'deny') active.recordDenial?.(options.toolUseID)
+      const allowed = effectiveOutcome === 'allowed-once' || effectiveOutcome === 'allowed-always'
       await active.appendActivity({
         kind: 'permission',
-        phase: effectiveOutcome === 'allowed-once' ? 'completed' : 'denied',
+        phase: allowed ? 'completed' : 'denied',
         toolUseId: options.toolUseID,
         toolName,
         title: options.displayName ?? toolName,
         summary: fullAccess
           ? 'Allowed by Full access in DeepSeek Harness'
-          : effectiveOutcome === 'allowed-once'
-            ? 'Allowed once in DeepSeek Harness'
-            : denialMessage(effectiveOutcome),
+          : effectiveOutcome === 'allowed-always'
+            ? `Always allowed in DeepSeek Harness · ${alwaysRuleText(options.suggestions) ?? toolName}`
+            : effectiveOutcome === 'allowed-once'
+              ? 'Allowed once in DeepSeek Harness'
+              : denialMessage(effectiveOutcome),
       })
       return result
     } catch (error) {
@@ -349,3 +406,40 @@ export function createPermissionBridge(
     }
   }
 }
+
+/** Ask a permission as a DSH question with three answers, the third a lasting
+ *  grant. The `approval` intent lets a capable UI draw it as an approval card;
+ *  others show the three answers as options. Any answer other than the two
+ *  grants is a rejection, and a withdrawn question is a cancellation. */
+async function askWithAlways(
+  questions: PermissionQuestionAsker,
+  agent: Agent,
+  reason: string,
+  always: string,
+  detail: string,
+  signal: AbortSignal,
+): Promise<ApprovalOutcome | 'allowed-always'> {
+  let response
+  try {
+    response = await questions.ask({
+      agent,
+      signal,
+      questions: [{
+        id: 'permission',
+        header: 'Permission',
+        question: reason,
+        detail,
+        options: [{ label: ALLOW_ONCE }, { label: always }, { label: REJECT }],
+        intent: { kind: 'approval', approve: ALLOW_ONCE, reject: REJECT, always },
+      }],
+    })
+  } catch (error) {
+    if (signal.aborted) return 'cancelled'
+    throw error
+  }
+  const selected = response.answers.find(answer => answer.id === 'permission')?.selected ?? []
+  if (selected.includes(always)) return 'allowed-always'
+  if (selected.includes(ALLOW_ONCE)) return 'allowed-once'
+  return 'rejected'
+}
+
