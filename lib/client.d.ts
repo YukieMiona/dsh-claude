@@ -500,6 +500,7 @@ declare const en: {
   readonly teamStatusFailed: "Failed";
   readonly teamStatusStopped: "Stopped";
   readonly teamStatusKilled: "Killed";
+  readonly teamStatusEnded: "Ended with its process";
   readonly teamTaskPending: "Pending";
   readonly teamTaskInProgress: "In progress";
   readonly teamTaskCompleted: "Completed";

@@ -385,13 +385,14 @@ interface ClaudeGoalView {
 }
 //#endregion
 //#region src/host-jobs.d.ts
-declare module '@deepseek-ai/dsh-jobs/view' {
+declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
+    subagent: 'subagent';
     claude: 'claude';
   }
 }
 type ClaudeHostJobStatus = 'completed' | 'failed' | 'stopped' | 'killed';
-/** `bash` and `subagent` are the Host's own kinds; `claude` covers the rest (workflows). */
+/** `bash` is the Host's own kind; `subagent` and `claude` (the rest, such as workflows) are this plugin's. */
 type ClaudeHostJobKind = 'bash' | 'subagent' | 'claude';
 declare class ClaudeHostJobs {
   #private;
@@ -524,6 +525,14 @@ declare class ClaudeSupervisor {
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined;
   });
   snapshots(): ClaudeSupervisorSnapshot[];
+  /** The slash commands for a session.
+   *
+   *  Each request for a session without a process starts and resumes a CLI.
+   *  After a plugin reload every loaded Claude session asks at once, so on
+   *  2026-11-25 this started 20 processes in 6 minutes. The catalog depends on
+   *  the working folder (project commands and skills), not on the session, so
+   *  a session without a process takes the catalog of its folder, and only
+   *  the first session of a folder starts a process for it. */
   supportedCommands(agent: Agent, model?: string): Promise<readonly SlashCommand[]>;
   contextWindow(model: string): number | undefined;
   /** Raw `/usage` payload, read over a session's existing process. Only the
