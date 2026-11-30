@@ -12,6 +12,7 @@ import {
   type Settings as ClaudeSettings,
   type SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk'
+import type { SavedLoop } from './loop-store.ts'
 import { DSH_TOOL_BRIDGE_SERVER } from './dsh-tool-bridge.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalService } from '@deepseek-ai/dsh-user-approval'
@@ -648,6 +649,7 @@ export class ClaudeSupervisor {
   readonly #logger: { warn(message: string): void } | undefined
   readonly #hostJobs: ClaudeHostJobs | undefined
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
+  readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
   readonly #dshTools: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
   readonly #contextWindows = new Map<string, number>()
   /** The last slash-command catalog read in each working folder, and the
@@ -687,6 +689,8 @@ export class ClaudeSupervisor {
     hostJobs?: ClaudeHostJobs
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined
+    /** Write a session's schedule to disk so a restart can start it again. */
+    saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
@@ -703,6 +707,7 @@ export class ClaudeSupervisor {
     this.#logger = dependencies.logger
     this.#hostJobs = dependencies.hostJobs
     this.#resolveAgent = dependencies.resolveAgent ?? (() => undefined)
+    this.#saveLoop = dependencies.saveLoop
     this.#dshTools = dependencies.dshTools ?? (() => undefined)
   }
 
@@ -819,6 +824,62 @@ export class ClaudeSupervisor {
     return loop
   }
 
+  /** Write the session's schedule as it stands. Not called while the plugin
+   *  only shuts down: the file must keep what a restart has to start again. */
+  #persistLoop(sessionId: string): void {
+    if (this.#saveLoop === undefined || this.#disposed) return
+    const loop = this.#loops.get(sessionId)
+    if (loop === undefined) {
+      this.#saveLoop(sessionId, undefined)
+      return
+    }
+    const crons = new Map([...(loop.pausedCrons ?? []), ...loop.crons])
+    this.#saveLoop(sessionId, {
+      ...(loop.command === undefined ? {} : { command: loop.command }),
+      ...(loop.wakeup === undefined ? {} : { wakeup: loop.wakeup }),
+      crons: [...crons],
+    })
+  }
+
+  /** Start the schedules an earlier run saved.
+   *
+   *  A session with crons gets its process back (Claude Code restores the
+   *  crons of a session it resumes, and the restored crons keep the process
+   *  from the idle reaper). A pending wakeup gets its safety net again, which
+   *  restarts the loop through its `/loop` command when nothing else fires.
+   *  @param ensureAgent - the session's live agent, resumed when dormant. */
+  async restoreLoops(saved: ReadonlyMap<string, SavedLoop>, ensureAgent: (sessionId: string) => Promise<Agent | undefined>): Promise<void> {
+    for (const [sessionId, entry] of saved) {
+      if (this.#disposed) return
+      const loop = this.#loop(sessionId)
+      if (entry.command !== undefined) loop.command ??= entry.command
+      if (entry.wakeup !== undefined) loop.wakeup ??= entry.wakeup
+      for (const [id, cron] of entry.crons) if (!loop.crons.has(id)) loop.crons.set(id, cron)
+      let agent: Agent | undefined
+      try {
+        agent = await ensureAgent(sessionId)
+      } catch (error) {
+        this.#logger?.warn(`dsh-claude: /loop in ${sessionId} could not be restored: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (agent === undefined) {
+        this.#logger?.warn(`dsh-claude: /loop in ${sessionId} was lost: the session could not be opened after the restart`)
+        this.#clearLoop(sessionId)
+        continue
+      }
+      // No process holds the wakeup after a restart, so nothing else fires it:
+      // the safety net fires at the wakeup time itself, not after a grace.
+      if (loop.wakeup !== undefined) this.#armLoopFallback(sessionId, loop.wakeup.scheduledFor)
+      if (loop.crons.size > 0 && !this.#entries.has(sessionId)) {
+        try {
+          await this.#runMetadata(agent, this.#config.defaultModel, query => query.supportedCommands())
+          this.#logger?.warn(`dsh-claude: restored the scheduled tasks of ${sessionId} after a restart`)
+        } catch (error) {
+          this.#logger?.warn(`dsh-claude: scheduled tasks of ${sessionId} wait for the session to run again: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+  }
+
   /** What this session has scheduled, for the composer's loop indicator. */
   loopView(sessionId: string): ClaudeLoopView | undefined {
     const view = loopView(this.#loops.get(sessionId))
@@ -845,6 +906,7 @@ export class ClaudeSupervisor {
       this.#logger?.warn(`dsh-claude: /loop in ${sessionId} ended: ${reason}`)
     }
     this.#clearLoop(sessionId)
+    this.#persistLoop(sessionId)
   }
 
   /** Whether this process holds a schedule (or a scheduler-fired turn) and so
@@ -863,6 +925,11 @@ export class ClaudeSupervisor {
     // A result drained while the session is being torn down must not revive
     // a schedule the teardown just forgot.
     if (this.#disposed || entry.state === 'disposed') return
+    this.#applySchedule(entry, active, call, output)
+    this.#persistLoop(entry.sessionId)
+  }
+
+  #applySchedule(entry: SupervisorEntry, active: ActiveTurn | undefined, call: { toolName: string; input: unknown }, output: unknown): void {
     const loop = this.#loop(entry.sessionId)
     if (active !== undefined) active.loopTurn = true
     if (call.toolName === 'ScheduleWakeup') {
@@ -896,7 +963,11 @@ export class ClaudeSupervisor {
   #syncSchedule(entry: SupervisorEntry, reported: unknown): void {
     if (this.#disposed || entry.state === 'disposed' || !Array.isArray(reported)) return
     if (reported.length === 0 && !this.#loops.has(entry.sessionId)) return
-    syncCrons(this.#loop(entry.sessionId), reported)
+    const loop = this.#loop(entry.sessionId)
+    syncCrons(loop, reported)
+    // The CLI's own list now says what it restored.
+    delete loop.pausedCrons
+    this.#persistLoop(entry.sessionId)
   }
 
   /** Arm the safety net for a wakeup the CLI owes. It does nothing when the
@@ -926,6 +997,7 @@ export class ClaudeSupervisor {
     }
     const prompt = resumePrompt(loop)
     delete loop.wakeup
+    this.#persistLoop(sessionId)
     if (prompt === undefined) {
       this.#logger?.warn(`dsh-claude: /loop wakeup for ${sessionId} was lost and no /loop command is known to restart it`)
       return
@@ -960,6 +1032,7 @@ export class ClaudeSupervisor {
       // anything else ages out with the CLI's own seven-day expiry.
       if (crons.length === 1 && !crons[0]![1].recurring) loop.crons.delete(crons[0]![0])
     }
+    if (loop !== undefined) this.#persistLoop(entry.sessionId)
     if (entry.active !== undefined) {
       entry.active.loopTurn = true
       return
@@ -1016,9 +1089,11 @@ export class ClaudeSupervisor {
     if (resetAt === undefined || prompt === undefined) {
       // A finished loop's command must not restart some later loop.
       delete loop.command
+      this.#persistLoop(entry.sessionId)
       return
     }
     loop.wakeup = { scheduledFor: resetAt, prompt, reason: 'usage limit reset', synthetic: true }
+    this.#persistLoop(entry.sessionId)
     this.#armLoopFallback(entry.sessionId, resetAt + 60_000)
     this.#logger?.warn(`dsh-claude: /loop in ${entry.sessionId} hit a usage limit; restarting it after ${new Date(resetAt).toISOString()}`)
   }
@@ -1431,6 +1506,7 @@ export class ClaudeSupervisor {
     if (isLoopCommand(text)) {
       this.#loop(sessionId).command = text
       active.loopTurn = true
+      this.#persistLoop(sessionId)
     }
     const goal = goalCommand(text)
     if (goal?.kind === 'set') this.#goals.set(sessionId, { condition: goal.condition, setAt: Date.now(), rounds: 0 })
@@ -3058,6 +3134,8 @@ export class ClaudeSupervisor {
       for (const [id, cron] of loop.crons) {
         if (cron.durable) continue
         loop.crons.delete(id)
+        // Kept on disk: a restart starts the session again to restore it.
+        ;(loop.pausedCrons ??= new Map()).set(id, cron)
         this.#logger?.warn(`dsh-claude: scheduled task ${id} in ${entry.sessionId} is paused: its Claude Code process ended (${reason}); Claude Code restores it when the session next runs`)
       }
     }
