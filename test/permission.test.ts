@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createAutoModeEscalation, createPermissionBridge, mapApprovalOutcome, permissionReason, planText } from '../src/permission.ts'
+import { alwaysRuleText, createAutoModeEscalation, createPermissionBridge, mapApprovalOutcome, permissionReason, planText } from '../src/permission.ts'
 import { normalizeActivity } from '../src/events.ts'
 import { PlanFeedbackGate } from '../src/plan-feedback.ts'
 
@@ -111,6 +111,52 @@ describe('DSH approval bridge', () => {
       toolName: 'Edit',
     }))
     expect(state.events.map(event => (event.data as { phase: string }).phase)).toEqual(['started', 'completed'])
+  })
+
+  it('offers a lasting grant when Claude Code suggests a rule, and hands the rule back', async () => {
+    const suggestions = [{ type: 'addRules' as const, rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }], behavior: 'allow' as const, destination: 'localSettings' as const }]
+    const answer = async (label: string) => {
+      const state = active()
+      const request = vi.fn(async () => 'allowed-once' as const)
+      const ask = vi.fn(async (_request: { questions: Array<{ options?: Array<{ label: string }> }> }) => ({ answers: [{ id: 'permission', selected: [label] }] }))
+      const canUseTool = createPermissionBridge({ request }, () => state, undefined, undefined, { ask } as never)
+      const result = await canUseTool('Bash', { command: 'npm test' }, { ...toolOptions(), suggestions })
+      return { result, request, ask, state }
+    }
+    const always = 'Always allow Bash(npm test:*) in this project'
+    const granted = await answer(always)
+    expect(granted.request).not.toHaveBeenCalled()
+    expect(granted.ask.mock.calls[0]![0].questions[0]).toMatchObject({
+      options: [{ label: 'Allow once' }, { label: always }, { label: 'Reject' }],
+      intent: { kind: 'approval', approve: 'Allow once', reject: 'Reject', always },
+      detail: expect.stringContaining('Rule: Bash(npm test:*)'),
+    })
+    expect(granted.result).toMatchObject({ behavior: 'allow', updatedPermissions: suggestions, decisionClassification: 'user_permanent' })
+    expect((granted.state.events.at(-1)!.data as { summary: string }).summary).toBe('Always allowed in DeepSeek Harness · Bash(npm test:*)')
+
+    const once = await answer('Allow once')
+    expect(once.result).toMatchObject({ behavior: 'allow', decisionClassification: 'user_temporary' })
+    expect(once.result).not.toHaveProperty('updatedPermissions')
+    expect((await answer('Reject')).result).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('keeps the plain approval when Claude Code suggests no rule', async () => {
+    const state = active()
+    const request = vi.fn(async () => 'allowed-once' as const)
+    const ask = vi.fn()
+    const canUseTool = createPermissionBridge({ request }, () => state, undefined, undefined, { ask } as never)
+    await canUseTool('Edit', { file_path: 'a.txt' }, toolOptions())
+    expect(request).toHaveBeenCalledOnce()
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('names what a lasting grant allows, in Claude Code rule syntax', () => {
+    expect(alwaysRuleText(undefined)).toBeUndefined()
+    expect(alwaysRuleText([
+      { type: 'addRules', rules: [{ toolName: 'Read' }, { toolName: 'Bash', ruleContent: 'git status' }], behavior: 'allow', destination: 'session' },
+      { type: 'addDirectories', directories: ['/tmp/x'], destination: 'session' },
+      { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'deny', destination: 'session' },
+    ])).toBe('Read, Bash(git status), /tmp/x')
   })
 
   it('fails closed when no turn owns the request', async () => {
