@@ -55,8 +55,9 @@ describe('published package contract', () => {
     }
     expect(packageJson.peerDependencies['@deepseek-ai/dsh-agent-preset-registry']).toBe('>=0.1.7-rc.2')
     expect(dshDevelopmentVersions.length).toBeGreaterThan(0)
-    // Desktop 2.0.15 uses 0.1.7-rc.2, and every development package is on it.
-    expect(new Set(dshDevelopmentVersions)).toEqual(new Set(['0.1.7-rc.2']))
+    // The owner's Host runs 0.2.3-alpha.2, and every development package is
+    // on it, so the typecheck sees the Host's own APIs.
+    expect(new Set(dshDevelopmentVersions)).toEqual(new Set(['0.2.3-alpha.2']))
     expect(workspace).toContain("'@deepseek-ai/dsh-*': 0.1.7-rc.2")
     expect(host).toContain("'attachments'")
     expect(host).toContain('ctx.attachments')

@@ -134,8 +134,10 @@ describe('Claude permission select', () => {
     vi.useFakeTimers()
     try {
       mount({ mode: 'plan' })
-      // React synthesises onMouseEnter from the bubbling mouseover.
-      act(() => { trigger()?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+      // The Host tooltip opens on pointerenter, which React synthesises from
+      // the bubbling pointerover. jsdom has no PointerEvent; a mouse event of
+      // that type carries no pointerType, which the tooltip treats as hover.
+      act(() => { trigger()?.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
       act(() => { vi.advanceTimersByTime(300) })
       expect(document.body.textContent).toContain(en.permissionModePlanHint)
     } finally {

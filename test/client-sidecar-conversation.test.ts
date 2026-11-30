@@ -58,7 +58,7 @@ async function loadConversationNodeAssembler(): Promise<typeof ConversationNodeA
   class EmptyService {}
   class EmptyContext {}
   class EmptySlotCore {}
-  // Host 0.1.7 ships the assembler inside the conversation client bundle, whose
+  // The Host ships the assembler inside the conversation client bundle, whose
   // components touch React and the store while the module loads.
   const dependencies: Record<string, unknown> = {
     '@deepseek-ai/cordis': { Service: EmptyService, Context: EmptyContext },
@@ -68,6 +68,8 @@ async function loadConversationNodeAssembler(): Promise<typeof ConversationNodeA
     'react/jsx-runtime': await import('react/jsx-runtime'),
     '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
     '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
+    // Host 0.2.3 builds its draft schema with zod while the module loads.
+    'zod': await import('zod'),
   }
   Object.assign(globalThis, {
     window: {
