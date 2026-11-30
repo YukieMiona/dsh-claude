@@ -33,6 +33,9 @@ import {
 
 const SIDECAR_SCHEMA_VERSION = 1
 const MAX_ACTIVITIES = 10_000
+/** A full window is cut down to this many rows at once, so the append hot
+ *  path does not rebuild the window on every row once the cap is reached. */
+const TRIMMED_ACTIVITIES = 9_000
 /** Trailing window that coalesces per-token transcript persistence into one
  *  atomic disk write; live subscribers are notified synchronously regardless. */
 const TEXT_FLUSH_MS = 150
@@ -281,13 +284,46 @@ function mergeActivities(
   if (appended !== undefined && (last === undefined || compareActivity(last, appended) < 0)) {
     return existing.length < MAX_ACTIVITIES
       ? [...existing, appended]
-      : [...existing.slice(1), appended]
+      : trimActivities([...existing, appended])
   }
   const merged = new Map(existing.map(item => [activityKey(item), item]))
   for (const item of additions) {
     if (!isProgressActivity(item)) merged.set(activityKey(item), item)
   }
-  return [...merged.values()].sort(compareActivity).slice(-MAX_ACTIVITIES)
+  const sorted = [...merged.values()].sort(compareActivity)
+  return sorted.length <= MAX_ACTIVITIES ? sorted : trimActivities(sorted)
+}
+
+/** Cut a full window by what history loses least, not by age alone.
+ *
+ *  Session 8736a98b (2026-11-29) reached the cap at turn 84 and had lost
+ *  turns 1-65, while its root conversation (prose, tool calls, results) was
+ *  only ~1,500 of the 10,000 rows. The rest was status chatter no transcript
+ *  draws ("requesting", rate limit changes) and the internal calls of
+ *  subagents. So rows of finished turns go in this order: status rows, then
+ *  a subagent's own calls and results (its Agent card, lifecycle and final
+ *  report stay), and only then the oldest rows. The running turn keeps all.
+ *  @param sorted - the window in canonical order, longer than the cap. */
+export function trimActivities(sorted: readonly ClaudeActivityEvent[]): ClaudeActivityEvent[] {
+  let excess = sorted.length - TRIMMED_ACTIVITIES
+  if (excess <= 0) return [...sorted]
+  const currentTurn = sorted.reduce((turn, item) => Math.max(turn, item.turn), 0)
+  const drop = new Set<ClaudeActivityEvent>()
+  const tiers: ((item: ClaudeActivityEvent) => boolean)[] = [
+    item => item.kind === 'status',
+    item => item.kind === 'subagent' && item.parentToolUseId !== undefined,
+  ]
+  for (const tier of tiers) {
+    for (const item of sorted) {
+      if (excess === 0) break
+      if (item.turn < currentTurn && !drop.has(item) && tier(item)) {
+        drop.add(item)
+        excess -= 1
+      }
+    }
+  }
+  const kept = drop.size === 0 ? [...sorted] : sorted.filter(item => !drop.has(item))
+  return excess > 0 ? kept.slice(excess) : kept
 }
 
 function normalizeBinding(
