@@ -32,6 +32,73 @@ interface ClaudeCommandView {
   prefixed: boolean;
 }
 //#endregion
+//#region src/loop-schedule.d.ts
+interface PendingWakeup {
+  /** Epoch ms the CLI said it will fire at. */
+  scheduledFor: number;
+  /** The `prompt` the model handed ScheduleWakeup; may be a `<<…>>` sentinel. */
+  prompt: string;
+  reason?: string;
+  /** Armed by the plugin itself (a usage-limit restart), not held by any
+   *  Claude Code process — so it never keeps a process alive. */
+  synthetic?: true;
+}
+interface TrackedCron {
+  prompt: string;
+  recurring: boolean;
+  durable: boolean;
+  expiresAt: number;
+  /** The 5-field cron expression, when known. */
+  schedule?: string;
+  /** Claude Code's own wording, e.g. "Every 3 minutes". */
+  human?: string;
+  /** The first fire time CronCreate reported (epoch ms). */
+  nextFireAt?: number;
+  /** When this job last started a turn (epoch ms). */
+  lastFiredAt?: number;
+}
+/** What the composer's loop indicator shows. */
+interface ClaudeLoopView {
+  /** A pending dynamic /loop wakeup. */
+  wakeup?: {
+    at: number;
+    reason?: string;
+    prompt?: string;
+  };
+  jobs: {
+    id: string;
+    prompt: string;
+    recurring: boolean;
+    schedule?: string;
+    human?: string;
+    nextAt?: number;
+  }[];
+  /** A `/goal` condition Claude Code is still holding the session to. */
+  goal?: ClaudeGoalView;
+  /** Messages the user asked the Host to send later. */
+  sends?: {
+    id: string;
+    text: string;
+    at: number;
+    repeatMs?: number;
+    waiting?: boolean;
+  }[];
+}
+interface ClaudeGoalView {
+  condition: string;
+  setAt: number;
+  /** How many times Claude tried to stop and was sent back to work. */
+  rounds: number;
+}
+//#endregion
+//#region src/loop-store.d.ts
+interface SavedLoop {
+  command?: string;
+  wakeup?: PendingWakeup;
+  /** Crons by the id CronCreate returned, live or paused with their process. */
+  crons: [string, TrackedCron][];
+}
+//#endregion
 //#region src/constants.d.ts
 /** Cordis service this package publishes so a steered message can reach the
  *  turn a Claude session is running. That turn owns the only process that can
@@ -349,41 +416,6 @@ declare class ClaudeSidecarRepository {
   importLegacy(sessionId: string, events: readonly SessionEvent[]): Promise<ClaudeSidecarProjection>;
 }
 //#endregion
-//#region src/loop-schedule.d.ts
-/** What the composer's loop indicator shows. */
-interface ClaudeLoopView {
-  /** A pending dynamic /loop wakeup. */
-  wakeup?: {
-    at: number;
-    reason?: string;
-    prompt?: string;
-  };
-  jobs: {
-    id: string;
-    prompt: string;
-    recurring: boolean;
-    schedule?: string;
-    human?: string;
-    nextAt?: number;
-  }[];
-  /** A `/goal` condition Claude Code is still holding the session to. */
-  goal?: ClaudeGoalView;
-  /** Messages the user asked the Host to send later. */
-  sends?: {
-    id: string;
-    text: string;
-    at: number;
-    repeatMs?: number;
-    waiting?: boolean;
-  }[];
-}
-interface ClaudeGoalView {
-  condition: string;
-  setAt: number;
-  /** How many times Claude tried to stop and was sent back to work. */
-  rounds: number;
-}
-//#endregion
 //#region src/host-jobs.d.ts
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
@@ -520,6 +552,8 @@ declare class ClaudeSupervisor {
     hostJobs?: ClaudeHostJobs;
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined;
+    /** Write a session's schedule to disk so a restart can start it again. */
+    saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void;
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined;
@@ -546,6 +580,14 @@ declare class ClaudeSupervisor {
    *  and a restored message has already lost the insertion that would wake an
    *  idle driver. */
   canSteer(sessionId: string): boolean;
+  /** Start the schedules an earlier run saved.
+   *
+   *  A session with crons gets its process back (Claude Code restores the
+   *  crons of a session it resumes, and the restored crons keep the process
+   *  from the idle reaper). A pending wakeup gets its safety net again, which
+   *  restarts the loop through its `/loop` command when nothing else fires.
+   *  @param ensureAgent - the session's live agent, resumed when dormant. */
+  restoreLoops(saved: ReadonlyMap<string, SavedLoop>, ensureAgent: (sessionId: string) => Promise<Agent | undefined>): Promise<void>;
   /** What this session has scheduled, for the composer's loop indicator. */
   loopView(sessionId: string): ClaudeLoopView | undefined;
   /** Deliver one more user message into the turn a session is already running.
