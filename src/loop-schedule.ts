@@ -82,6 +82,9 @@ export interface LoopSchedule {
   /** Session crons by the id CronCreate returned. A non-durable cron lives
    *  only in the process that created it. */
   crons: Map<string, TrackedCron>
+  /** Non-durable crons whose process ended. Claude Code restores them when
+   *  the session runs again; they hold no process. */
+  pausedCrons?: Map<string, TrackedCron>
   /** The `/loop …` command the user typed; the only prompt that can restart a
    *  loop in a fresh process, since sentinels mean something only to the
    *  scheduler that armed them. */

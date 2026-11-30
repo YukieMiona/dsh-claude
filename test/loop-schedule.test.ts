@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { SavedLoop } from '../src/loop-store.ts'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +45,7 @@ interface Followup { id: string; text: string }
 
 const roots: string[] = []
 
-function harness(idleTimeoutMs = 60_000) {
+function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undefined]> = []) {
   const queries: FakeQuery[] = []
   const create: ClaudeQueryFactory = ({ prompt, options }) => {
     const fake = new FakeQuery(prompt as AsyncIterable<SDKUserMessage>, options)
@@ -84,6 +85,7 @@ function harness(idleTimeoutMs = 60_000) {
     queryFactory: create,
     sidecar: new ClaudeSidecarRepository({ root }),
     resolveAgent: id => (id === 'loop-session' ? agent : undefined),
+    saveLoop: (sessionId, loop) => { saves.push([sessionId, loop]) },
     logger: { warn: message => { warnings.push(message) } },
   })
   /** What DSH does with a follow-up: open a turn for that very message. */
@@ -489,6 +491,46 @@ describe('Claude Code /loop under the supervisor', () => {
     await vi.waitFor(() => { expect(decision).toMatchObject({ behavior: 'allow' }) })
     query.push(result('done'))
     await drain(stream)
+    await h.supervisor.dispose()
+  })
+
+  it('saves a loop when it is scheduled, and keeps it on disk when the plugin unloads', async () => {
+    const saves: Array<[string, SavedLoop | undefined]> = []
+    const h = harness(60_000, saves)
+    const scheduledFor = Date.now() + 120_000
+    await startLoop(h, scheduledFor)
+    expect(saves.at(-1)).toEqual(['loop-session', expect.objectContaining({ command: '/loop check CI', wakeup: expect.objectContaining({ scheduledFor }) })])
+    const count = saves.length
+    await h.supervisor.dispose()
+    expect(saves).toHaveLength(count)
+  })
+
+  it('restarts a saved /loop after a Host restart once its wakeup is due', async () => {
+    const h = harness()
+    const scheduledFor = Date.now() - 1_000
+    await h.supervisor.restoreLoops(new Map([['loop-session', { command: '/loop check CI', wakeup: { scheduledFor, prompt: '<<autonomous-loop-dynamic>>' }, crons: [] }]]), async () => h.agent)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.followups.map(followup => followup.text)).toEqual(['/loop check CI'])
+    await h.supervisor.dispose()
+  })
+
+  it('starts the process of a session whose crons were saved, and holds it', async () => {
+    const h = harness(1_000)
+    const cron = { prompt: 'A test loop.', recurring: true, durable: false, expiresAt: Date.now() + 3_600_000 }
+    const restored = h.supervisor.restoreLoops(new Map([['loop-session', { crons: [['c1', cron]] }]]), async () => h.agent)
+    await vi.waitFor(() => { expect(h.queries).toHaveLength(1) })
+    h.queries[0]!.push(init())
+    await restored
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.supervisor.snapshots()).toHaveLength(1)
+    await h.supervisor.dispose()
+  })
+
+  it('says a saved loop was lost when its session cannot be opened', async () => {
+    const h = harness()
+    await h.supervisor.restoreLoops(new Map([['gone', { command: '/loop x', wakeup: { scheduledFor: Date.now(), prompt: '/loop x' }, crons: [] }]]), async () => undefined)
+    expect(h.queries).toHaveLength(0)
+    expect(h.warnings.some(warning => warning.includes('/loop in gone was lost'))).toBe(true)
     await h.supervisor.dispose()
   })
 

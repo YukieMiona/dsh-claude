@@ -58,6 +58,7 @@ import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './syst
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
 import { ScheduledSendStore, registerScheduledSendRoute } from './scheduled-sends.ts'
+import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
 import { createPresetModelSync, type ModelSelection } from './preset-model-sync.ts'
 import { readDefaultPermissionMode, readPermissionSelector, readRenderMode, readSupervisorLimitOverrides, readWorktreeBranchPrefix, registerClaudeGlobalSettingsRoute } from './global-settings.ts'
@@ -92,6 +93,8 @@ export const Config: z<Config> = z.object({
 
 const CLAUDE_SCOPE_UNAVAILABLE_MESSAGE = 'agent command scope unavailable (preset route not mounted?)'
 const CATALOG_RETRY_MS = 5_000
+/** How long after the plugin loads it restarts the schedules of the last run. */
+const LOOP_RESTORE_DELAY_MS = 20_000
 const SCOPE_RETRY_MS = 500
 const MAX_CATALOG_RETRIES = 3
 // MAX_EXTRA_REPOSITORIES is bounded: each extra checkout costs a git chain and
@@ -291,12 +294,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     presets: () => ctx.get('permissionPresets') as HostPermissionPresetService | undefined,
     setPolicy: (agent, policy) => { ctx.approval.setPolicy(agent, policy as never) },
   }
+  const loops = new LoopStore({
+    file: dshHomePath('plugins', 'dsh-claude', 'loops.json'),
+    logger: { warn: message => { ctx.logger.warn(message) } },
+  })
   const supervisor = new ClaudeSupervisor({
     runtime: subprocess,
     approval: ctx.approval,
     userQuestions: ctx.userQuestions,
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
+    saveLoop: (sessionId, loop) => { loops.save(sessionId, loop) },
     // DSH tools Claude has no twin of (the sentinel first), as an MCP server.
     dshTools: sessionId => createDshToolBridge(
       ctx.get('tools') as DshToolRegistry | undefined,
@@ -593,6 +601,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       return 'sent'
     },
   })
+  // After a restart, start the /loop schedules and crons the last run held.
+  // Wait for the Host to finish loading; a dormant session is resumed the way
+  // dsh-sentinel resumes one (default model selection, saved agent preset).
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
+      void loops.load().then(saved => supervisor.restoreLoops(saved, sessionId => ensureAgent(ctx, sessionId)))
+    }, LOOP_RESTORE_DELAY_MS)
+    timer.unref?.()
+    return () => { clearTimeout(timer) }
+  }, 'dsh-claude: restore /loop schedules')
   ctx.effect(() => {
     void scheduledSends.load().then(() => { scheduledSends.start() })
     return () => { void scheduledSends.dispose() }
@@ -806,3 +824,34 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     registerScheduledSendRoute(webCtx, scheduledSends, ownsClaudeSession)
   })
 }
+
+const ensureAgentResumes = new WeakMap<object, Map<string, Promise<Agent | undefined>>>()
+
+/** A session's live agent, resumed when dormant: the way dsh-sentinel wakes a
+ *  dormant session (the default model selection, then the session's saved
+ *  agent preset, which routes a Claude session to this plugin). Callers for
+ *  one session share one resume. */
+async function ensureAgent(ctx: Context, sessionId: string): Promise<Agent | undefined> {
+  const live = ctx.agents.get(sessionId as never)
+  if (live !== undefined) return live
+  let pending = ensureAgentResumes.get(ctx)
+  if (pending === undefined) ensureAgentResumes.set(ctx, pending = new Map())
+  const running = pending.get(sessionId)
+  if (running !== undefined) return running
+  const resume = (async () => {
+    const defaults = ctx.get('agentDefaultModel') as { currentSelection(): Record<string, unknown> } | undefined
+    const handle = await ctx.agents.resume({
+      resumeSessionId: sessionId as never,
+      agentOptions: { ...(defaults?.currentSelection() ?? {}) } as never,
+      setup: async (agentCtx: Context, agent: Agent) => {
+        const projections = ctx.get('sessionProjections') as { stateOf(session: unknown, name: string): unknown } | undefined
+        const presetId = projections?.stateOf(agent.session, 'agentPreset') ?? undefined
+        await (ctx.agentPresets as unknown as { mount(ctx: Context, id: unknown): Promise<void> }).mount(agentCtx, presetId)
+      },
+    } as never)
+    return handle.agent
+  })().finally(() => { pending!.delete(sessionId) })
+  pending.set(sessionId, resume)
+  return resume
+}
+
