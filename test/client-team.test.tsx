@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
-import { createdTaskId, deriveTeam, EMPTY_TEAM } from '../src/client/team.ts'
+import { createdTaskId, deriveTeam, EMPTY_TEAM, LEAD_NAME as LEAD } from '../src/client/team.ts'
 import { teammateTranscript, transcriptItemsForStep } from '../src/client/conversation-sidecar.ts'
 import { ClaudeTeamHeaderAction } from '../src/client/ClaudeTeamHeaderAction.tsx'
 import { ClaudeTeammatePanel } from '../src/client/ClaudeTeammatePanel.tsx'
@@ -97,6 +97,37 @@ describe('deriveTeam', () => {
     )
     expect(team.members[0]).toMatchObject({ name: 'Summarize the log' })
     expect(team.tasks).toEqual([{ id: 'tc-9', subject: 'Still pending', status: 'pending', blockedBy: [] }])
+  })
+
+  it('keeps a subagent of an earlier Claude process, with how it ended (session 8736a98b, 2026-11-29)', () => {
+    ordinal = 0
+    const log: ClaudeActivityEvent[] = [
+      call('spawn-a', 'Agent', { name: 'private-imports-819', description: 'Finish #819', prompt: 'p', run_in_background: true }),
+      result('spawn-a', { isAsync: true, status: 'async_launched', agentId: 'agent-a' }),
+      call('spawn-b', 'Agent', { name: 'providers-839', description: 'Implement #839', prompt: 'p', run_in_background: true }),
+      result('spawn-b', { isAsync: true, status: 'async_launched', agentId: 'agent-b' }),
+      call('spawn-c', 'Agent', { name: 'docs', description: 'Read docs', prompt: 'p' }),
+      result('spawn-c', 'The docs say ...'),
+      call('spawn-d', 'Agent', { name: 'lost', description: 'Lost one', prompt: 'p', run_in_background: true }),
+      { turn: 1, step: 1, ordinal: ordinal++, kind: 'subagent', phase: 'completed', taskId: 'agent-a', title: 'Opened three PRs', summary: 'Opened three PRs' },
+      { turn: 1, step: 1, ordinal: ordinal++, kind: 'subagent', phase: 'failed', taskId: 'agent-b', title: 'Claude subagent update', summary: 'API limit', isError: true },
+      call('mail-1', 'SendMessage', { to: 'agent-a', message: 'Main moved' }),
+      call('mail-2', 'SendMessage', { to: LEAD, message: 'Done' }, 'spawn-b'),
+    ]
+    // The board of the current process knows none of them.
+    const team = deriveTeam(log, [])
+    expect(team.members.map(member => [member.name, member.status, member.taskId])).toEqual([
+      ['private-imports-819', 'completed', 'agent-a'],
+      ['providers-839', 'failed', 'agent-b'],
+      ['docs', 'completed', 'spawn-c'],
+      ['lost', 'ended', 'spawn-d'],
+    ])
+    expect(team.messages.map(message => `${message.from} -> ${message.to}: ${message.message}`)).toEqual([
+      'private-imports-819 -> lead: Opened three PRs',
+      'providers-839 -> lead: API limit',
+      'lead -> private-imports-819: Main moved',
+      'providers-839 -> lead: Done',
+    ])
   })
 
   it('is empty for a session without a team', () => {

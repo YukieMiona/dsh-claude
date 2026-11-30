@@ -5,7 +5,7 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeTaskInfo, ClaudeTaskStatus } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
-import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamTaskStatus } from './team.ts'
+import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus } from './team.ts'
 
 export interface ClaudeTeamHeaderActionInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
@@ -75,8 +75,9 @@ function ensureCss(): void {
   document.head.appendChild(element)
 }
 
-function memberDot(status: ClaudeTaskStatus): StateDotState {
+function memberDot(status: ClaudeTeamMemberStatus): StateDotState {
   switch (status) {
+    case 'ended': return 'idle'
     case 'running': return 'ongoing'
     case 'completed': return 'done'
     case 'failed': return 'error'

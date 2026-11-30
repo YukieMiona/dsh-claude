@@ -16,11 +16,15 @@ export const TEAMMATE_TASK_TYPE = 'in_process_teammate'
 export const SUBAGENT_TASK_TYPE = 'local_agent'
 export const LEAD_NAME = 'lead'
 
+/** `ended`: the Claude process that ran the member is gone, and no
+ *  settlement for it was recorded. */
+export type ClaudeTeamMemberStatus = ClaudeTaskStatus | 'ended'
+
 export interface ClaudeTeamMember {
   taskId: string
   name: string
   role: 'lead' | 'teammate'
-  status: ClaudeTaskStatus
+  status: ClaudeTeamMemberStatus
   description: string
   /** The Agent call that spawned the teammate; its nested calls carry it as parent. */
   toolUseId?: string
@@ -83,25 +87,113 @@ function taskStatus(value: unknown): ClaudeTeamTaskStatus | undefined {
   return value === 'pending' || value === 'in_progress' || value === 'completed' ? value : undefined
 }
 
-/** Fold the sidecar into the team: teammates from the task board, the shared
- *  task list and mail from the tool calls that wrote them. */
+const SPAWN_TOOLS = new Set(['Agent', 'Task'])
+
+/** What the activity log knows about one subagent, keyed by its spawning call. */
+interface SpawnRecord {
+  ordinal: number
+  input: Record<string, unknown>
+  taskId?: string
+  settled?: ClaudeTaskStatus | undefined
+  summary?: string
+  /** Each report the subagent sent back when it settled. */
+  reports: { ordinal: number; message: string }[]
+}
+
+/** Fold the sidecar into the team.
+ *
+ *  The roster comes from the Agent calls in the activity log. The task board
+ *  only holds the tasks of the Claude process that runs now: a DSH restart,
+ *  a plugin reload or the idle timeout replaces the process and empties the
+ *  board, and every earlier subagent fell out of the team. The board still
+ *  gives the live status where it has the task. */
 export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: readonly ClaudeTaskInfo[]): ClaudeTeamView {
   const ordered = [...activities].sort((left, right) => left.ordinal - right.ordinal)
   const spawnInputs = new Map<string, Record<string, unknown>>()
+  const spawns = new Map<string, SpawnRecord>()
   for (const activity of ordered) {
     if (activity.toolUseId !== undefined && activity.toolName !== undefined && activity.phase === 'started') {
       const input = parseRecord(activity.detail)
       if (input !== undefined) spawnInputs.set(activity.toolUseId, input)
+      if (activity.kind === 'tool-call' && SPAWN_TOOLS.has(activity.toolName) && !spawns.has(activity.toolUseId)) {
+        spawns.set(activity.toolUseId, { ordinal: activity.ordinal, input: input ?? {}, reports: [] })
+      }
     }
   }
+  // The Agent call's result names the task id (`agentId`); newer lifecycle
+  // rows also carry the spawning call id. Either links a lifecycle row, which
+  // tells how the subagent ended, to its member.
+  const spawnOfTask = new Map<string, SpawnRecord>()
+  for (const activity of ordered) {
+    if (activity.kind !== 'tool-result' || activity.toolUseId === undefined) continue
+    const spawn = spawns.get(activity.toolUseId)
+    if (spawn === undefined) continue
+    const result = parseRecord(activity.detail)
+    const agentId = text(result?.agentId)
+    if (agentId !== undefined) {
+      spawn.taskId ??= agentId
+      spawnOfTask.set(agentId, spawn)
+    }
+    // A foreground Agent call has ended when its result arrives; a background
+    // one only reports that it launched.
+    if (result?.status !== 'async_launched') {
+      spawn.settled = activity.isError === true || activity.phase === 'failed' ? 'failed' : 'completed'
+    }
+  }
+  for (const activity of ordered) {
+    if (activity.kind !== 'subagent' || activity.parentToolUseId !== undefined) continue
+    const spawn = (activity.toolUseId === undefined ? undefined : spawns.get(activity.toolUseId))
+      ?? (activity.taskId === undefined ? undefined : spawnOfTask.get(activity.taskId))
+    if (spawn === undefined) continue
+    if (activity.taskId !== undefined) spawn.taskId ??= activity.taskId
+    if (activity.phase === 'started' || activity.phase === 'updated') {
+      // A task resumed by SendMessage starts again after it settled.
+      if (activity.title !== 'Claude subagent update') spawn.settled = undefined
+    } else if (activity.phase === 'completed' && activity.title !== 'Claude subagent update') {
+      spawn.settled = 'completed'
+      if (activity.summary !== undefined) {
+        spawn.summary = activity.summary
+        spawn.reports.push({ ordinal: activity.ordinal, message: activity.summary })
+      }
+    } else if (activity.phase === 'failed') {
+      spawn.settled = 'failed'
+      if (activity.summary !== undefined) {
+        spawn.summary = activity.summary
+        spawn.reports.push({ ordinal: activity.ordinal, message: activity.summary })
+      }
+    }
+  }
+  const boardByCall = new Map(tasks.flatMap(task => task.toolUseId === undefined ? [] : [[task.toolUseId, task] as const]))
   const teammates = tasks.filter(task => task.taskType === TEAMMATE_TASK_TYPE || task.taskType === SUBAGENT_TASK_TYPE)
-  if (teammates.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
+  if (spawns.size === 0 && teammates.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
     return EMPTY_TEAM
   }
-  const members: ClaudeTeamMember[] = teammates.map(task => {
+  const members: ClaudeTeamMember[] = []
+  for (const [toolUseId, spawn] of spawns) {
+    const task = boardByCall.get(toolUseId)
+    const prompt = text(spawn.input.prompt)
+    const description = text(spawn.input.description) ?? task?.description ?? toolUseId
+    const summary = task?.summary ?? spawn.summary
+    members.push({
+      taskId: task?.taskId ?? spawn.taskId ?? toolUseId,
+      name: text(spawn.input.name) ?? description,
+      role: 'teammate',
+      status: task?.status ?? spawn.settled ?? 'ended',
+      description,
+      toolUseId,
+      ...(prompt === undefined ? {} : { prompt }),
+      ...(summary === undefined ? {} : { summary }),
+      ...(task?.lastToolName === undefined ? {} : { lastToolName: task.lastToolName }),
+      ...(task?.usage === undefined ? {} : { usage: task.usage }),
+    })
+  }
+  // A teammate the board knows but whose spawning call the log no longer
+  // holds (the log keeps the newest rows only).
+  for (const task of teammates) {
+    if (task.toolUseId !== undefined && spawns.has(task.toolUseId)) continue
     const spawn = task.toolUseId === undefined ? undefined : spawnInputs.get(task.toolUseId)
     const prompt = text(spawn?.prompt)
-    return {
+    members.push({
       taskId: task.taskId,
       name: text(spawn?.name) ?? task.description,
       role: 'teammate',
@@ -112,9 +204,12 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       ...(task.summary === undefined ? {} : { summary: task.summary }),
       ...(task.lastToolName === undefined ? {} : { lastToolName: task.lastToolName }),
       ...(task.usage === undefined ? {} : { usage: task.usage }),
-    }
-  })
+    })
+  }
   const nameOfParent = new Map(members.flatMap(member => member.toolUseId === undefined ? [] : [[member.toolUseId, member.name] as const]))
+  // SendMessage addresses a subagent by its name or by its task id.
+  const nameOfTask = new Map(members.map(member => [member.taskId, member.name] as const))
+  const recipient = (to: string): string => to.split(', ').map(part => nameOfTask.get(part) ?? part).join(', ')
   const senderOf = (activity: ClaudeActivityEvent): string =>
     activity.parentToolUseId === undefined ? LEAD_NAME : nameOfParent.get(activity.parentToolUseId) ?? LEAD_NAME
 
@@ -175,20 +270,27 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       messages.push({
         ordinal: activity.ordinal,
         from: senderOf(activity),
-        to: to.length === 0 ? LEAD_NAME : to,
+        to: to.length === 0 ? LEAD_NAME : recipient(to),
         message,
         ...(summary === undefined ? {} : { summary }),
       })
     }
   }
+  // A subagent answers the lead with its final report, not with SendMessage.
+  for (const [toolUseId, spawn] of spawns) {
+    const from = nameOfParent.get(toolUseId) ?? LEAD_NAME
+    for (const report of spawn.reports) messages.push({ ordinal: report.ordinal, from, to: LEAD_NAME, message: report.message })
+  }
+  messages.sort((left, right) => left.ordinal - right.ordinal)
   // A create whose result never came is still a task the model asked for.
   for (const created of pendingCreates.values()) upsert(created.id, created)
   return { members, tasks: [...board.values()], messages }
 }
 
 /** A member row's status word, from the task board's vocabulary. */
-export function memberStatusKey(status: ClaudeTaskStatus): 'teamStatusRunning' | 'teamStatusCompleted' | 'teamStatusFailed' | 'teamStatusStopped' | 'teamStatusKilled' {
+export function memberStatusKey(status: ClaudeTeamMemberStatus): 'teamStatusRunning' | 'teamStatusCompleted' | 'teamStatusFailed' | 'teamStatusStopped' | 'teamStatusKilled' | 'teamStatusEnded' {
   switch (status) {
+    case 'ended': return 'teamStatusEnded'
     case 'running': return 'teamStatusRunning'
     case 'completed': return 'teamStatusCompleted'
     case 'failed': return 'teamStatusFailed'
