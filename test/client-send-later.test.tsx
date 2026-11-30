@@ -29,6 +29,11 @@ describe('send later', () => {
     expect(markup.indexOf('run the tests')).toBeLessThan(markup.indexOf('data-dsh-claude-send-later=""'))
   })
 
+  it('offers a repeat every 5 hours', () => {
+    const markup = renderToStaticMarkup(<ClaudeSendLater sessionId="s1" sends={[]} t={t} onChange={() => undefined} />)
+    expect(markup).toContain('<option value="300">Every 5 h</option>')
+  })
+
   it('draws a chip only while something is pending', () => {
     expect(renderToStaticMarkup(<SendLaterChip sends={[]} t={t} />)).toBe('')
     expect(renderToStaticMarkup(<SendLaterChip sends={[{ id: 'a', text: 'x', at: Date.now() + 65_000 }]} t={t} />)).toContain('data-dsh-claude-send-later-chip')
