@@ -13,7 +13,7 @@ export type ScheduledSendItem = NonNullable<ClaudeLoopView['sends']>[number]
 const MINUTE = 60_000
 /** Delay choices, in minutes; `custom` opens a date and time field. */
 export const SEND_LATER_DELAYS = [5, 15, 30, 60, 180, 480] as const
-export const SEND_LATER_REPEATS = [0, 60, 24 * 60] as const
+export const SEND_LATER_REPEATS = [0, 60, 5 * 60, 24 * 60] as const
 
 function parseSends(value: unknown): ScheduledSendItem[] | undefined {
   const list = (value as { sends?: unknown } | undefined)?.sends
@@ -158,6 +158,7 @@ export function ClaudeSendLater({ sessionId, sends, t, onChange }: {
         <select style={styles.sendLaterSelect} value={repeat} aria-label={t('sendLaterRepeat')} onChange={event => { setRepeat(event.target.value) }}>
           <option value="0">{t('sendLaterOnce')}</option>
           <option value="60">{t('sendLaterHourly')}</option>
+          <option value={String(5 * 60)}>{repeatLabel(5 * 60 * MINUTE, t)}</option>
           <option value={String(24 * 60)}>{t('sendLaterDaily')}</option>
         </select>
         <button type="submit" style={styles.loopBarButton} disabled={!ready}>{t('sendLaterAdd')}</button>
