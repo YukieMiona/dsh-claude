@@ -218,7 +218,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudePr
                         </div>
                         {task.description === undefined ? null : <p>{task.description}</p>}
                         <div className="dsh-claude-team-meta">
-                          <span>{task.owner === undefined ? t('teamTaskUnowned') : t('teamTaskOwner', { owner: task.owner })}</span>
+                          {task.owner === undefined ? null : <span>{t('teamTaskOwner', { owner: task.owner })}</span>}
                           {task.blockedBy.length === 0 ? null : <span>{t('teamTaskBlockedBy', { tasks: task.blockedBy.map(id => `#${id}`).join(', ') })}</span>}
                         </div>
                       </div>
