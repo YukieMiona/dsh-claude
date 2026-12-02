@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -6,6 +6,11 @@ import { ClaudeDiffPanel, type ClaudeDiffPanelInjected, type ClaudeDiffPanelProp
 import { ClaudePlanPanel, type ClaudePlanPanelInjected, type ClaudePlanPanelProps } from './ClaudePlanPanel.tsx'
 import { ClaudeTeammatePanel, type ClaudeTeammatePanelInjected, type ClaudeTeammatePanelProps } from './ClaudeTeammatePanel.tsx'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ClaudeTaskInfo } from '../events.ts'
+import type { ClaudeClientProjection } from './projection.ts'
+import { ClaudeTeamPanel } from './ClaudeTeamHeaderAction.tsx'
+import { deriveTeam } from './team.ts'
 
 /**
  * The plugin's panels as tabs of the Host's right sidebar.
@@ -28,6 +33,7 @@ export const CLAUDE_TAB_KINDS = {
   diff: 'claude-diff',
   plan: 'claude-plan',
   teammate: 'claude-teammate',
+  team: 'claude-team',
 } as const
 
 export type ClaudeTabKind = (typeof CLAUDE_TAB_KINDS)[keyof typeof CLAUDE_TAB_KINDS]
@@ -149,7 +155,24 @@ export function ClaudeTeammateTab({ useTabInfo, noteTab, ...panel }: TabBodyProp
   return <ClaudeTeammatePanel {...panel} closeDetails={closeDetails} taskId={params.teammate ?? ''} />
 }
 
-/** Declare the three tab types and their bodies; returns the per-session
+/** The session's Claude Agent Team, beside the chat. A member opens its own
+ *  Teammate tab; the Team tab stays. */
+export function ClaudeTeamTab({ useTabInfo, noteTab, t, openTeammate, useClaudeProjection }: TabBodyProps<{
+  t: Translate
+  openTeammate: (taskId: string) => void
+  useClaudeProjection: SnapshotSelectorHook<ClaudeClientProjection>
+  closeDetails: () => void
+}>) {
+  useClaudeTab(useTabInfo, noteTab)
+  const activities = useClaudeProjection(projection => projection.activities)
+  const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? NO_TASKS)
+  const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
+  return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} />
+}
+
+const NO_TASKS: readonly ClaudeTaskInfo[] = []
+
+/** Declare the four tab types and their bodies; returns the per-session
  *  open / close / toggle face the rest of the client drives them through. */
 export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSidebarTabOptions): ClaudeSidebarTabs {
   const { t, namespace } = options
@@ -162,6 +185,7 @@ export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSid
     [CLAUDE_TAB_KINDS.diff]: () => t('diffTabTitle'),
     [CLAUDE_TAB_KINDS.plan]: () => t('planPanelTitle'),
     [CLAUDE_TAB_KINDS.teammate]: () => t('teammatePanelTitle'),
+    [CLAUDE_TAB_KINDS.team]: () => t('teamTrigger'),
   }
   for (const kind of Object.values(CLAUDE_TAB_KINDS)) {
     ctx.effect(() => ctx.sidebarRightTabs.register({
@@ -194,6 +218,17 @@ export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSid
       { t, ...faceFor(CLAUDE_TAB_KINDS.teammate, sessionId) }
     ),
   }, ClaudeTeammateTab))
+
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab',
+    key: CLAUDE_TAB_KINDS.team,
+    locale: namespace,
+    inject: (sessionId: string) => ({
+      t,
+      ...faceFor(CLAUDE_TAB_KINDS.team, sessionId),
+      openTeammate: (taskId: string) => { open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: taskId }) },
+    }),
+  }, ClaudeTeamTab))
 
   const open = (kind: ClaudeTabKind, sessionId: string, params: ClaudeTabParams): void => {
     ctx.sidebarRight.openTabIn(sessionId as SessionId, kind, { params: params as never })
