@@ -489,7 +489,6 @@ declare const en: {
   readonly teamLead: "Current chat";
   readonly teamLeadIdle: "Inactive";
   readonly teamTaskOwner: "Owner {owner}";
-  readonly teamTaskUnowned: "Unowned";
   readonly teamTaskBlockedBy: "Blocked by {tasks}";
   readonly teamTasks: "Shared tasks";
   readonly teamNoTasks: "No shared tasks yet";
