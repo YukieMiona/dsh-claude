@@ -5,7 +5,7 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeTaskInfo, ClaudeTaskStatus } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
-import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus } from './team.ts'
+import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMember, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus } from './team.ts'
 
 export interface ClaudeTeamHeaderActionInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
@@ -86,6 +86,22 @@ function memberDot(status: ClaudeTeamMemberStatus): StateDotState {
   }
 }
 
+/** Finished members shown before the rest fold under "+N". */
+const RECENT_FINISHED_MEMBERS = 6
+
+/** The roster in reading order: running members, then the most recently
+ *  active. A long session can hold dozens of finished subagents; unless the
+ *  reader asks for all, only the newest few of them are listed. */
+export function rosterView(members: readonly ClaudeTeamMember[], showAll: boolean): ClaudeTeamMember[] {
+  const ordered = [...members].sort((left, right) => (
+    Number(right.status === 'running') - Number(left.status === 'running')
+    || (right.lastActive ?? 0) - (left.lastActive ?? 0)
+  ))
+  if (showAll) return ordered
+  const running = ordered.filter(member => member.status === 'running')
+  return [...running, ...ordered.filter(member => member.status !== 'running').slice(0, RECENT_FINISHED_MEMBERS)]
+}
+
 function taskDot(status: ClaudeTeamTaskStatus): StateDotState {
   return status === 'in_progress' ? 'ongoing' : status === 'completed' ? 'done' : 'idle'
 }
@@ -105,6 +121,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudePr
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? EMPTY_TASKS)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
   const [open, setOpen] = useState(false)
+  const [showAll, setShowAll] = useState(false)
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -118,6 +135,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudePr
   ensureCss()
   const running = team.members.some(member => member.status === 'running')
   const memberCount = team.members.length + 1
+  const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)
   const label = t('teamTrigger')
   return (
     <div className="dsh-claude-team-root" ref={rootRef} data-session={sessionId}>
@@ -159,7 +177,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudePr
                     <small>{t(running ? 'teamStatusRunning' : 'teamLeadIdle')}</small>
                   </span>
                 </button>
-                {team.members.map(member => (
+                {rosterView(team.members, showAll).map(member => (
                   <button
                     key={member.taskId}
                     type="button"
@@ -178,6 +196,13 @@ export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudePr
                     </span>
                   </button>
                 ))}
+                {hidden === 0 ? null : (
+                  <button type="button" className="dsh-claude-team-member" onClick={() => { setShowAll(true) }}>
+                    <span className="dsh-claude-team-member-text">
+                      <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">+{hidden}</span></span>
+                    </span>
+                  </button>
+                )}
               </div>
             </section>
             <section>
