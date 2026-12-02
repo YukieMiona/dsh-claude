@@ -909,13 +909,16 @@ export class ClaudeSupervisor {
     this.#persistLoop(sessionId)
   }
 
-  /** Whether this process holds a schedule (or a scheduler-fired turn) and so
-   *  must not be reaped as idle: Claude Code's scheduler lives in the process,
-   *  and a killed process never fires what it held. */
+  /** Whether this process holds a schedule (or a scheduler-fired turn), or
+   *  runs a background subagent or command, and so must not be reaped as idle
+   *  or evicted first: all of these live in the process, and a killed process
+   *  ends them. A subagent the lead left running when its turn ended was
+   *  killed by the idle timeout or by another session's eviction. */
   #holdsSchedule(entry: SupervisorEntry): boolean {
     return entry.adoption !== undefined
       || entry.orphanScheduledTurn === true
       || holdsProcess(this.#loops.get(entry.sessionId))
+      || [...entry.tasks.values()].some(task => task.status === 'running')
   }
 
   /** Record what a root ScheduleWakeup / CronCreate / CronDelete call left in
@@ -3046,6 +3049,24 @@ export class ClaudeSupervisor {
       })
     } catch {
       // The active output is already aborted; process cleanup cannot wait for audit availability.
+    }
+    // Claude Code's own Esc stops the main agent only; background subagents
+    // and commands run on. When the interrupt went through cleanly and such
+    // work still runs, end the DSH turn and keep the process, so stopping the
+    // lead does not kill its subagents. Their reports arrive as a turn
+    // Claude Code starts on its own, which the plugin adopts.
+    const background = [...entry.tasks.values()].some(task => task.status === 'running')
+    if (interruptError === undefined && background && entry.state === 'interrupting' && this.#entries.get(entry.sessionId) === entry) {
+      for (const toolUseId of [...active.backgroundTimers.keys()]) this.#disarmAutoBackground(active, toolUseId)
+      if (active.signal !== undefined && active.abortListener !== undefined) {
+        active.signal.removeEventListener('abort', active.abortListener)
+      }
+      entry.active = undefined
+      entry.state = 'idle'
+      entry.lastUsedAt = Date.now()
+      this.#armIdleTimer(entry)
+      this.#logger?.warn(`dsh-claude: stopped the turn in ${entry.sessionId}; its background tasks keep running`)
+      return
     }
     if (this.#entries.get(entry.sessionId) === entry) this.#entries.delete(entry.sessionId)
     await this.#disposeEntry(entry, 'turn interrupt cleanup')

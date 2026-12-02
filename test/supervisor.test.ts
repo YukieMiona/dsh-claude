@@ -2246,6 +2246,27 @@ describe('Claude supervisor', () => {
     await runtime.dispose()
   })
 
+  it('keeps the process when the lead is stopped while a background subagent runs, and does not reap it (2026-12-02)', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 300)
+    const controller = new AbortController()
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'start the subagent', signal: controller.signal })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push({ type: 'system', subtype: 'task_started', task_id: 'agent-1', tool_use_id: 'spawn-1', description: 'Render v9', task_type: 'local_agent', session_id: 'claude-session-1' } as SDKMessage)
+    await vi.waitFor(async () => expect((await projection(runtime)).tasks?.tasks).toHaveLength(1))
+    controller.abort()
+    await expect(collect(output)).rejects.toMatchObject({ name: 'AbortError' })
+    // The stop settles with the process kept and idle, not torn down.
+    await vi.waitFor(() => expect(runtime.snapshots().map(snapshot => snapshot.state)).toEqual(['idle']))
+    expect(query.interrupt).toHaveBeenCalledOnce()
+    // Past the idle timeout, the running subagent still holds the process.
+    await new Promise(resolve => setTimeout(resolve, 800))
+    expect(runtime.snapshots()).toHaveLength(1)
+    await runtime.dispose()
+  })
+
   it('teardowns when the interrupt leaves the submitted prompt queued', async () => {
     const transport = factory()
     const owner = fakeAgent()
