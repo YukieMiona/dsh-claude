@@ -34,6 +34,8 @@ export interface ClaudeTeamMember {
   summary?: string
   lastToolName?: string
   usage?: ClaudeTaskUsage
+  /** Ordinal of the member's newest row; orders the roster by recency. */
+  lastActive?: number
 }
 
 export type ClaudeTeamTaskStatus = 'pending' | 'in_progress' | 'completed'
@@ -98,6 +100,9 @@ interface SpawnRecord {
   summary?: string
   /** Each report the subagent sent back when it settled. */
   reports: { ordinal: number; message: string }[]
+  /** The newest call the subagent made, and the newest row it wrote. */
+  lastTool?: string
+  lastActive: number
 }
 
 /** Fold the sidecar into the team.
@@ -116,7 +121,7 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       const input = parseRecord(activity.detail)
       if (input !== undefined) spawnInputs.set(activity.toolUseId, input)
       if (activity.kind === 'tool-call' && SPAWN_TOOLS.has(activity.toolName) && !spawns.has(activity.toolUseId)) {
-        spawns.set(activity.toolUseId, { ordinal: activity.ordinal, input: input ?? {}, reports: [] })
+        spawns.set(activity.toolUseId, { ordinal: activity.ordinal, input: input ?? {}, reports: [], lastActive: activity.ordinal })
       }
     }
   }
@@ -163,14 +168,27 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       }
     }
   }
+  // A subagent's own calls name it by the spawning call.
+  for (const activity of ordered) {
+    const spawn = activity.parentToolUseId === undefined ? undefined : spawns.get(activity.parentToolUseId)
+    if (spawn === undefined) continue
+    spawn.lastActive = Math.max(spawn.lastActive, activity.ordinal)
+    if (activity.toolName !== undefined && activity.phase === 'started') spawn.lastTool = activity.toolName
+  }
   const boardByCall = new Map(tasks.flatMap(task => task.toolUseId === undefined ? [] : [[task.toolUseId, task] as const]))
+  // A subagent resumed by SendMessage is re-registered under the SendMessage
+  // call, so the board's call id no longer names its spawn: match by task id.
+  const boardByTask = new Map(tasks.map(task => [task.taskId, task] as const))
+  const matchedTasks = new Set<string>()
   const teammates = tasks.filter(task => task.taskType === TEAMMATE_TASK_TYPE || task.taskType === SUBAGENT_TASK_TYPE)
   if (spawns.size === 0 && teammates.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
     return EMPTY_TEAM
   }
   const members: ClaudeTeamMember[] = []
   for (const [toolUseId, spawn] of spawns) {
-    const task = boardByCall.get(toolUseId)
+    const task = boardByCall.get(toolUseId) ?? (spawn.taskId === undefined ? undefined : boardByTask.get(spawn.taskId))
+    if (task !== undefined) matchedTasks.add(task.taskId)
+    const lastToolName = task?.lastToolName ?? spawn.lastTool
     const prompt = text(spawn.input.prompt)
     const description = text(spawn.input.description) ?? task?.description ?? toolUseId
     const summary = task?.summary ?? spawn.summary
@@ -183,14 +201,15 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       toolUseId,
       ...(prompt === undefined ? {} : { prompt }),
       ...(summary === undefined ? {} : { summary }),
-      ...(task?.lastToolName === undefined ? {} : { lastToolName: task.lastToolName }),
+      ...(lastToolName === undefined ? {} : { lastToolName }),
       ...(task?.usage === undefined ? {} : { usage: task.usage }),
+      lastActive: spawn.lastActive,
     })
   }
   // A teammate the board knows but whose spawning call the log no longer
   // holds (the log keeps the newest rows only).
   for (const task of teammates) {
-    if (task.toolUseId !== undefined && spawns.has(task.toolUseId)) continue
+    if (matchedTasks.has(task.taskId) || (task.toolUseId !== undefined && spawns.has(task.toolUseId))) continue
     const spawn = task.toolUseId === undefined ? undefined : spawnInputs.get(task.toolUseId)
     const prompt = text(spawn?.prompt)
     members.push({

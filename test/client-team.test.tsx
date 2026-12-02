@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
 import { createdTaskId, deriveTeam, EMPTY_TEAM, LEAD_NAME as LEAD } from '../src/client/team.ts'
 import { teammateTranscript, transcriptItemsForStep } from '../src/client/conversation-sidecar.ts'
-import { ClaudeTeamHeaderAction } from '../src/client/ClaudeTeamHeaderAction.tsx'
+import { ClaudeTeamHeaderAction, rosterView } from '../src/client/ClaudeTeamHeaderAction.tsx'
 import { ClaudeTeammatePanel } from '../src/client/ClaudeTeammatePanel.tsx'
 import { ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
 import { EMPTY_CLAUDE_PROJECTION, type ClaudeClientProjection } from '../src/client/projection.ts'
@@ -128,6 +128,30 @@ describe('deriveTeam', () => {
       'lead -> private-imports-819: Main moved',
       'providers-839 -> lead: Done',
     ])
+  })
+
+  it('keeps one member for a subagent resumed by SendMessage, with its live status (session ef5233e7, 2026-12-02)', () => {
+    ordinal = 0
+    const log: ClaudeActivityEvent[] = [
+      call('spawn-a', 'Agent', { name: 'overlay', description: 'Overlay v6', prompt: 'p', run_in_background: true }),
+      result('spawn-a', { isAsync: true, status: 'async_launched', agentId: 'agent-a' }),
+      call('read-1', 'Read', { file_path: 'a' }, 'spawn-a'),
+      { turn: 1, step: 1, ordinal: ordinal++, kind: 'subagent', phase: 'completed', taskId: 'agent-a', title: 'Done', summary: 'Done' },
+      call('mail-1', 'SendMessage', { to: 'agent-a', message: 'Render v9' }),
+      call('bash-1', 'Bash', { command: 'render' }, 'spawn-a'),
+    ]
+    // The CLI re-registers the resumed task under the SendMessage call.
+    const board: ClaudeTaskInfo[] = [{ taskId: 'agent-a', toolUseId: 'mail-1', description: 'Overlay v6', status: 'running', taskType: 'local_agent' }]
+    const team = deriveTeam(log, board)
+    expect(team.members.map(member => [member.name, member.status, member.lastToolName])).toEqual([['overlay', 'running', 'Bash']])
+  })
+
+  it('lists running members first, then the newest finished ones, and folds the rest', () => {
+    const member = (name: string, status: 'running' | 'completed', lastActive: number) => ({ taskId: name, name, role: 'teammate' as const, status, description: name, lastActive })
+    const members = [member('old', 'completed', 1), member('live', 'running', 2), ...Array.from({ length: 8 }, (_, index) => member(`done-${index}`, 'completed', 10 + index))]
+    const view = rosterView(members, false)
+    expect(view.map(item => item.name)).toEqual(['live', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'done-2'])
+    expect(rosterView(members, true)).toHaveLength(10)
   })
 
   it('is empty for a session without a team', () => {
