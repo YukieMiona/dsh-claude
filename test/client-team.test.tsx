@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
 import { createdTaskId, deriveTeam, EMPTY_TEAM, LEAD_NAME as LEAD } from '../src/client/team.ts'
 import { teammateTranscript, transcriptItemsForStep } from '../src/client/conversation-sidecar.ts'
-import { ClaudeTeamHeaderAction, rosterView } from '../src/client/ClaudeTeamHeaderAction.tsx'
+import { ClaudeTeamHeaderAction, ClaudeTeamPanel, rosterView } from '../src/client/ClaudeTeamHeaderAction.tsx'
 import { ClaudeTeammatePanel } from '../src/client/ClaudeTeammatePanel.tsx'
 import { ClaudeTranscriptToolItem } from '../src/client/ClaudeActivityNode.tsx'
 import { EMPTY_CLAUDE_PROJECTION, type ClaudeClientProjection } from '../src/client/projection.ts'
@@ -184,15 +184,29 @@ function hook(owned: boolean, tasks: readonly ClaudeTaskInfo[], events: readonly
 }
 
 describe('ClaudeTeamHeaderAction', () => {
-  it('renders nothing without a team and a counted trigger with one', () => {
-    expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" openTeammate={vi.fn()} useClaudeProjection={hook(true, [teammates[2]!], [])} />)).toBe('')
-    expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" openTeammate={vi.fn()} useClaudeProjection={hook(false, teammates, activities())} />)).toBe('')
-    const markup = renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" openTeammate={vi.fn()} useClaudeProjection={hook(true, teammates, activities())} />)
+  const closed = { subscribe: () => () => undefined, getSnapshot: () => false }
+  const shown = { subscribe: () => () => undefined, getSnapshot: () => true }
+
+  it('renders nothing without a team, and a counted trigger for the Team tab with one', () => {
+    expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={closed} useClaudeProjection={hook(true, [teammates[2]!], [])} />)).toBe('')
+    expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={closed} useClaudeProjection={hook(false, teammates, activities())} />)).toBe('')
+    const markup = renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={closed} useClaudeProjection={hook(true, teammates, activities())} />)
     expect(markup).toContain('aria-label="Agent Team"')
-    expect(markup).toContain('aria-expanded="false"')
+    expect(markup).toContain('aria-pressed="false"')
     // Lead plus three subagents; the background command is not a member.
     expect(markup).toContain('<span class="dsh-claude-team-count">4</span>')
-    expect(markup).toContain('dsh-claude-team-trigger-label')
+    expect(markup).not.toContain('role="dialog"')
+    expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={shown} useClaudeProjection={hook(true, teammates, activities())} />)).toContain('aria-pressed="true"')
+  })
+})
+
+describe('ClaudeTeamPanel', () => {
+  it('draws members, shared tasks and mail, and omits an owner a task does not have', () => {
+    const team = deriveTeam(activities(), teammates)
+    const markup = renderToStaticMarkup(<ClaudeTeamPanel t={t} team={team} openTeammate={vi.fn()} />)
+    expect(markup).toContain('dsh-claude-team-body')
+    expect(markup).toContain('reviewer')
+    expect(markup).not.toContain('Unowned')
   })
 })
 

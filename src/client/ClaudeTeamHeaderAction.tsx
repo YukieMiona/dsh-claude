@@ -1,16 +1,17 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { createPortal } from 'react-dom'
-import { IconUserOutlineRegular, IconUsersOutlineRegular, StateDot, useDismissOnOutsidePointer, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { IconUserOutlineRegular, IconUsersOutlineRegular, StateDot, type StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeTaskInfo, ClaudeTaskStatus } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
-import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMember, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus } from './team.ts'
+import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMember, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus, type ClaudeTeamView } from './team.ts'
 
 export interface ClaudeTeamHeaderActionInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
-  /** Open one teammate's own conversation in the right sidebar. */
-  openTeammate: (taskId: string) => void
+  /** Open or close the session's Team tab in the right sidebar. */
+  toggleTeam: () => void
+  /** Whether that tab is open, for the trigger's pressed state. */
+  teamOpen: { subscribe(listener: () => void): () => void; getSnapshot(): boolean }
 }
 
 export interface ClaudeTeamHeaderActionProps extends ClaudeTeamHeaderActionInjected {
@@ -29,19 +30,13 @@ const TEAM_CSS = [
   '.dsh-claude-team-root{position:relative;display:inline-flex}',
   '.dsh-claude-team-trigger{min-height:28px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:0;border-radius:6px;',
     'align-items:center;gap:5px;padding:3px 7px;font-size:12px;font-family:inherit;display:inline-flex}',
-  '.dsh-claude-team-trigger:hover,.dsh-claude-team-trigger:focus-visible,.dsh-claude-team-trigger[aria-expanded="true"]{color:var(--dsw-alias-label-primary);outline:none}',
+  '.dsh-claude-team-trigger:hover,.dsh-claude-team-trigger:focus-visible,.dsh-claude-team-trigger[aria-pressed="true"]{color:var(--dsw-alias-label-primary);outline:none}',
   '@container (width<=480px){.dsh-claude-team-trigger-label{display:none}}',
   '.dsh-claude-team-count{color:var(--dsw-alias-label-caption);font-variant-numeric:tabular-nums;font-size:12px;font-weight:400;line-height:16px}',
-  '.dsh-claude-team-panel{z-index:100;box-sizing:border-box;--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);width:min(500px,100vw - 32px);',
-    'max-height:min(680px,100vh - 32px);box-shadow:var(--dsw-elevation-prominent);border:0;border-radius:12px;flex-direction:column;padding:8px 2px 0;display:flex;position:fixed;overflow:hidden;',
-    'color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);font-size:12px;line-height:17px}',
-  '.dsh-claude-team-panel:before{content:"";z-index:-1;background:var(--dsw-specific-menu);backdrop-filter:var(--dsw-menu-backdrop-filter);border-radius:12px;position:absolute;inset:0}',
-  '.dsh-claude-team-panel[data-compact]{width:min(320px,100vw - 32px)}',
-  '.dsh-claude-team-panel[data-compact] .dsh-claude-team-roster{grid-template-columns:minmax(0,1fr)}',
-  '.dsh-claude-team-body{flex:auto;min-height:0;padding:0 9px 16px 14px;overflow-y:auto;scrollbar-gutter:stable}',
-  '.dsh-claude-team-panel h3{color:var(--dsw-alias-label-primary);align-items:center;gap:8px;margin:16px 0 8px 4px;font-size:13px;font-weight:500;display:flex}',
+  '.dsh-claude-team-body{box-sizing:border-box;height:100%;padding:8px 9px 16px 14px;overflow-y:auto;scrollbar-gutter:stable;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);font-size:12px;line-height:17px}',
+  '.dsh-claude-team-body h3{color:var(--dsw-alias-label-primary);align-items:center;gap:8px;margin:16px 0 8px 4px;font-size:13px;font-weight:500;display:flex}',
   '.dsh-claude-team-body section:first-of-type h3{margin-top:8px}',
-  '.dsh-claude-team-roster{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;display:grid}',
+  '.dsh-claude-team-roster{grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;display:grid}',
   '.dsh-claude-team-member{--dsw-elevation-stroke-color:var(--dsw-alias-border-l2);min-width:0;box-shadow:var(--dsw-elevation-stroke);background:var(--dsw-alias-bg-layer-2);',
     'color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;border:0;border-radius:8px;align-items:flex-start;gap:8px;padding:10px 12px;display:flex;font:inherit}',
   '.dsh-claude-team-member:disabled{cursor:default}',
@@ -106,143 +101,127 @@ function taskDot(status: ClaudeTeamTaskStatus): StateDotState {
   return status === 'in_progress' ? 'ongoing' : status === 'completed' ? 'done' : 'idle'
 }
 
-/** Under the trigger, kept inside the viewport with the Host's 16px margin. */
-function panelPosition(trigger: HTMLElement | null): CSSProperties | undefined {
-  if (trigger === null || typeof window === 'undefined') return undefined
-  const rect = trigger.getBoundingClientRect()
-  const width = Math.min(500, window.innerWidth - 32)
-  const left = Math.max(16, Math.min(rect.left, window.innerWidth - 16 - width))
-  return { left, top: rect.bottom + 6 }
-}
-
-export function ClaudeTeamHeaderAction({ t, sessionId, openTeammate, useClaudeProjection }: ClaudeTeamHeaderActionProps) {
+export function ClaudeTeamHeaderAction({ t, sessionId, toggleTeam, teamOpen, useClaudeProjection }: ClaudeTeamHeaderActionProps) {
   const owned = useClaudeProjection(projection => projection.owned)
   const activities = useClaudeProjection(projection => projection.activities)
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? EMPTY_TASKS)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
-  const [open, setOpen] = useState(false)
-  const [showAll, setShowAll] = useState(false)
-  const [position, setPosition] = useState<CSSProperties | undefined>(undefined)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
-  useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef)
-  useLayoutEffect(() => {
-    if (open) setPosition(panelPosition(triggerRef.current))
-  }, [open])
+  const open = useSyncExternalStore(teamOpen.subscribe, teamOpen.getSnapshot, teamOpen.getSnapshot)
   // Every hook above this line: the slot crashes on a conditional hook.
   if (!owned || (team.members.length === 0 && team.tasks.length === 0)) return null
   ensureCss()
   const running = team.members.some(member => member.status === 'running')
-  const memberCount = team.members.length + 1
-  const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)
   const label = t('teamTrigger')
   return (
-    <div className="dsh-claude-team-root" ref={rootRef} data-session={sessionId}>
+    <div className="dsh-claude-team-root" data-session={sessionId}>
       <button
         type="button"
-        ref={triggerRef}
         className="dsh-claude-team-trigger"
         aria-label={label}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => { setOpen(value => !value) }}
+        aria-pressed={open}
+        onClick={toggleTeam}
       >
         <IconUsersOutlineRegular size={14} />
         <span className="dsh-claude-team-trigger-label">{label}</span>
-        <span className="dsh-claude-team-count">{memberCount}</span>
+        <span className="dsh-claude-team-count">{team.members.length + 1}</span>
         {running ? <StateDot state="ongoing" /> : null}
       </button>
-      {!open || typeof document === 'undefined' ? null : createPortal(
-        <div
-          ref={panelRef}
-          className="dsh-claude-team-panel"
-          data-compact={memberCount <= 2 || undefined}
-          style={position ?? { visibility: 'hidden', left: 0, top: 0 }}
-          role="dialog"
-          tabIndex={-1}
-          aria-label={label}
-        >
-          <div className="dsh-claude-team-body">
-            <section>
-              <h3>{t('teamMembers')}<span className="dsh-claude-team-count">{memberCount}</span></h3>
-              <div className="dsh-claude-team-roster">
-                <button type="button" className="dsh-claude-team-member" data-current disabled>
-                  <span className="dsh-claude-team-member-dot"><IconUserOutlineRegular size={14} /></span>
-                  <span className="dsh-claude-team-member-text">
-                    <span className="dsh-claude-team-member-name">
-                      <span className="dsh-claude-team-member-name-text">{LEAD_NAME}</span>
-                      <span className="dsh-claude-team-tag">{t('teamLead')}</span>
-                    </span>
-                    <small>{t(running ? 'teamStatusRunning' : 'teamLeadIdle')}</small>
-                  </span>
-                </button>
-                {rosterView(team.members, showAll).map(member => (
-                  <button
-                    key={member.taskId}
-                    type="button"
-                    className="dsh-claude-team-member"
-                    aria-label={t('teammateOpen', { name: member.name })}
-                    title={member.description}
-                    onClick={() => {
-                      setOpen(false)
-                      openTeammate(member.taskId)
-                    }}
-                  >
-                    <span className="dsh-claude-team-member-dot"><StateDot state={memberDot(member.status)} /></span>
-                    <span className="dsh-claude-team-member-text">
-                      <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">{member.name}</span></span>
-                      <small>{t(memberStatusKey(member.status))}{member.lastToolName === undefined ? '' : ` · ${member.lastToolName}`}</small>
-                    </span>
-                  </button>
-                ))}
-                {hidden === 0 ? null : (
-                  <button type="button" className="dsh-claude-team-member" onClick={() => { setShowAll(true) }}>
-                    <span className="dsh-claude-team-member-text">
-                      <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">+{hidden}</span></span>
-                    </span>
-                  </button>
-                )}
-              </div>
-            </section>
-            <section>
-              {team.tasks.length === 0 ? <p className="dsh-claude-team-empty">{t('teamNoTasks')}</p> : (
-                <>
-                  <h3>{t('teamTasks')}<span className="dsh-claude-team-count">{team.tasks.length}</span></h3>
-                  <div className="dsh-claude-team-tasks">
-                    {team.tasks.map(task => (
-                      <div key={task.id} className="dsh-claude-team-task">
-                        <div className="dsh-claude-team-task-title">
-                          <strong>{task.subject}</strong>
-                          <span className="dsh-claude-team-task-state"><StateDot state={taskDot(task.status)} />{t(taskStatusKey(task.status))}</span>
-                        </div>
-                        {task.description === undefined ? null : <p>{task.description}</p>}
-                        <div className="dsh-claude-team-meta">
-                          {task.owner === undefined ? null : <span>{t('teamTaskOwner', { owner: task.owner })}</span>}
-                          {task.blockedBy.length === 0 ? null : <span>{t('teamTaskBlockedBy', { tasks: task.blockedBy.map(id => `#${id}`).join(', ') })}</span>}
-                        </div>
-                      </div>
-                    ))}
+    </div>
+  )
+}
+
+export interface ClaudeTeamPanelProps {
+  t: ClaudeTeamHeaderActionInjected['t']
+  team: ClaudeTeamView
+  /** Open one teammate's own conversation in the right sidebar. */
+  openTeammate: (taskId: string) => void
+}
+
+/** The team itself: members, the shared task list and mail. Drawn by the
+ *  Team tab of the right sidebar, so it stays beside the chat while the lead
+ *  works and updates as the projection does. */
+export function ClaudeTeamPanel({ t, team, openTeammate }: ClaudeTeamPanelProps) {
+  const [showAll, setShowAll] = useState(false)
+  ensureCss()
+  const running = team.members.some(member => member.status === 'running')
+  const memberCount = team.members.length + 1
+  const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)
+  return (
+    <div className="dsh-claude-team-body">
+      <section>
+        <h3>{t('teamMembers')}<span className="dsh-claude-team-count">{memberCount}</span></h3>
+        <div className="dsh-claude-team-roster">
+          <button type="button" className="dsh-claude-team-member" data-current disabled>
+            <span className="dsh-claude-team-member-dot"><IconUserOutlineRegular size={14} /></span>
+            <span className="dsh-claude-team-member-text">
+              <span className="dsh-claude-team-member-name">
+                <span className="dsh-claude-team-member-name-text">{LEAD_NAME}</span>
+                <span className="dsh-claude-team-tag">{t('teamLead')}</span>
+              </span>
+              <small>{t(running ? 'teamStatusRunning' : 'teamLeadIdle')}</small>
+            </span>
+          </button>
+          {rosterView(team.members, showAll).map(member => (
+            <button
+              key={member.taskId}
+              type="button"
+              className="dsh-claude-team-member"
+              aria-label={t('teammateOpen', { name: member.name })}
+              title={member.description}
+              onClick={() => {
+                openTeammate(member.taskId)
+              }}
+            >
+              <span className="dsh-claude-team-member-dot"><StateDot state={memberDot(member.status)} /></span>
+              <span className="dsh-claude-team-member-text">
+                <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">{member.name}</span></span>
+                <small>{t(memberStatusKey(member.status))}{member.lastToolName === undefined ? '' : ` · ${member.lastToolName}`}</small>
+              </span>
+            </button>
+          ))}
+          {hidden === 0 ? null : (
+            <button type="button" className="dsh-claude-team-member" onClick={() => { setShowAll(true) }}>
+              <span className="dsh-claude-team-member-text">
+                <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">+{hidden}</span></span>
+              </span>
+            </button>
+          )}
+        </div>
+      </section>
+      <section>
+        {team.tasks.length === 0 ? <p className="dsh-claude-team-empty">{t('teamNoTasks')}</p> : (
+          <>
+            <h3>{t('teamTasks')}<span className="dsh-claude-team-count">{team.tasks.length}</span></h3>
+            <div className="dsh-claude-team-tasks">
+              {team.tasks.map(task => (
+                <div key={task.id} className="dsh-claude-team-task">
+                  <div className="dsh-claude-team-task-title">
+                    <strong>{task.subject}</strong>
+                    <span className="dsh-claude-team-task-state"><StateDot state={taskDot(task.status)} />{t(taskStatusKey(task.status))}</span>
                   </div>
-                </>
-              )}
-            </section>
-            {team.messages.length === 0 ? null : (
-              <section>
-                <h3>{t('teamMessages')}<span className="dsh-claude-team-count">{team.messages.length}</span></h3>
-                <div className="dsh-claude-team-tasks">
-                  {team.messages.slice(-MAX_MESSAGES).map(message => (
-                    <div key={message.ordinal} className="dsh-claude-team-task">
-                      <div className="dsh-claude-team-task-title"><strong>{message.from} → {message.to}</strong></div>
-                      <p>{message.summary ?? message.message}</p>
-                    </div>
-                  ))}
+                  {task.description === undefined ? null : <p>{task.description}</p>}
+                  <div className="dsh-claude-team-meta">
+                    {task.owner === undefined ? null : <span>{t('teamTaskOwner', { owner: task.owner })}</span>}
+                    {task.blockedBy.length === 0 ? null : <span>{t('teamTaskBlockedBy', { tasks: task.blockedBy.map(id => `#${id}`).join(', ') })}</span>}
+                  </div>
                 </div>
-              </section>
-            )}
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+      {team.messages.length === 0 ? null : (
+        <section>
+          <h3>{t('teamMessages')}<span className="dsh-claude-team-count">{team.messages.length}</span></h3>
+          <div className="dsh-claude-team-tasks">
+            {team.messages.slice(-MAX_MESSAGES).map(message => (
+              <div key={message.ordinal} className="dsh-claude-team-task">
+                <div className="dsh-claude-team-task-title"><strong>{message.from} → {message.to}</strong></div>
+                <p>{message.summary ?? message.message}</p>
+              </div>
+            ))}
           </div>
-        </div>,
-        document.body,
+        </section>
       )}
     </div>
   )

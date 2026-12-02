@@ -325,7 +325,8 @@ ${error.stack ?? ''}`
     locale: namespace,
     inject: (sessionId: string): ClaudeTeamHeaderActionInjected => ({
       t,
-      openTeammate: taskId => { sidebarTabs.open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: taskId }) },
+      toggleTeam: () => { sidebarTabs.toggle(CLAUDE_TAB_KINDS.team, sessionId, {}) },
+      teamOpen: sidebarTabs.sourceFor(CLAUDE_TAB_KINDS.team, sessionId),
     }),
   }, ClaudeTeamHeaderAction))
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
