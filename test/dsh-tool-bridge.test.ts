@@ -6,7 +6,7 @@ const agent = { id: 'session-1' } as unknown as Agent
 
 function registry(overrides: Partial<DshToolRegistry> = {}): DshToolRegistry & { execute: ReturnType<typeof vi.fn> } {
   return {
-    schemas: () => [
+    getAll: () => [
       {
         name: 'sentinel_watch',
         description: 'Register a durable condition watch.',
@@ -84,5 +84,36 @@ describe('DSH tool bridge', () => {
       { type: 'text', text: '{"type":"reference","id":7}' },
     ])
     expect(mcpContent([])).toEqual([{ type: 'text', text: '(no output)' }])
+  })
+
+  it('lists tools through schemas on a Host that predates getAll', () => {
+    const host = registry({ getAll: undefined, schemas: () => [{ name: 'sentinel_watch', parameters: { type: 'object', properties: { note: { type: 'string' } } } }] })
+    const tools = bridgedDshTools(host, () => agent, ['sentinel_watch'])
+    expect(tools.map(definition => definition.name)).toEqual(['sentinel_watch'])
+  })
+
+  it('serves nothing, and says why, when the Host cannot list a session tools', () => {
+    const warned: string[] = []
+    const unreachable = registry({ getAll: () => { throw new Error('TOOL_REGISTRY_UNAVAILABLE') } })
+    expect(createDshToolBridge(unreachable, () => agent, ['sentinel_watch'], message => { warned.push(message) })).toBeUndefined()
+    expect(warned).toEqual([expect.stringContaining('cannot list this session\'s tools')])
+
+    const none = registry({ getAll: undefined })
+    expect(createDshToolBridge(none, () => agent, ['sentinel_watch'], message => { warned.push(message) })).toBeUndefined()
+    expect(warned).toEqual(expect.arrayContaining([expect.stringContaining('neither getAll() nor schemas()')]))
+  })
+
+  it('stays quiet when the registry lists nothing at all', () => {
+    const warned: string[] = []
+    expect(createDshToolBridge(registry({ getAll: () => [] }), () => agent, ['sentinel_watch'], message => { warned.push(message) })).toBeUndefined()
+    expect(warned).toEqual([])
+  })
+
+  it('names the tools it asked for and the tools it found when none match', () => {
+    // A PTC root lists only run_code, so a requested named tool cannot match.
+    const warned: string[] = []
+    const ptcRoot = registry({ getAll: () => [{ name: 'run_code', parameters: { type: 'object', properties: {} } }] })
+    expect(createDshToolBridge(ptcRoot, () => agent, ['sentinel_watch', 'sentinel_list'], message => { warned.push(message) })).toBeUndefined()
+    expect(warned).toEqual(['dsh-claude: none of the requested DSH tools (sentinel_watch, sentinel_list) are callable in this session; it offers: run_code'])
   })
 })
