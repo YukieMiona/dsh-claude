@@ -554,6 +554,9 @@ declare class ClaudeSupervisor {
     resolveAgent?: (sessionId: string) => Agent | undefined;
     /** Write a session's schedule to disk so a restart can start it again. */
     saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void;
+    /** When an exhausted subscription window starts again (epoch ms), from a
+     *  gateway that knows it; undefined when none does. */
+    limitResetAt?: () => Promise<number | undefined>;
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined;
