@@ -560,6 +560,10 @@ declare class ClaudeSupervisor {
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined;
+    /** Environment a Claude Code process for this CLI model id needs on top of
+     *  the Host's own: a gateway model gets the gateway's address and key.
+     *  Undefined leaves the process on the Host's environment. */
+    processEnv?: (model: string) => Promise<Record<string, string> | undefined>;
   });
   snapshots(): ClaudeSupervisorSnapshot[];
   /** The slash commands for a session.
@@ -614,6 +618,23 @@ declare class ClaudeSupervisor {
   backgroundToolCall(sessionId: string, toolUseId: string): Promise<'moved' | 'not-running' | 'unavailable'>;
 }
 //#endregion
+//#region src/plan-usage.d.ts
+/** One utilization window. `label` is only set for server-named model buckets
+ *  (e.g. 'Fable'); the fixed windows are translated client-side from `id`. */
+interface PlanUsageWindow {
+  readonly id: string;
+  readonly label?: string;
+  readonly utilization?: number;
+  readonly resetsAt?: string;
+}
+interface PlanUsageReport {
+  readonly available: boolean;
+  readonly subscription?: string;
+  readonly windows: readonly PlanUsageWindow[];
+  readonly fetchedAt: number;
+  readonly message?: string;
+}
+//#endregion
 //#region src/index.d.ts
 declare const name = "llm-claude";
 declare const inject: string[];
@@ -626,9 +647,16 @@ interface Config {
   maxProcesses?: number;
   /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
   foregroundBashBackgroundMs?: number;
+  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
+   *  upstreams; empty for none. The Claude models never go through it. */
+  gatewayUrl?: string;
+  /** The file holding the gateway key this plugin sends. */
+  gatewayKeyFile?: string;
 }
 declare const Config: z<Config>;
-declare function mountClaudeMetadata(ctx: Context, supervisor: ClaudeSupervisor, agent: Agent, model: string, publishCommands?: (commands: readonly ClaudeCommandView[]) => void, resolveCommands?: () => ClaudeAgentCommandService | undefined): (() => Promise<void>) | undefined;
+declare function mountClaudeMetadata(ctx: Context, supervisor: ClaudeSupervisor, agent: Agent, model: string, publishCommands?: (commands: readonly ClaudeCommandView[]) => void, resolveCommands?: () => ClaudeAgentCommandService | undefined,
+/** The plan windows from a configured gateway; undefined asks the session's CLI. */
+readQuotas?: (fetchedAt: number) => Promise<PlanUsageReport | undefined>): (() => Promise<void>) | undefined;
 declare function apply(ctx: Context, config: Config): Promise<void>;
 //#endregion
 export { CLAUDE_STEERING_SERVICE, type ClaudeSteeringOutcome, type ClaudeSteeringService, Config, apply, inject, mountClaudeMetadata, name };
