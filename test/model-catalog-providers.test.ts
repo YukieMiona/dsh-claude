@@ -150,6 +150,21 @@ describe('provider routes of a lineup', () => {
     expect(replace).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps claude/ rows under claude, drops the repeated heading and tells same-named rows apart', () => {
+    // Seen live 2026-12-03 behind a gateway that points two aliases at one model.
+    recordClaudeModels([
+      row('default', 'Default (recommended)'),
+      row('fable', 'Fable 5.2'),
+      row('sonnet', 'Fable 5.2'),
+      row('claude/claude-fable-5-2', 'Fable 5.2'),
+      row('claude/claude-opus-5-5[1m]', 'Claude Opus 5.5 · Claude Code'),
+    ])
+    expect(claudeLineupProviders()).toEqual(['claude'])
+    expect(claudeModelsOf('claude').map(model => model.name).slice(0, 5)).toEqual([
+      'Default (recommended)', 'Fable 5.2 (fable)', 'Fable 5.2 (sonnet)', 'Fable 5.2 (claude/claude-fable-5-2)', 'Claude Opus 5.5',
+    ])
+  })
+
   it('tells a listener about each recorded lineup until it is disposed', () => {
     const listener = vi.fn()
     const dispose = onClaudeLineup(listener)

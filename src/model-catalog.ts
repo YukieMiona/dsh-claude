@@ -71,7 +71,8 @@ const UPSTREAM_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 export function claudeModelUpstream(value: string, displayName: string): ClaudeModelUpstream | undefined {
   const slash = value.indexOf('/')
   const key = slash < 0 ? '' : value.slice(0, slash)
-  if (!UPSTREAM_KEY.test(key)) return undefined
+  // `claude/<model>` names Claude Code's own subscription: no second heading for it.
+  if (!UPSTREAM_KEY.test(key) || key === CLAUDE_CODE_PROVIDER) return undefined
   const cut = displayName.lastIndexOf(LABEL_SEPARATOR)
   const suffix = cut < 0 ? '' : displayName.slice(cut + LABEL_SEPARATOR.length).trim()
   if (suffix === CLAUDE_CODE_PROVIDER_NAME) return undefined
@@ -251,17 +252,25 @@ export function claudeProviderName(provider: string): string {
 }
 
 /**
- * The rows one route lists. Under an upstream's own heading a row drops the
- * upstream name its label repeats.
+ * The rows one route lists. A row drops the heading its label repeats
+ * (`Step 5 · OpenCode Go` under that upstream, `Claude Opus 5.5 · Claude Code`
+ * under `claude`). Rows that then share a name get their id appended: a
+ * gateway can point the `fable` and `sonnet` aliases at one model, and the CLI
+ * labels both with that model's name.
  * @param provider - a route of this package.
  */
 export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
-  return latestClaudeModels().filter(row => providerOfRow(row) === provider).map((row) => {
-    const suffix = `${LABEL_SEPARATOR}${row.upstream?.name ?? ''}`
-    return provider !== CLAUDE_CODE_PROVIDER && row.name.endsWith(suffix) && row.name.length > suffix.length
+  const rows = latestClaudeModels().filter(row => providerOfRow(row) === provider).map((row) => {
+    // A row of an upstream whose route the Host does not hold sits under
+    // `claude` and keeps its upstream's name.
+    const suffix = `${LABEL_SEPARATOR}${provider === CLAUDE_CODE_PROVIDER ? CLAUDE_CODE_PROVIDER_NAME : row.upstream?.name ?? ''}`
+    return row.name.endsWith(suffix) && row.name.length > suffix.length
       ? { ...row, name: row.name.slice(0, -suffix.length) }
       : row
   })
+  const uses = new Map<string, number>()
+  for (const row of rows) uses.set(row.name, (uses.get(row.name) ?? 0) + 1)
+  return rows.map(row => (uses.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
 }
 
 /** The lineup to advertise: whatever the CLI last reported, else the seed. */
