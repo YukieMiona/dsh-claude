@@ -57,6 +57,7 @@ import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
+import { claudeLimitResetAt, localGatewayUrl, readMagpieQuotas } from './magpie.ts'
 import { ScheduledSendStore, registerScheduledSendRoute } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
@@ -213,8 +214,16 @@ export function mountClaudeMetadata(
       // Plan limits belong to the account, not the session, so any idle Claude
       // agent can refresh the cache the (session-less) settings page reads.
       try {
-        const plan = await supervisor.planUsage(agent, model)
-        if (!stopped) recordPlanUsage(normalizePlanUsage(plan, Date.now()))
+        // Behind magpie Claude Code holds no claude.ai sign-in, so the gateway
+        // is asked for the windows; that starts no process and needs no session.
+        const gateway = await localGatewayUrl()
+        const quotas = gateway === undefined ? undefined : await readMagpieQuotas(gateway, Date.now())
+        if (quotas !== undefined) {
+          if (!stopped) recordPlanUsage(quotas)
+        } else {
+          const plan = await supervisor.planUsage(agent, model)
+          if (!stopped) recordPlanUsage(normalizePlanUsage(plan, Date.now()))
+        }
       } catch (error) {
         if (!deferrable(error)) warn('plan usage', error)
       }
@@ -305,6 +314,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
     saveLoop: (sessionId, loop) => { loops.save(sessionId, loop) },
+    limitResetAt: async () => {
+      const gateway = await localGatewayUrl()
+      return gateway === undefined ? undefined : claudeLimitResetAt(await readMagpieQuotas(gateway, Date.now()), Date.now())
+    },
     // DSH tools Claude has no twin of (the sentinel first), as an MCP server.
     dshTools: sessionId => createDshToolBridge(
       ctx.get('tools') as DshToolRegistry | undefined,
@@ -773,7 +786,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return cwd === undefined ? false : restoreWorktreeTree(subprocess, cwd, tree)
       },
     })
-    registerPlanUsageRoute(webCtx, fetchedAt => probePlanUsage(supervisorConfig.executablePath, fetchedAt))
+    registerPlanUsageRoute(webCtx, async fetchedAt => {
+      const gateway = await localGatewayUrl()
+      const quotas = gateway === undefined ? undefined : await readMagpieQuotas(gateway, fetchedAt)
+      return quotas ?? probePlanUsage(supervisorConfig.executablePath, fetchedAt)
+    })
     const claudeSessionBusy = (sessionId: string): boolean => supervisor.snapshots().some(item => (
       item.sessionId === sessionId && (item.state === 'running' || item.state === 'interrupting')
     ))
