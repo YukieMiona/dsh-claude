@@ -651,6 +651,7 @@ export class ClaudeSupervisor {
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
   readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
   readonly #limitResetAt: (() => Promise<number | undefined>) | undefined
+  readonly #processEnv: (model: string) => Promise<Record<string, string> | undefined>
   readonly #dshTools: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
   readonly #contextWindows = new Map<string, number>()
   /** The last slash-command catalog read in each working folder, and the
@@ -698,6 +699,10 @@ export class ClaudeSupervisor {
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
+    /** Environment a Claude Code process for this CLI model id needs on top of
+     *  the Host's own: a gateway model gets the gateway's address and key.
+     *  Undefined leaves the process on the Host's environment. */
+    processEnv?: (model: string) => Promise<Record<string, string> | undefined>
   }) {
     this.#runtime = dependencies.runtime
     this.#approval = dependencies.approval
@@ -714,6 +719,7 @@ export class ClaudeSupervisor {
     this.#saveLoop = dependencies.saveLoop
     this.#limitResetAt = dependencies.limitResetAt
     this.#dshTools = dependencies.dshTools ?? (() => undefined)
+    this.#processEnv = dependencies.processEnv ?? (async () => undefined)
   }
 
   snapshots(): ClaudeSupervisorSnapshot[] {
@@ -1883,8 +1889,16 @@ export class ClaudeSupervisor {
     }
     const userQuestion = createUserQuestionBridge(this.#userQuestions, activeInteraction)
     const canUseTool = createPermissionBridge(this.#approval, activeInteraction, userQuestion, this.planFeedback, this.#userQuestions)
+    // `model` is the selector alias DSH persists; the CLI is given the id
+    // that alias currently stands for.
+    const cliModel = claudeModelValue(model)
+    // A model change restarts the process (see runTurn), so the environment
+    // chosen here holds for every turn this process runs.
+    const extraEnv = await this.#processEnv(cliModel)
+    if (signalAborted(signal) || signalAborted(cancellationSignal)) throw abortFailure()
     const options: ClaudeOptions = {
       pathToClaudeCodeExecutable: this.#config.executablePath,
+      ...(extraEnv === undefined ? {} : { env: { ...process.env, ...extraEnv } }),
       cwd,
       settingSources: ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: SYSTEM_PROMPT_APPEND },
@@ -1924,9 +1938,7 @@ export class ClaudeSupervisor {
         resume: binding.claudeSessionId,
         ...(forkAt === undefined ? {} : { resumeSessionAt: forkAt }),
       }),
-      // `model` is the selector alias DSH persists; the CLI is given the id
-      // that alias currently stands for.
-      model: claudeModelValue(model),
+      model: cliModel,
       ...(thinkingMode === undefined
         ? {}
         : thinkingMode === 'off'

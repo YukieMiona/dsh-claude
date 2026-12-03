@@ -6,13 +6,6 @@ import { ClaudeProcessLimitError, ClaudeTurnBusyError } from '../src/supervisor.
 import type { ClaudeAgentCommandService } from '../src/command-bridge.ts'
 import { latestPlanUsage, resetPlanUsage } from '../src/plan-usage.ts'
 
-// The bridge asks a local gateway (magpie) for plan limits first. Tests must
-// not read the gateway of the machine they run on.
-vi.mock('../src/magpie.ts', async original => ({
-  ...(await original<typeof import('../src/magpie.ts')>()),
-  localGatewayUrl: async () => undefined,
-}))
-
 function createHostContext() {
   return {
     agentPresets: { composedPreset: vi.fn(() => CLAUDE_CODE_PRESET_ID) },

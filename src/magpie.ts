@@ -1,46 +1,123 @@
 /**
- * Claude Code behind magpie (github.com/yetone/magpie), a local model gateway.
+ * Claude Code next to magpie (github.com/yetone/magpie), a local model gateway.
  *
- * magpie points Claude Code at itself through `ANTHROPIC_BASE_URL` in the
- * `env` block of `~/.claude/settings.json`, with a gateway key as the auth
- * token. Claude Code then no longer holds a claude.ai sign-in, so its own
- * `/usage` request has nothing to report. The gateway knows the windows of
- * every subscription it serves and lists them at `/v1/magpie/quotas`.
+ * Claude Code keeps its own claude.ai sign-in and runs the Claude models
+ * directly. magpie serves the other upstreams (OpenCode Go, ChatGPT, DeepSeek,
+ * routing groups): a session whose model is `<upstream>/<model>` gets the
+ * gateway as its `ANTHROPIC_BASE_URL`, and no other session does. Pointing every
+ * Claude Code process at the gateway, as magpie's own setup does, puts the
+ * Claude models behind a second `claude` process that magpie runs, and leaves
+ * Claude Code with no sign-in of its own.
+ *
+ * The gateway is named in this plugin's config, never read from Claude Code's
+ * settings: its key stays in a file and reaches only the processes that use it.
  */
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { PlanUsageReport, PlanUsageWindow } from './plan-usage.ts'
 
 const QUOTA_PATH = '/v1/magpie/quotas'
+const MODELS_PATH = '/v1/models'
 const QUOTA_TIMEOUT_MS = 8_000
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+/** The upstream key magpie gives the Claude subscription. Its models run on
+ *  Claude Code's own sign-in, so the gateway's copies of them are not listed. */
+const SUBSCRIPTION_UPSTREAM = 'claude'
+const ONE_MILLION = 1_000_000
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-/** The gateway Claude Code is pointed at, when that is a local address.
- *  Undefined for a direct Anthropic sign-in or a remote base URL.
- *  @param settingsFile - Claude Code's user settings; the default is `~/.claude/settings.json`. */
-export async function localGatewayUrl(
-  settingsFile: string = join(homedir(), '.claude', 'settings.json'),
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): Promise<string | undefined> {
-  let base = env.ANTHROPIC_BASE_URL
+/** Where the gateway is and the file that holds the key this plugin sends it. */
+export interface ClaudeGateway {
+  url: string
+  keyFile: string
+}
+
+/** The configured gateway, when its address is a local one. A remote address is
+ *  refused: the key would leave the machine. */
+export function claudeGateway(url: string | undefined, keyFile: string | undefined): ClaudeGateway | undefined {
+  if (url === undefined || url.length === 0 || keyFile === undefined || keyFile.length === 0) return undefined
   try {
-    const settings = record(JSON.parse(await readFile(settingsFile, 'utf8')))
-    const value = record(settings?.env)?.ANTHROPIC_BASE_URL
-    if (typeof value === 'string' && value.length > 0) base = value
-  } catch {
-    // No settings file, or one that is not JSON: only the process env counts.
-  }
-  if (base === undefined || base.length === 0) return undefined
-  try {
-    const url = new URL(base)
-    return LOOPBACK.has(url.hostname) ? url.origin : undefined
+    const parsed = new URL(url)
+    return LOOPBACK.has(parsed.hostname) ? { url: parsed.origin, keyFile } : undefined
   } catch {
     return undefined
+  }
+}
+
+/** Whether a CLI model id names a gateway upstream: `<upstream>/<model>`, the
+ *  subscription's own `claude/` excepted. */
+export function isGatewayModel(value: string): boolean {
+  const slash = value.indexOf('/')
+  return slash > 0 && value.slice(0, slash) !== SUBSCRIPTION_UPSTREAM
+}
+
+/** A gateway id for the Claude subscription (`claude/claude-opus-5-5[1m]`),
+ *  as the model id Claude Code runs on its own sign-in. Other ids unchanged. */
+export function directClaudeModel(value: string): string {
+  return value.startsWith(`${SUBSCRIPTION_UPSTREAM}/`) ? value.slice(SUBSCRIPTION_UPSTREAM.length + 1) : value
+}
+
+/** One gateway model with the reasoning levels it takes. */
+export interface GatewayModel {
+  info: ModelInfo
+  levels: readonly string[]
+}
+
+/**
+ * The gateway's `GET /v1/models` answer as lineup rows. The id gets `[1m]` for
+ * a 1M-token context, the spelling magpie used in Claude Code's model picker,
+ * so a selection saved from that picker still names its row.
+ */
+export function normalizeGatewayModels(value: unknown): GatewayModel[] {
+  const list = record(value)?.data
+  if (!Array.isArray(list)) return []
+  const models: GatewayModel[] = []
+  for (const item of list) {
+    const row = record(item)
+    const id = typeof row?.id === 'string' ? row.id : undefined
+    if (row === undefined || id === undefined || !isGatewayModel(id)) continue
+    const context = typeof row.context_window === 'number' ? row.context_window : undefined
+    const label = typeof row.magpie_label === 'string' ? row.magpie_label : typeof row.display_name === 'string' ? row.display_name : id
+    const levels = Array.isArray(row.reasoning_levels) ? row.reasoning_levels.filter((level): level is string => typeof level === 'string') : []
+    models.push({
+      info: { value: context !== undefined && context >= ONE_MILLION ? `${id}[1m]` : id, displayName: label, description: 'via magpie' },
+      levels,
+    })
+  }
+  return models
+}
+
+/** Read the gateway's models. Undefined when it does not answer. */
+export async function readGatewayModels(gatewayUrl: string, fetcher: typeof fetch = fetch): Promise<GatewayModel[] | undefined> {
+  try {
+    const response = await fetcher(`${gatewayUrl}${MODELS_PATH}`, { signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS) })
+    if (!response.ok) return undefined
+    return normalizeGatewayModels(await response.json())
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The environment of a Claude Code process that runs a gateway model. Claude
+ * Code knows the effort levels of its own models only, so the gateway's levels
+ * for this model are passed in `CLAUDE_CODE_MODEL_CAPABILITIES`.
+ * @param levels - the reasoning levels the gateway lists for the model.
+ */
+export async function gatewayProcessEnv(gateway: ClaudeGateway, model: string, levels: readonly string[]): Promise<Record<string, string>> {
+  const key = (await readFile(gateway.keyFile, 'utf8')).trim()
+  const capabilities = [
+    ...(levels.length > 0 ? ['effort'] : []),
+    ...(levels.includes('xhigh') ? ['xhigh_effort'] : []),
+    ...(levels.includes('max') ? ['max_effort'] : []),
+  ]
+  return {
+    ANTHROPIC_BASE_URL: gateway.url,
+    ANTHROPIC_AUTH_TOKEN: key,
+    ...(capabilities.length === 0 ? {} : { CLAUDE_CODE_MODEL_CAPABILITIES: `${model.replace(/\[1[mM]\]$/u, '')}=${capabilities.join(',')}` }),
   }
 }
 

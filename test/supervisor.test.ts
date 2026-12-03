@@ -888,6 +888,32 @@ describe('Claude supervisor', () => {
     await runtime.dispose()
   })
 
+  it('gives a gateway model the gateway environment, and a Claude model the Host environment', async () => {
+    const transport = factory()
+    const asked: string[] = []
+    const runtime = new ClaudeSupervisor({
+      runtime: { spawn: () => { throw new Error('fake query must not spawn') } },
+      approval: { request: async () => 'allowed-once' },
+      userQuestions: { ask: async () => ({ answers: [] }) },
+      config: { executablePath: '/local/claude', idleTimeoutMs: 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin' },
+      queryFactory: transport.create,
+      sidecar: new ClaudeSidecarRepository({ root: join(tmpdir(), `dsh-claude-env-${randomUUID()}`) }),
+      processEnv: async (model: string) => {
+        asked.push(model)
+        return model.startsWith('opencode-go/') ? { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'k' } : undefined
+      },
+    } as never)
+    await runtime.runTurn({ agent: fakeAgent('dsh-a').agent, prompt: 'hello', model: 'opencode-go/step-5[1m]' })
+    expect(transport.queries[0]!.options.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'k' })
+    expect(transport.queries[0]!.options.env?.PATH).toBe(process.env.PATH)
+    // A subscription id saved from magpie's picker runs on Claude Code's own sign-in.
+    await runtime.runTurn({ agent: fakeAgent('dsh-b').agent, prompt: 'hello', model: 'claude/claude-opus-5-5[1m]' })
+    expect(transport.queries[1]!.options.model).toBe('claude-opus-5-5[1m]')
+    expect(transport.queries[1]!.options.env).toBeUndefined()
+    expect(asked).toEqual(['opencode-go/step-5[1m]', 'claude-opus-5-5[1m]'])
+    await runtime.dispose()
+  })
+
   it('hands Claude the bridged DSH tools as an MCP server, and none when there are none', async () => {
     const transport = factory()
     const owner = fakeAgent()

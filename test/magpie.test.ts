@@ -2,17 +2,28 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeLimitResetAt, localGatewayUrl, normalizeMagpieQuotas, readMagpieQuotas } from '../src/magpie.ts'
+import { claudeGateway, claudeLimitResetAt, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readMagpieQuotas } from '../src/magpie.ts'
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))) })
 
-async function settings(env: Record<string, string>): Promise<string> {
+async function keyFile(text: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-claude-magpie-'))
   dirs.push(dir)
-  const file = join(dir, 'settings.json')
-  await writeFile(file, JSON.stringify({ env }))
+  const file = join(dir, 'key')
+  await writeFile(file, text)
   return file
+}
+
+// Rows of `GET /v1/models` as magpie 0.1.5452 answered on 2026-12-03, trimmed.
+const MODELS = {
+  data: [
+    { id: 'auto/claude-fable-5-2', context_window: 1_000_000, magpie_label: 'Claude Fable 5.2 · routing group', reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { id: 'claude/claude-opus-5-5', context_window: 1_000_000, magpie_label: 'Claude Opus 5.5 · Claude Code', reasoning_levels: ['low'] },
+    { id: 'opencode-go/hy4-flash', context_window: 256_000, magpie_label: 'Hy4 flash · OpenCode Go', reasoning_levels: ['low', 'high'] },
+    { id: 'codex/gpt-6-astra', display_name: 'GPT-6-Astra' },
+    { object: 'model' },
+  ],
 }
 
 // The shape `GET /v1/magpie/quotas` answered on 2026-12-03 (magpie 0.1.5452).
@@ -31,11 +42,38 @@ const QUOTAS = {
 }
 
 describe('magpie gateway', () => {
-  it('finds a local gateway in the Claude Code settings, and nothing for a direct sign-in', async () => {
-    expect(await localGatewayUrl(await settings({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' }), {})).toBe('http://127.0.0.1:3425')
-    expect(await localGatewayUrl(await settings({}), {})).toBeUndefined()
-    expect(await localGatewayUrl(await settings({ ANTHROPIC_BASE_URL: 'https://relay.example.com' }), {})).toBeUndefined()
-    expect(await localGatewayUrl('/nonexistent/settings.json', { ANTHROPIC_BASE_URL: 'http://localhost:9000/v1' })).toBe('http://localhost:9000')
+  it('takes a configured gateway on this machine only, and needs a key file', () => {
+    expect(claudeGateway('http://127.0.0.1:3425/v1', '/k')).toEqual({ url: 'http://127.0.0.1:3425', keyFile: '/k' })
+    expect(claudeGateway('https://relay.example.com', '/k')).toBeUndefined()
+    expect(claudeGateway('http://127.0.0.1:3425', '')).toBeUndefined()
+    expect(claudeGateway('', '/k')).toBeUndefined()
+  })
+
+  it('tells gateway models from the subscription and from Claude Code\'s own ids', () => {
+    expect(isGatewayModel('opencode-go/step-5[1m]')).toBe(true)
+    expect(isGatewayModel('claude/claude-opus-5-5[1m]')).toBe(false)
+    expect(isGatewayModel('opus[1m]')).toBe(false)
+    expect(directClaudeModel('claude/claude-opus-5-5[1m]')).toBe('claude-opus-5-5[1m]')
+    expect(directClaudeModel('opencode-go/step-5')).toBe('opencode-go/step-5')
+  })
+
+  it('lists the other upstreams\' models with magpie\'s picker spelling, not the subscription\'s', () => {
+    expect(normalizeGatewayModels(MODELS).map(model => [model.info.value, model.info.displayName, model.levels.length])).toEqual([
+      ['auto/claude-fable-5-2[1m]', 'Claude Fable 5.2 · routing group', 5],
+      ['opencode-go/hy4-flash', 'Hy4 flash · OpenCode Go', 2],
+      ['codex/gpt-6-astra', 'GPT-6-Astra', 0],
+    ])
+    expect(normalizeGatewayModels({ error: 'no' })).toEqual([])
+  })
+
+  it('points one process at the gateway with the key from its file and the model\'s effort levels', async () => {
+    const gateway = { url: 'http://127.0.0.1:3425', keyFile: await keyFile('secret\n') }
+    expect(await gatewayProcessEnv(gateway, 'auto/claude-fable-5-2[1m]', ['low', 'xhigh', 'max'])).toEqual({
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'secret',
+      CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/claude-fable-5-2=effort,xhigh_effort,max_effort',
+    })
+    expect(await gatewayProcessEnv(gateway, 'codex/gpt-6-astra', [])).not.toHaveProperty('CLAUDE_CODE_MODEL_CAPABILITIES')
   })
 
   it('draws the Claude windows under the ids the card knows, and other providers by name', () => {

@@ -25,6 +25,7 @@ import {
   type Query,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
+import { directClaudeModel } from './magpie.ts'
 import { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_PROVIDER_NAME, CLAUDE_CODE_PROVIDER_PREFIX, isClaudeProvider } from './constants.ts'
 
 /** The upstream a gateway row belongs to, read off the row itself. */
@@ -148,6 +149,10 @@ function projectModel(row: ModelInfo, id: string): ClaudeModelRow {
 // runs one supervisor per Host process and the lineup is account-wide, so
 // per-session state would buy nothing.
 let latest: readonly ClaudeModelRow[] | undefined
+/** The CLI's own rows and the gateway's, kept apart so either can be learned
+ *  again without the other. The lineup is rebuilt from both. */
+let cliModels: readonly ModelInfo[] | undefined
+let gatewayModels: readonly ModelInfo[] = []
 let inflight: Promise<readonly ClaudeModelRow[]> | undefined
 /** The provider routes the Host holds for this package. A row is listed under
  *  its upstream's route only while that route is registered, so a Host that
@@ -187,6 +192,24 @@ function reservedAliases(models: readonly ModelInfo[]): Set<string> {
 
 export function recordClaudeModels(models: readonly ModelInfo[]): void {
   if (models.length === 0) return
+  cliModels = models
+  rebuildLineup()
+}
+
+/**
+ * Learn the models a local gateway serves for other upstreams. They join the
+ * lineup after the CLI's own rows once the CLI has reported those.
+ * @param models - the gateway's rows; an empty list removes them.
+ */
+export function recordGatewayModels(models: readonly ModelInfo[]): void {
+  gatewayModels = models
+  rebuildLineup()
+}
+
+function rebuildLineup(): void {
+  if (cliModels === undefined) return
+  const own = new Set(cliModels.map(row => row.value))
+  const models = [...cliModels, ...gatewayModels.filter(row => !own.has(row.value))]
   const taken = new Set<string>()
   const reserved = reservedAliases(models)
   latest = withStableAliases(models.map(row => {
@@ -412,12 +435,16 @@ export function canonicalClaudeSelection<T extends { readonly provider: string; 
  *   session persisted before this plugin aliased anything already holds one.
  */
 export function claudeModelValue(id: string): string {
-  return claudeModelRow(id)?.value ?? id
+  // A selection saved from magpie's picker can name the subscription through
+  // the gateway (`claude/claude-opus-5-5[1m]`); Claude Code runs it itself.
+  return directClaudeModel(claudeModelRow(id)?.value ?? id)
 }
 
 /** Test seam: drop the learned lineup. */
 export function resetClaudeModels(): void {
   latest = undefined
   inflight = undefined
+  cliModels = undefined
+  gatewayModels = []
   routes = [CLAUDE_CODE_PROVIDER]
 }

@@ -53,12 +53,12 @@ import { linkedRepositoryShown, touchedFilePaths, touchedPullRequests, touchedRe
 import { SessionRootLedger } from './session-root-ledger.ts'
 import { ReviewCommentStore } from './review-comments.ts'
 import { registerClaudeUpdateRoutes } from './update-routes.ts'
-import { canonicalClaudeSelection, claudeModelRow, claudeModelValue, ensureClaudeModels, onClaudeLineup, probeClaudeModels } from './model-catalog.ts'
+import { canonicalClaudeSelection, claudeModelRow, claudeModelValue, ensureClaudeModels, onClaudeLineup, probeClaudeModels, recordGatewayModels } from './model-catalog.ts'
 import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
-import { normalizePlanUsage, probePlanUsage, recordPlanUsage } from './plan-usage.ts'
+import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
-import { claudeLimitResetAt, localGatewayUrl, readMagpieQuotas } from './magpie.ts'
+import { claudeGateway, claudeLimitResetAt, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas } from './magpie.ts'
 import { ScheduledSendStore, registerScheduledSendRoute } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
@@ -82,6 +82,11 @@ export interface Config {
   maxProcesses?: number
   /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
   foregroundBashBackgroundMs?: number
+  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
+   *  upstreams; empty for none. The Claude models never go through it. */
+  gatewayUrl?: string
+  /** The file holding the gateway key this plugin sends. */
+  gatewayKeyFile?: string
 }
 
 export const Config: z<Config> = z.object({
@@ -91,12 +96,15 @@ export const Config: z<Config> = z.object({
   maxProcesses: z.number().step(1).min(1).default(4),
   foregroundBashBackgroundMs: z.number().min(0).max(2_147_483_647).default(5 * 60 * 1_000),
   dshTools: z.array(z.string()).default([...DEFAULT_BRIDGED_DSH_TOOLS]),
+  gatewayUrl: z.string().default(''),
+  gatewayKeyFile: z.string().default(''),
 })
 
 const CLAUDE_SCOPE_UNAVAILABLE_MESSAGE = 'agent command scope unavailable (preset route not mounted?)'
 const CATALOG_RETRY_MS = 5_000
 /** How long after the plugin loads it restarts the schedules of the last run. */
 const LOOP_RESTORE_DELAY_MS = 20_000
+const GATEWAY_MODELS_REFRESH_MS = 10 * 60 * 1_000
 const SCOPE_RETRY_MS = 500
 const MAX_CATALOG_RETRIES = 3
 // MAX_EXTRA_REPOSITORIES is bounded: each extra checkout costs a git chain and
@@ -115,6 +123,8 @@ export function mountClaudeMetadata(
   // module-level mount state. The service method runs on the app's instance.
   resolveCommands: () => ClaudeAgentCommandService | undefined =
     () => ctx.agentPresets.serviceFor(agent, CLAUDE_COMMANDS_SERVICE),
+  /** The plan windows from a configured gateway; undefined asks the session's CLI. */
+  readQuotas: (fetchedAt: number) => Promise<PlanUsageReport | undefined> = async () => undefined,
 ): (() => Promise<void>) | undefined {
   if (ctx.agentPresets.composedPreset(agent.ctx) !== CLAUDE_CODE_PRESET_ID) return undefined
 
@@ -215,10 +225,9 @@ export function mountClaudeMetadata(
       // Plan limits belong to the account, not the session, so any idle Claude
       // agent can refresh the cache the (session-less) settings page reads.
       try {
-        // Behind magpie Claude Code holds no claude.ai sign-in, so the gateway
-        // is asked for the windows; that starts no process and needs no session.
-        const gateway = await localGatewayUrl()
-        const quotas = gateway === undefined ? undefined : await readMagpieQuotas(gateway, Date.now())
+        // A configured gateway knows the windows of every subscription it
+        // serves; asking it starts no process and needs no session.
+        const quotas = await readQuotas(Date.now())
         if (quotas !== undefined) {
           if (!stopped) recordPlanUsage(quotas)
         } else {
@@ -268,6 +277,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     idleTimeoutMs: config.idleTimeoutMs ?? 30 * 60 * 1_000,
     maxProcesses: config.maxProcesses ?? 4,
   }
+  const gateway = claudeGateway(config.gatewayUrl, config.gatewayKeyFile)
+  const readGatewayQuotas = async (fetchedAt: number): Promise<PlanUsageReport | undefined> =>
+    gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
+  /** The reasoning levels of each gateway model, from its last model list. */
+  const gatewayLevels = new Map<string, readonly string[]>()
   const supervisorConfig = {
     executablePath: '',
     defaultModel: config.model ?? 'default',
@@ -315,10 +329,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
     saveLoop: (sessionId, loop) => { loops.save(sessionId, loop) },
-    limitResetAt: async () => {
-      const gateway = await localGatewayUrl()
-      return gateway === undefined ? undefined : claudeLimitResetAt(await readMagpieQuotas(gateway, Date.now()), Date.now())
-    },
+    limitResetAt: async () => gateway === undefined ? undefined : claudeLimitResetAt(await readMagpieQuotas(gateway.url, Date.now()), Date.now()),
+    processEnv: async model => gateway === undefined || !isGatewayModel(model)
+      ? undefined
+      : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? []),
     // DSH tools Claude has no twin of (the sentinel first), as an MCP server.
     dshTools: sessionId => createDshToolBridge(
       ctx.get('tools') as DshToolRegistry | undefined,
@@ -361,6 +375,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const syncRoutes = (): void => { syncClaudeProviderRoutes(routes, message => { ctx.logger.warn(message) }) }
     ctx.effect(() => onClaudeLineup(syncRoutes), 'dsh-claude: provider routes')
     syncRoutes()
+    // The gateway's own models join the lineup next to the CLI's. Its list is
+    // read again every 10 minutes: one local request, and a model added in
+    // magpie shows without a Host restart.
+    if (gateway !== undefined) {
+      const refreshGatewayModels = async (): Promise<void> => {
+        const models = await readGatewayModels(gateway.url)
+        if (models === undefined) return
+        gatewayLevels.clear()
+        for (const model of models) gatewayLevels.set(model.info.value, model.levels)
+        recordGatewayModels(models.map(model => model.info))
+      }
+      void refreshGatewayModels()
+      ctx.effect(() => {
+        const timer = setInterval(() => { void refreshGatewayModels() }, GATEWAY_MODELS_REFRESH_MS)
+        timer.unref?.()
+        return () => { clearInterval(timer) }
+      }, 'dsh-claude: gateway models')
+    }
     // The profile's default model is written by whatever the user last picked,
     // so it can hold a spelling a later lineup no longer lists -- every new
     // session then opens on it and the selector prints `claude/<id>`. Once
@@ -428,6 +460,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
             if (commands.length === 0) commandCatalogs.delete(sessionId)
             else commandCatalogs.set(sessionId, commands)
           },
+          undefined,
+          readGatewayQuotas,
         )
         if (dispose !== undefined) mounted.set(agent, dispose)
         pending.delete(agent)
@@ -796,8 +830,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       },
     })
     registerPlanUsageRoute(webCtx, async fetchedAt => {
-      const gateway = await localGatewayUrl()
-      const quotas = gateway === undefined ? undefined : await readMagpieQuotas(gateway, fetchedAt)
+      const quotas = await readGatewayQuotas(fetchedAt)
       return quotas ?? probePlanUsage(supervisorConfig.executablePath, fetchedAt)
     })
     const claudeSessionBusy = (sessionId: string): boolean => supervisor.snapshots().some(item => (
