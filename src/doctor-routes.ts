@@ -8,8 +8,8 @@ import { runClaudeDoctor, type ExecutableRuntime } from './executable.ts'
 import type { ClaudeSupervisor, ClaudeSupervisorConfig } from './supervisor.ts'
 import { redactText } from './events.ts'
 import { registerPluginRoute } from './http.ts'
-import { CLAUDE_CODE_PROVIDER_IDS } from './constants.ts'
-import { canonicalClaudeModelId, claudeLineupKnown, latestClaudeModels } from './model-catalog.ts'
+import { isClaudeProvider } from './constants.ts'
+import { canonicalClaudeSelection, claudeLineupKnown, claudeModelsOf, latestClaudeModels } from './model-catalog.ts'
 
 export const CLAUDE_DOCTOR_PROBE_TIMEOUT_MS = 15_000
 
@@ -29,27 +29,35 @@ function safeMessage(error: unknown): string {
 
 /** Model selections the selector cannot name: the profile default and each
  *  live Claude session's persisted model (its latest request header), checked
- *  against the catalog. A stranded one shows as `claude/<id>` in the composer;
- *  `repairsTo` is the row the next request will record instead, when any. */
+ *  against the rows its own provider route lists. A stranded one shows as
+ *  `<provider>/<id>` in the composer; `repairsTo` is the row that stands for
+ *  it and `repairsToProvider` the route that lists that row, when they differ. */
 export function modelDiagnostics(ctx: Context): unknown {
   try {
-    const listed = new Set(latestClaudeModels().map(row => row.id))
-    const check = (model: string) => {
-      const repairsTo = canonicalClaudeModelId(model)
-      return listed.has(model) ? { model, listed: true } : { model, listed: false, ...(listed.has(repairsTo) ? { repairsTo } : {}) }
+    const rows = new Set(latestClaudeModels().map(row => row.id))
+    const listed = (provider: string, model: string) => claudeModelsOf(provider).some(row => row.id === model)
+    const check = (provider: string, model: string) => {
+      if (listed(provider, model)) return { model, listed: true }
+      const repair = canonicalClaudeSelection({ provider, model })
+      return {
+        model,
+        listed: false,
+        ...(rows.has(repair.model) && repair.model !== model ? { repairsTo: repair.model } : {}),
+        ...(rows.has(repair.model) && repair.provider !== provider ? { repairsToProvider: repair.provider } : {}),
+      }
     }
     const defaults = (ctx.get('agentDefaultModel') as { currentSelection(): { provider: string; model: string } } | undefined)?.currentSelection()
     const stranded = ctx.agents.list().flatMap(agent => {
       const config = agent.session.requestHeader()?.config
-      if (config === undefined || !(CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(config.provider) || listed.has(config.model)) return []
-      return [{ sessionId: String(agent.id), ...check(config.model) }]
+      if (config === undefined || !isClaudeProvider(config.provider) || listed(config.provider, config.model)) return []
+      return [{ sessionId: String(agent.id), ...check(config.provider, config.model) }]
     })
     return {
       source: claudeLineupKnown() ? 'cli' : 'seed',
-      rows: listed.size,
+      rows: rows.size,
       ...(defaults === undefined ? {} : {
-        default: (CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(defaults.provider)
-          ? { provider: defaults.provider, ...check(defaults.model) }
+        default: isClaudeProvider(defaults.provider)
+          ? { provider: defaults.provider, ...check(defaults.provider, defaults.model) }
           : { provider: defaults.provider, model: defaults.model },
       }),
       stranded,

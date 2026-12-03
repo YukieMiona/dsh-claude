@@ -4,8 +4,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message } from '@deepseek-ai/dsh-llm'
 import { ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
-import { CLAUDE_CODE_PROVIDER_IDS } from '../src/constants.ts'
-import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
+import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
+import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
 
 const user = (text: string, kind: 'user' | 'plugin' | 'sentinel' = 'user') => ({
@@ -433,8 +433,52 @@ describe('DSH stream mapping', () => {
 describe('Claude Code model catalog', () => {
   afterEach(() => { resetClaudeModels() })
 
-  it('registers only the current Claude provider in the model selector', () => {
-    expect(CLAUDE_CODE_PROVIDER_IDS).toEqual(['claude'])
+  it('registers only the current Claude provider before the lineup names an upstream', () => {
+    expect(initialClaudeProviderRoutes(undefined)).toEqual(['claude'])
+    expect(initialClaudeProviderRoutes('deepseek-official')).toEqual(['claude'])
+  })
+
+  const gatewayLineup: ModelInfo[] = [
+    { value: 'default', displayName: 'Default (recommended)', description: '' },
+    { value: 'opencode-go/step-5[1m]', displayName: 'Step 5 · OpenCode Go', description: 'via magpie' },
+    { value: 'codex/gpt-6-astra', displayName: 'GPT-6-Astra · ChatGPT', description: 'via magpie' },
+  ] as ModelInfo[]
+
+  it('lists each upstream of a gateway under its own provider route', async () => {
+    recordClaudeModels(gatewayLineup)
+    setClaudeProviderRoutes(['claude', 'claude:opencode-go', 'claude:codex'])
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    expect(adapter.providerInfo('claude')).toEqual({ id: 'claude', name: 'Claude Code' })
+    expect(adapter.providerInfo('claude:opencode-go')).toEqual({ id: 'claude:opencode-go', name: 'Claude Code · OpenCode Go' })
+    expect(adapter.providerInfo('claude:codex')).toEqual({ id: 'claude:codex', name: 'Claude Code · ChatGPT' })
+    expect((await adapter.listModels('claude')).map(model => model.id)).toEqual(['default', 'opus[1m]', 'opus', 'fable', 'sonnet', 'haiku'])
+    // The model id stays the CLI's own, so a selection saved before the split
+    // and one saved after it name the same row.
+    expect(await adapter.listModels('claude:opencode-go')).toEqual([
+      { provider: 'claude:opencode-go', id: 'opencode-go/step-5[1m]', name: 'Step 5', description: 'via magpie', inputModalities: ['text', 'image'] },
+    ])
+    expect((await adapter.listModels('claude:codex')).map(model => [model.provider, model.id, model.name])).toEqual([['claude:codex', 'codex/gpt-6-astra', 'GPT-6-Astra']])
+  })
+
+  it('keeps every row under the one provider while the Host holds no upstream route', async () => {
+    recordClaudeModels(gatewayLineup)
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    expect((await adapter.listModels('claude')).map(model => [model.id, model.name])).toEqual([
+      ['default', 'Default (recommended)'],
+      ['opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'],
+      ['codex/gpt-6-astra', 'GPT-6-Astra · ChatGPT'],
+      ['opus[1m]', 'Opus (1M context)'], ['opus', 'Opus'], ['fable', 'Fable'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'],
+    ])
+  })
+
+  it('still resolves a gateway model selected under the claude route before the split', async () => {
+    recordClaudeModels(gatewayLineup)
+    setClaudeProviderRoutes(['claude', 'claude:opencode-go', 'claude:codex'])
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    await expect(adapter.resolveModel('claude', 'opencode-go/step-5[1m]')).resolves.toMatchObject({
+      provider: 'claude', id: 'opencode-go/step-5[1m]', name: 'Step 5 · OpenCode Go', context: { contextWindow: 1_000_000 },
+    })
+    expect(claudeModelValue('opencode-go/step-5[1m]')).toBe('opencode-go/step-5[1m]')
   })
 
   it('advertises whichever lineup the running CLI reported, in its order', async () => {

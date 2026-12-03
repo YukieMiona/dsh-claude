@@ -1,5 +1,5 @@
-import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, CLAUDE_CODE_PROVIDER_IDS } from './constants.ts'
-import { canonicalClaudeModelId } from './model-catalog.ts'
+import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, isClaudeProvider } from './constants.ts'
+import { canonicalClaudeSelection } from './model-catalog.ts'
 
 /**
  * Keeps a blank session's model on the side its preset runs: a Claude model
@@ -33,7 +33,7 @@ export interface PresetModelSyncDeps {
 }
 
 export function isClaudeSelection(selection: ModelSelection): boolean {
-  return (CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(selection.provider)
+  return isClaudeProvider(selection.provider)
 }
 
 export function createPresetModelSync(deps: PresetModelSyncDeps) {
@@ -53,10 +53,14 @@ export function createPresetModelSync(deps: PresetModelSyncDeps) {
       const current = deps.currentSelection(sessionId)
       remember(current)
       const wantsClaude = preset === CLAUDE_CODE_PRESET_ID
-      if (current !== undefined && isClaudeSelection(current) === wantsClaude) return
-      const target = wantsClaude
-        ? lastClaude ?? { provider: CLAUDE_CODE_PROVIDER, model: canonicalClaudeModelId(deps.defaultClaudeModel()) }
-        : lastOther ?? await deps.fallbackOtherModel()
+      // A Claude selection saved under a route that no longer lists its model
+      // (`claude` + a gateway model, from before the routes were split) moves
+      // to the route that does. The session is blank, so nothing was sent yet.
+      const moved = current !== undefined && wantsClaude && isClaudeSelection(current) ? canonicalClaudeSelection(current) : undefined
+      if (current !== undefined && isClaudeSelection(current) === wantsClaude && (moved === undefined || moved.provider === current.provider)) return
+      const target = moved ?? (wantsClaude
+        ? lastClaude ?? canonicalClaudeSelection({ provider: CLAUDE_CODE_PROVIDER, model: deps.defaultClaudeModel() })
+        : lastOther ?? await deps.fallbackOtherModel())
       if (target === undefined) return
       try {
         await deps.selectModel({ sessionId, ...target })

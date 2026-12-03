@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
-import { createPresetModelSync, type ModelSelection, type PresetModelSyncDeps } from '../src/preset-model-sync.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
+import { recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
+import { createPresetModelSync, isClaudeSelection, type ModelSelection, type PresetModelSyncDeps } from '../src/preset-model-sync.ts'
 
 const deepseek: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-pro' }
 const opus: ModelSelection = { provider: 'claude', model: 'opus' }
@@ -58,6 +60,46 @@ describe('preset model sync', () => {
     const refused = harness(opus, { selectModel: vi.fn(async () => { throw new Error('model unavailable') }) })
     await expect(refused.sync.sync('s', 'standard')).resolves.toBeUndefined()
     expect(refused.deps.warn).toHaveBeenCalledWith(expect.stringContaining('model unavailable'))
+  })
+
+  describe('with a gateway upstream on its own provider route', () => {
+    afterEach(() => { resetClaudeModels() })
+    const split = (): void => {
+      recordClaudeModels([{ value: 'opencode-go/step-5[1m]', displayName: 'Step 5 · OpenCode Go', description: '' }] as ModelInfo[])
+      setClaudeProviderRoutes(['claude', 'claude:opencode-go'])
+    }
+    const step: ModelSelection = { provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' }
+
+    it('counts an upstream route as the Claude side', async () => {
+      split()
+      expect(isClaudeSelection(step)).toBe(true)
+      const { deps, sync } = harness(step)
+      await sync.sync('s', 'claude')
+      expect(deps.selectModel).not.toHaveBeenCalled()
+      await sync.sync('s', 'standard')
+      expect(deps.selectModel).toHaveBeenLastCalledWith({ sessionId: 's', provider: 'deepseek-account', model: 'deepseek-flash' })
+    })
+
+    it('moves a blank session saved as claude + a gateway model to the route that lists it', async () => {
+      split()
+      const { deps, sync } = harness({ provider: 'claude', model: 'opencode-go/step-5[1m]', reasoningEffort: 'high' })
+      await sync.sync('s', 'claude')
+      expect(deps.selectModel).toHaveBeenCalledWith({ sessionId: 's', ...step, reasoningEffort: 'high' })
+    })
+
+    it('leaves that selection alone on a session that already sent a request', async () => {
+      split()
+      const { deps, sync } = harness({ provider: 'claude', model: 'opencode-go/step-5[1m]' }, { isBlank: () => false })
+      await sync.sync('s', 'claude')
+      expect(deps.selectModel).not.toHaveBeenCalled()
+    })
+
+    it('opens the Claude side on the route of the configured default model', async () => {
+      split()
+      const { deps, sync } = harness(deepseek, { defaultClaudeModel: () => 'opencode-go/step-5[1m]' })
+      await sync.sync('s', 'claude')
+      expect(deps.selectModel).toHaveBeenCalledWith({ sessionId: 's', ...step })
+    })
   })
 
   it('does nothing when no non-Claude model exists', async () => {

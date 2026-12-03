@@ -14,7 +14,8 @@ import type {} from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
-import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER_IDS, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES } from './constants.ts'
+import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES, isClaudeProvider } from './constants.ts'
+import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
 import { resolveClaudeExecutable } from './executable.ts'
@@ -52,7 +53,7 @@ import { linkedRepositoryShown, touchedFilePaths, touchedPullRequests, touchedRe
 import { SessionRootLedger } from './session-root-ledger.ts'
 import { ReviewCommentStore } from './review-comments.ts'
 import { registerClaudeUpdateRoutes } from './update-routes.ts'
-import { canonicalClaudeModelId, claudeModelRow, claudeModelValue, ensureClaudeModels, probeClaudeModels } from './model-catalog.ts'
+import { canonicalClaudeSelection, claudeModelRow, claudeModelValue, ensureClaudeModels, onClaudeLineup, probeClaudeModels } from './model-catalog.ts'
 import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage } from './plan-usage.ts'
@@ -349,24 +350,32 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     )
     supervisorConfig.executablePath = resolution.path
     executableResolved = true
-    ctx.llm.registerAdapter(
-      [...CLAUDE_CODE_PROVIDER_IDS],
+    const defaultProvider = (ctx.get('agentDefaultModel') as { currentSelection(): { provider: string } } | undefined)?.currentSelection().provider
+    const routes: ClaudeRouteRegistration = ctx.llm.registerAdapter(
+      initialClaudeProviderRoutes(defaultProvider),
       createClaudeCodeAdapter(supervisor, ctx.agents, ctx.attachments, agent => ctx.agentPresets.composedPreset(agent.ctx), sessionId => reviewComments.drain(sessionId), () => readRenderMode(), request => summarizeSessionTitle(supervisorConfig.executablePath, request), () => probeClaudeModels(supervisorConfig.executablePath)),
     )
+    // A gateway's upstreams each get a provider route, and they are known only
+    // from the lineup: the probe below and every session start report one.
+    // A lineup an earlier load of this plugin recorded is still in memory.
+    const syncRoutes = (): void => { syncClaudeProviderRoutes(routes, message => { ctx.logger.warn(message) }) }
+    ctx.effect(() => onClaudeLineup(syncRoutes), 'dsh-claude: provider routes')
+    syncRoutes()
     // The profile's default model is written by whatever the user last picked,
     // so it can hold a spelling a later lineup no longer lists -- every new
     // session then opens on it and the selector prints `claude/<id>`. Once
-    // the lineup is known, a default the lineup maps is rewritten to its row.
+    // the lineup is known, a default the lineup maps is rewritten to its row,
+    // under the route that lists the row.
     void ensureClaudeModels(() => probeClaudeModels(supervisorConfig.executablePath)).then(() => {
       const defaults = ctx.get('agentDefaultModel') as {
         currentSelection(): { provider: string; model: string; reasoningEffort?: string }
         saveSelection(next: { provider: string; model: string; reasoningEffort?: string }): Promise<void>
       } | undefined
       const current = defaults?.currentSelection()
-      if (defaults === undefined || current === undefined || !(CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(current.provider)) return
-      const model = canonicalClaudeModelId(current.model)
-      if (model === current.model) return
-      return defaults.saveSelection({ ...current, model })
+      if (defaults === undefined || current === undefined || !isClaudeProvider(current.provider)) return
+      const next = canonicalClaudeSelection(current)
+      if (next.provider === current.provider && next.model === current.model) return
+      return defaults.saveSelection(next)
     }).catch((error: unknown) => {
       ctx.logger.warn(`dsh-claude: could not normalize the default model: ${error instanceof Error ? error.message : String(error)}`)
     })
@@ -502,7 +511,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         },
         fallbackOtherModel: async () => {
           for (const provider of ctx.llm.listProviders()) {
-            if ((CLAUDE_CODE_PROVIDER_IDS as readonly string[]).includes(provider.id)) continue
+            if (isClaudeProvider(provider.id)) continue
             const models = await ctx.llm.listModels(provider.id).catch(() => [])
             if (models[0] !== undefined) return { provider: provider.id, model: models[0].id }
           }

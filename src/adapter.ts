@@ -13,10 +13,10 @@ import {
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
+import { CLAUDE_CODE_PRESET_ID, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
 import type { ClaudeSupervisor, ClaudeThinkingMode } from './supervisor.ts'
 import type { ClaudeUsage } from './events.ts'
-import { claudeModelRow, ensureClaudeModels } from './model-catalog.ts'
+import { claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 
@@ -291,7 +291,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
-    return { id: provider, name: 'Claude Code' }
+    return { id: provider, name: claudeProviderName(provider) }
   }
 
   override providerRetryPolicy(): ResolvedRetryPolicy {
@@ -299,8 +299,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    const models = await ensureClaudeModels(this.#probeModels)
-    return models.map(model => ({
+    await ensureClaudeModels(this.#probeModels)
+    return claudeModelsOf(provider).map(model => ({
       provider,
       id: model.id,
       name: model.name,
@@ -371,7 +371,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
     const agent = resolveAgent(this.#agents, options)
     if (this.#presetIdFor(agent) !== CLAUDE_CODE_PRESET_ID) {
-      throw new Error(`dsh-claude: provider ${CLAUDE_CODE_PROVIDER} is available only to the ${CLAUDE_CODE_PRESET_ID} preset`)
+      throw new Error(`dsh-claude: provider ${options.provider} is available only to the ${CLAUDE_CODE_PRESET_ID} preset`)
     }
     const thinkingMode = thinkingModeFor(options.reasoningEffort)
     let prompt: ClaudePrompt
