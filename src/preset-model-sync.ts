@@ -59,7 +59,9 @@ export function createPresetModelSync(deps: PresetModelSyncDeps) {
       const moved = current !== undefined && wantsClaude && isClaudeSelection(current) ? canonicalClaudeSelection(current) : undefined
       if (current !== undefined && isClaudeSelection(current) === wantsClaude && (moved === undefined || moved.provider === current.provider)) return
       const target = moved ?? (wantsClaude
-        ? lastClaude ?? canonicalClaudeSelection({ provider: CLAUDE_CODE_PROVIDER, model: deps.defaultClaudeModel() })
+        // The remembered selection can predate the routes: the Host refuses a
+        // route that does not list the model, so it is mapped at the point of use.
+        ? canonicalClaudeSelection(lastClaude ?? { provider: CLAUDE_CODE_PROVIDER, model: deps.defaultClaudeModel() })
         : lastOther ?? await deps.fallbackOtherModel())
       if (target === undefined) return
       try {

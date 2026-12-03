@@ -137,6 +137,19 @@ describe('provider routes of a lineup', () => {
     expect(initialClaudeProviderRoutes('claude')).toEqual(['claude'])
   })
 
+  it('gives the Host the lineup name of a route that was registered before the lineup', () => {
+    initialClaudeProviderRoutes('claude:opencode-go')
+    expect(claudeProviderName('claude:opencode-go')).toBe('Claude Code · opencode-go')
+    // The only upstream is the one already registered: no route is new.
+    recordClaudeModels([row('default', 'Default (recommended)'), row('opencode-go/step-5[1m]', 'Step 5 · OpenCode Go')])
+    const names: Record<string, string> = {}
+    const replace = vi.fn((providers: string[]) => { for (const provider of providers) names[provider] = claudeProviderName(provider) })
+    syncClaudeProviderRoutes({ replace }, () => undefined)
+    expect(names['claude:opencode-go']).toBe('Claude Code · OpenCode Go')
+    syncClaudeProviderRoutes({ replace }, () => undefined)
+    expect(replace).toHaveBeenCalledTimes(1)
+  })
+
   it('tells a listener about each recorded lineup until it is disposed', () => {
     const listener = vi.fn()
     const dispose = onClaudeLineup(listener)

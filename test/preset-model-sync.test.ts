@@ -87,6 +87,15 @@ describe('preset model sync', () => {
       expect(deps.selectModel).toHaveBeenCalledWith({ sessionId: 's', ...step, reasoningEffort: 'high' })
     })
 
+    it('maps a selection remembered before the split when it opens the Claude side', async () => {
+      const { deps, sync } = harness(deepseek)
+      // The profile default at boot, saved before the routes existed.
+      sync.remember({ provider: 'claude', model: 'opencode-go/step-5[1m]' })
+      split()
+      await sync.sync('s', 'claude')
+      expect(deps.selectModel).toHaveBeenCalledWith({ sessionId: 's', ...step })
+    })
+
     it('leaves that selection alone on a session that already sent a request', async () => {
       split()
       const { deps, sync } = harness({ provider: 'claude', model: 'opencode-go/step-5[1m]' }, { isBlank: () => false })
