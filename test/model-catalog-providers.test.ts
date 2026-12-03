@@ -11,6 +11,7 @@ import {
   latestClaudeModels,
   onClaudeLineup,
   recordClaudeModels,
+  recordGatewayModels,
   resetClaudeModels,
   setClaudeProviderRoutes,
 } from '../src/model-catalog.ts'
@@ -32,6 +33,27 @@ const GATEWAY = [
 const NATIVE = [row('default', 'Default (recommended)'), row('opus', 'Opus'), row('claude-fable-5-2[1m]', 'Fable')]
 
 afterEach(() => { resetClaudeModels() })
+
+describe('a lineup from the CLI and a gateway', () => {
+  it('adds the gateway rows after the CLI reported its own, and keeps the CLI row of the same id', () => {
+    const seen = vi.fn()
+    const dispose = onClaudeLineup(seen)
+    recordGatewayModels([row('opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'), row('opus', 'Opus via gateway')])
+    // Before the CLI answers, the selector shows the seed alone.
+    expect(latestClaudeModels().map(model => model.value)).not.toContain('opencode-go/step-5[1m]')
+    recordClaudeModels([row('default', 'Default (recommended)'), row('opus', 'Opus')])
+    expect(latestClaudeModels().map(model => [model.value, model.name]).slice(0, 3)).toEqual([
+      ['default', 'Default (recommended)'], ['opus', 'Opus'], ['opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'],
+    ])
+    expect(claudeLineupProviders()).toEqual(['claude', 'claude:opencode-go'])
+    // A gateway list without the upstream takes its rows away again.
+    recordGatewayModels([])
+    expect(claudeLineupProviders()).toEqual(['claude'])
+    // Told twice: the gateway list that came before the CLI announced nothing.
+    expect(seen).toHaveBeenCalledTimes(2)
+    dispose()
+  })
+})
 
 describe('the provider predicate', () => {
   it('accepts claude and every id that starts with claude:', () => {
