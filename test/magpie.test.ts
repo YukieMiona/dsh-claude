@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeGateway, claudeLimitResetAt, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readMagpieQuotas } from '../src/magpie.ts'
+import { claudeGateway, claudeLimitResetAt, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readGatewayModels, readMagpieQuotas } from '../src/magpie.ts'
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))) })
@@ -64,6 +64,17 @@ describe('magpie gateway', () => {
       ['codex/gpt-6-astra', 'GPT-6-Astra', 0],
     ])
     expect(normalizeGatewayModels({ error: 'no' })).toEqual([])
+  })
+
+  it('lists the gateway\'s models with the plugin\'s key, and nothing without a key file', async () => {
+    const sent: string[] = []
+    const answer = (async (_url: string, init?: RequestInit) => {
+      sent.push(String((init?.headers as Record<string, string> | undefined)?.authorization))
+      return new Response(JSON.stringify(MODELS))
+    }) as unknown as typeof fetch
+    expect(await readGatewayModels({ url: 'http://127.0.0.1:3425', keyFile: await keyFile('k1') }, answer)).toHaveLength(3)
+    expect(sent).toEqual(['Bearer k1'])
+    expect(await readGatewayModels({ url: 'http://127.0.0.1:3425', keyFile: '/nonexistent/key' }, answer)).toBeUndefined()
   })
 
   it('points one process at the gateway with the key from its file and the model\'s effort levels', async () => {

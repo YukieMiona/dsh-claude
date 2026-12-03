@@ -380,7 +380,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     // magpie shows without a Host restart.
     if (gateway !== undefined) {
       const refreshGatewayModels = async (): Promise<void> => {
-        const models = await readGatewayModels(gateway.url)
+        const models = await readGatewayModels(gateway)
         if (models === undefined) return
         gatewayLevels.clear()
         for (const model of models) gatewayLevels.set(model.info.value, model.levels)
