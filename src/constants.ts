@@ -1,10 +1,26 @@
 export const CLAUDE_CODE_PROVIDER = 'claude'
+/** Heading the selector prints over the provider's own rows. */
+export const CLAUDE_CODE_PROVIDER_NAME = 'Claude Code'
+/** Every other provider route of this package starts with this. A gateway in
+ *  front of Claude Code lists models of several upstreams, and the selector
+ *  groups by provider only, so each upstream gets a route of its own
+ *  (`claude:opencode-go`). */
+export const CLAUDE_CODE_PROVIDER_PREFIX = `${CLAUDE_CODE_PROVIDER}:`
+
+/**
+ * Whether a provider route belongs to this package: `claude` itself, or an id
+ * that starts with `claude:`. The one test for "this is a Claude Code session,
+ * selection or message".
+ * @param id - provider id from a selection, a request header or a message source.
+ */
+export function isClaudeProvider(id: unknown): id is string {
+  return typeof id === 'string' && (id === CLAUDE_CODE_PROVIDER || id.startsWith(CLAUDE_CODE_PROVIDER_PREFIX))
+}
 export const CLAUDE_CODE_PRESET_ID = 'claude'
 /** The preset description cordis.patch.yml publishes. The Host renders a
  *  third-party preset's description verbatim, so the client swaps this exact
  *  text for its own translation (see preset-seat-mark.ts). */
 export const CLAUDE_PRESET_DESCRIPTION = 'Use the local Claude Code as the complete agent runtime inside DSH.'
-export const CLAUDE_CODE_PROVIDER_IDS = [CLAUDE_CODE_PROVIDER] as const
 export const CLAUDE_SESSION_BOUND_EVENT = 'claude-code/session-bound'
 export const CLAUDE_ACTIVITY_EVENT = 'claude-code/activity'
 export const CLAUDE_TASKS_EVENT = 'claude-code/tasks'

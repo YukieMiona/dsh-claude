@@ -104,9 +104,15 @@ The process still runs through `ctx.subprocess` for explicit argv, credential-sh
 
 The bundle adds:
 
-- one host adapter route: `claude`
-- one preset-scoped route plugin that overrides `agent/request` to `{ provider: 'claude', model: <alias> }`
+- one host adapter route: `claude`, plus one route `claude:<upstream>` for each upstream a gateway in front of Claude Code lists (see below)
+- one preset-scoped route plugin that overrides `agent/request` to `{ provider: 'claude', model: <alias> }`; a selection already on a `claude:<upstream>` route keeps that route
 - one user-visible preset: `claude`, declared by the bundle patch as an `@deepseek-ai/dsh-agent-preset` row registered with `agent-preset-registry`; its route uses the profile package source. Removing the dependency removes the declaration. Copies left under `$DSH_HOME/.agent-presets/claude` by plugin 0.1.57 and earlier are no longer read; `dsh-claude remove-preset` deletes installer-written ones
+
+The DSH model selector groups models by provider only. A gateway in front of Claude Code reports models of several upstreams in the CLI lineup. It spells each one `<upstream>/<model>` and labels it `<model> · <upstream name>`. From each such row the plugin derives a route `claude:<upstream>` with the heading `Claude Code · <upstream name>`; it keeps no table of upstreams. A row without a `/`, and a row whose label names `Claude Code` itself, stays under `claude`. A provider id belongs to this plugin when it is `claude` or starts with `claude:`; `isClaudeProvider` in `src/constants.ts` is the only test.
+
+The routes are known after the lineup probe. The adapter registers `claude` first, together with the upstream route that the profile default names. It adds the other routes through the `replace` of the registration handle. Routes are only added while the Host runs. On a Host whose handle has no `replace`, or when the Host refuses the routes, every row stays under `claude`.
+
+A model id is the same under every route, and every route resolves every row. A selection saved as `claude` + a gateway model therefore still runs. The profile default and a blank session move to the route that lists the model. A session that already sent a request keeps its saved route.
 
 The preset contains no DSH model-facing filesystem, shell, skill, web, goal, todo, workflow, or subagent tools. Claude Code owns those capabilities. It may include only the route plugin and a minimal persona/presentation contribution needed by DSH.
 
@@ -306,7 +312,7 @@ Register one session-scoped projection source through the public Client session 
 
 The Host endpoint accepts trusted loopback/same-origin GET requests with a bounded encoded session id. It returns schema version, revision, activities, and tasks with non-cacheable headers. It never exposes the sidecar binding or Claude resume identity.
 
-A lightweight `ConversationNodeDefinition` starts exactly once at each standard `turn/start` and marks that turn through updates from standard `assistant/message` events whose provider is `claude`. This keeps multi-step turns replay-safe while publishing location data only for Claude-owned turns. A second step-scoped Definition materializes one keyed `chat` node for each Claude assistant step, anchored immediately before that assistant message; its public `conversation.chat.node` renderer folds only the matching sidecar `turn` and `step` into ordered DSH `DisclosureRow` activity rows. A third Definition mounts a plugin-owned active-turn task node from `turn/start`, keeps its anchor near the latest step or assistant event, and removes it at `turn/end`; its renderer stays null until the sidecar owns tasks for that origin turn and then updates the running, completed, or failed launcher without waiting for the turn to close. The completed-only `conversation.chat.turnTail` contribution uses the same launcher after `turn/end`, so active and historical launchers never overlap. Tasks without a known origin turn are not given a detached global UI entry.
+A lightweight `ConversationNodeDefinition` starts exactly once at each standard `turn/start` and marks that turn through updates from standard `assistant/message` events whose provider is `claude` or `claude:<upstream>`. This keeps multi-step turns replay-safe while publishing location data only for Claude-owned turns. A second step-scoped Definition materializes one keyed `chat` node for each Claude assistant step, anchored immediately before that assistant message; its public `conversation.chat.node` renderer folds only the matching sidecar `turn` and `step` into ordered DSH `DisclosureRow` activity rows. A third Definition mounts a plugin-owned active-turn task node from `turn/start`, keeps its anchor near the latest step or assistant event, and removes it at `turn/end`; its renderer stays null until the sidecar owns tasks for that origin turn and then updates the running, completed, or failed launcher without waiting for the turn to close. The completed-only `conversation.chat.turnTail` contribution uses the same launcher after `turn/end`, so active and historical launchers never overlap. Tasks without a known origin turn are not given a detached global UI entry.
 
 ### 5.2 Activity card
 

@@ -897,6 +897,10 @@ describe('Claude sidecar conversation projection', () => {
     ])
     expect(claudeTurnDefinition.match(turnStart as never)).toEqual({ id: '2', role: 'start' })
     expect(claudeTurnDefinition.match(assistant(3, 1) as never)).toEqual({ id: '2', role: 'update' })
+    // A gateway upstream has a provider route of its own; it is still Claude Code.
+    expect(claudeTurnDefinition.match(assistant(3, 1, 'claude:opencode-go') as never)).toEqual({ id: '2', role: 'update' })
+    expect(claudeActivityStepDefinition.match(assistant(3, 1, 'claude:opencode-go') as never)).toEqual({ id: '2:1', role: 'update' })
+    expect(claudeTurnDefinition.match(assistant(3, 1, 'claudette') as never)).toBeNull()
     expect(projection.timeline.turns.get(2)?.data.get('claudeCode')).toEqual({ turn: 2 })
     expect(projection.chat.map(node => [node.kind, node.data])).toEqual([
       ['claude-activity-step', { turn: 2, step: 1 }],

@@ -25,6 +25,15 @@ import {
   type Query,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk'
+import { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_PROVIDER_NAME, CLAUDE_CODE_PROVIDER_PREFIX, isClaudeProvider } from './constants.ts'
+
+/** The upstream a gateway row belongs to, read off the row itself. */
+export interface ClaudeModelUpstream {
+  /** The provider route that can list the row (`claude:opencode-go`). */
+  readonly provider: string
+  /** What the gateway calls the upstream (`OpenCode Go`). */
+  readonly name: string
+}
 
 /** One selectable model, in the shape the adapter advertises to DSH. */
 export interface ClaudeModelRow {
@@ -38,6 +47,35 @@ export interface ClaudeModelRow {
   readonly contextWindow?: number
   /** Whether the CLI says this model can run the `auto` permission mode. */
   readonly supportsAutoMode?: boolean
+  /** Set on a gateway row; absent on Claude Code's own rows. */
+  readonly upstream?: ClaudeModelUpstream
+}
+
+/** A gateway label ends in its upstream's name: `Step 5 · OpenCode Go`. */
+const LABEL_SEPARATOR = ' · '
+/** What a gateway may put before the `/` of a model id for it to name a route. */
+const UPSTREAM_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
+
+/**
+ * The upstream of one CLI row, derived and never tabulated.
+ *
+ * A gateway in front of Claude Code spells a model `<upstream>/<model>` and
+ * labels it `<model> · <upstream name>`. The part before the `/` becomes the
+ * provider route, the label's last segment its heading. A row without a `/`
+ * is Claude Code's own. So is a row whose label names Claude Code itself: its
+ * heading would repeat the provider's.
+ * @param value - the CLI's own id for the row.
+ * @param displayName - the CLI's label for the row.
+ * @returns the upstream, or undefined for a row that stays under `claude`.
+ */
+export function claudeModelUpstream(value: string, displayName: string): ClaudeModelUpstream | undefined {
+  const slash = value.indexOf('/')
+  const key = slash < 0 ? '' : value.slice(0, slash)
+  if (!UPSTREAM_KEY.test(key)) return undefined
+  const cut = displayName.lastIndexOf(LABEL_SEPARATOR)
+  const suffix = cut < 0 ? '' : displayName.slice(cut + LABEL_SEPARATOR.length).trim()
+  if (suffix === CLAUDE_CODE_PROVIDER_NAME) return undefined
+  return { provider: `${CLAUDE_CODE_PROVIDER_PREFIX}${key}`, name: suffix.length === 0 ? key : suffix }
 }
 
 /** A 1M-context route spells it in the id (`opus[1m]`, `claude-fable-5-1[1m]`, `claude-3-7-sonnet[1M]`). */
@@ -93,6 +131,7 @@ export function claudeModelAlias(value: string): string {
 
 function projectModel(row: ModelInfo, id: string): ClaudeModelRow {
   const contextWindow = declaredContextWindow(row)
+  const upstream = claudeModelUpstream(row.value, row.displayName)
   return {
     id,
     value: row.value,
@@ -100,6 +139,7 @@ function projectModel(row: ModelInfo, id: string): ClaudeModelRow {
     description: row.description,
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(row.supportsAutoMode === undefined ? {} : { supportsAutoMode: row.supportsAutoMode }),
+    ...(upstream === undefined ? {} : { upstream }),
   }
 }
 
@@ -108,6 +148,11 @@ function projectModel(row: ModelInfo, id: string): ClaudeModelRow {
 // per-session state would buy nothing.
 let latest: readonly ClaudeModelRow[] | undefined
 let inflight: Promise<readonly ClaudeModelRow[]> | undefined
+/** The provider routes the Host holds for this package. A row is listed under
+ *  its upstream's route only while that route is registered, so a Host that
+ *  cannot add routes keeps every row under `claude`. */
+let routes: readonly string[] = [CLAUDE_CODE_PROVIDER]
+const lineupListeners = new Set<() => void>()
 
 /**
  * Learn the lineup from one session's initialize response.
@@ -155,6 +200,68 @@ export function recordClaudeModels(models: readonly ModelInfo[]): void {
     taken.add(id)
     return projectModel(row, id)
   }))
+  for (const listener of [...lineupListeners]) listener()
+}
+
+/**
+ * Run `listener` each time a lineup is recorded.
+ * @returns the disposer.
+ */
+export function onClaudeLineup(listener: () => void): () => void {
+  lineupListeners.add(listener)
+  return () => { lineupListeners.delete(listener) }
+}
+
+/** The routes the current lineup asks for: `claude`, then one per upstream in lineup order. */
+export function claudeLineupProviders(): readonly string[] {
+  const providers = new Set<string>([CLAUDE_CODE_PROVIDER])
+  for (const row of latestClaudeModels()) if (row.upstream !== undefined) providers.add(row.upstream.provider)
+  return [...providers]
+}
+
+/** The routes the Host holds for this package. */
+export function claudeProviderRoutes(): readonly string[] {
+  return routes
+}
+
+/**
+ * Record the routes the Host holds. The caller registers them; this module
+ * only lists each row under the route that owns it.
+ * @param next - every registered route of this package, `claude` included.
+ */
+export function setClaudeProviderRoutes(next: readonly string[]): void {
+  routes = [...new Set([CLAUDE_CODE_PROVIDER, ...next.filter(isClaudeProvider)])]
+}
+
+/** The registered route that lists a row. */
+function providerOfRow(row: ClaudeModelRow): string {
+  return row.upstream !== undefined && routes.includes(row.upstream.provider) ? row.upstream.provider : CLAUDE_CODE_PROVIDER
+}
+
+/**
+ * The heading of one route.
+ * @param provider - a route of this package.
+ * @returns `Claude Code`, or `Claude Code · <upstream name>`. A route the
+ *   lineup no longer covers is named by its id's own key.
+ */
+export function claudeProviderName(provider: string): string {
+  if (provider === CLAUDE_CODE_PROVIDER || !isClaudeProvider(provider)) return CLAUDE_CODE_PROVIDER_NAME
+  const upstream = latestClaudeModels().find(row => row.upstream?.provider === provider)?.upstream
+  return `${CLAUDE_CODE_PROVIDER_NAME}${LABEL_SEPARATOR}${upstream?.name ?? provider.slice(CLAUDE_CODE_PROVIDER_PREFIX.length)}`
+}
+
+/**
+ * The rows one route lists. Under an upstream's own heading a row drops the
+ * upstream name its label repeats.
+ * @param provider - a route of this package.
+ */
+export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
+  return latestClaudeModels().filter(row => providerOfRow(row) === provider).map((row) => {
+    const suffix = `${LABEL_SEPARATOR}${row.upstream?.name ?? ''}`
+    return provider !== CLAUDE_CODE_PROVIDER && row.name.endsWith(suffix) && row.name.length > suffix.length
+      ? { ...row, name: row.name.slice(0, -suffix.length) }
+      : row
+  })
 }
 
 /** The lineup to advertise: whatever the CLI last reported, else the seed. */
@@ -275,6 +382,20 @@ export function canonicalClaudeModelId(id: string): string {
 }
 
 /**
+ * The selection the selector can show for a selection on one of this
+ * package's routes: the row's id, under the route that lists the row.
+ *
+ * A selection saved as `claude` + a gateway model before the routes were
+ * split still dispatches, because every route of this package resolves every
+ * row. It names no selector row any more, so a writer that may change a
+ * selection moves it here. A model the lineup does not cover keeps its route.
+ */
+export function canonicalClaudeSelection<T extends { readonly provider: string; readonly model: string }>(selection: T): T {
+  const row = claudeModelRow(selection.model)
+  return row === undefined ? selection : { ...selection, provider: providerOfRow(row), model: row.id }
+}
+
+/**
  * The spelling to hand the CLI for one selector id.
  * @param id - the id DSH persisted on the session.
  * @returns the CLI's own id, or the selector id itself when the lineup does not
@@ -289,4 +410,5 @@ export function claudeModelValue(id: string): string {
 export function resetClaudeModels(): void {
   latest = undefined
   inflight = undefined
+  routes = [CLAUDE_CODE_PROVIDER]
 }

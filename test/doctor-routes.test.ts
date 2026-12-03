@@ -5,7 +5,7 @@ import type { ExecutableRuntime } from '../src/executable.ts'
 import type { ClaudeSupervisor } from '../src/supervisor.ts'
 import { CLAUDE_DOCTOR_PATH } from '../src/constants.ts'
 import { modelDiagnostics, registerClaudeDoctorRoutes } from '../src/doctor-routes.ts'
-import { recordClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
+import { recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 
@@ -121,6 +121,24 @@ describe('Claude Doctor Web route', () => {
       await ctx.captured.handler(request(headers), res)
       expect(res.statusCode).toBe(403)
     }
+  })
+
+  it('checks a selection against the rows of its own provider route', () => {
+    recordClaudeModels([{ value: 'opencode-go/step-5[1m]', displayName: 'Step 5 · OpenCode Go', description: '' }] as never)
+    setClaudeProviderRoutes(['claude', 'claude:opencode-go'])
+    const session = (id: string, provider: string, model: string) => ({ id, session: { requestHeader: () => ({ config: { provider, model } }) } })
+    const ctx = {
+      get: (name: string) => name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' }) } : undefined,
+      agents: { list: () => [
+        session('split', 'claude:opencode-go', 'opencode-go/step-5[1m]'),
+        session('before-split', 'claude', 'opencode-go/step-5[1m]'),
+      ] },
+    } as unknown as Context
+    expect(modelDiagnostics(ctx)).toMatchObject({
+      default: { provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]', listed: true },
+      stranded: [{ sessionId: 'before-split', model: 'opencode-go/step-5[1m]', listed: false, repairsToProvider: 'claude:opencode-go' }],
+    })
+    resetClaudeModels()
   })
 
   it('names the model selections the selector cannot show', () => {

@@ -40,6 +40,14 @@ describe('Claude preset route', () => {
     expect(result).toEqual({ provider: CLAUDE_CODE_PROVIDER, model: 'opus' })
   })
 
+  it('keeps the upstream route of a selection that is already a Claude one', async () => {
+    // The Host throws when the route differs from the session's selection.
+    const captured = capture()
+    apply(captured.ctx)
+    const result = await captured.listener()({} as never, async () => ({ provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' }))
+    expect(result).toEqual({ provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' })
+  })
+
   it('defaults to default when upstream carries no model', async () => {
     const captured = capture()
     apply(captured.ctx)

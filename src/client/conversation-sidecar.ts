@@ -2,7 +2,7 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage } from '../events.ts'
-import { API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, TASK_TOOL_NAMES } from '../constants.ts'
+import { API_RETRY_TITLE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
 export interface ClaudeSubcall {
@@ -733,7 +733,7 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
   match(event) {
     if (event.type === 'step/start') return { id: `${event.data.turn}:${event.data.step}`, role: 'start' }
     if (event.type === 'step/end') return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
-    if (event.type !== 'assistant/message' || event.data.message.source.provider !== CLAUDE_CODE_PROVIDER) return null
+    if (event.type !== 'assistant/message' || !isClaudeProvider(event.data.message.source.provider)) return null
     return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
   },
   start(_context, match) {
@@ -776,7 +776,7 @@ export const claudeTurnDefinition: ConversationNodeDefinition<ClaudeTurnProjecti
   kind: 'claudeCode',
   match(event) {
     if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
-    if (event.type !== 'assistant/message' || event.data.message.source.provider !== CLAUDE_CODE_PROVIDER) return null
+    if (event.type !== 'assistant/message' || !isClaudeProvider(event.data.message.source.provider)) return null
     return { id: String(event.data.turn), role: 'update' }
   },
   start(_context, match) {

@@ -3,7 +3,7 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-jobs'
-import { CLAUDE_CODE_PROVIDER } from './constants.ts'
+import { CLAUDE_CODE_PROVIDER, isClaudeProvider } from './constants.ts'
 import { CLAUDE_COMMANDS_SERVICE } from './command-bridge.ts'
 import { claudePresenterDefinitions } from './presenters.ts'
 import { canonicalClaudeModelId } from './model-catalog.ts'
@@ -24,7 +24,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     const model = upstream.model === rawModel ? rawModel : canonicalClaudeModelId(rawModel)
     return {
       ...upstream,
-      provider: CLAUDE_CODE_PROVIDER,
+      // The Host refuses a route that differs from the session's selection,
+      // so a selection already on one of this package's routes keeps it.
+      provider: isClaudeProvider(upstream.provider) ? upstream.provider : CLAUDE_CODE_PROVIDER,
       model,
     }
   })
