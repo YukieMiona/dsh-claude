@@ -150,10 +150,14 @@ export type AskProgressEvent = Exclude<AskStreamEvent, { type: 'result' }>
 export class AskService {
   readonly #runtime: AskRuntime
   readonly #executablePath: string
+  readonly #processEnv: (model: string) => Promise<Record<string, string> | undefined>
 
-  constructor(runtime: AskRuntime, executablePath: string) {
+  /** @param processEnv - what a CLI for this model needs beyond the Host's
+   *  environment; a gateway model gets the gateway's address and key. */
+  constructor(runtime: AskRuntime, executablePath: string, processEnv: (model: string) => Promise<Record<string, string> | undefined> = async () => undefined) {
     this.#runtime = runtime
     this.#executablePath = executablePath
+    this.#processEnv = processEnv
   }
 
   async ask(cwd: string, request: AskRequest, preferences: AskPreferences, onEvent: (event: AskProgressEvent) => void, signal?: AbortSignal): Promise<void> {
@@ -161,6 +165,7 @@ export class AskService {
       throw new AskError('invalid-request', 'A selection and a question are required.')
     }
     if (this.#executablePath.length === 0) throw new AskError('claude-unavailable', 'Claude Code is unavailable.')
+    const env = preferences.model === undefined ? undefined : await this.#processEnv(preferences.model)
     const timeout = AbortSignal.timeout(ASK_TIMEOUT_MS)
     // The prompt rides stdin: `--tools ''` is variadic and would swallow a
     // trailing positional prompt argument.
@@ -170,7 +175,7 @@ export class AskService {
       stdio: { stdin: { data: askPrompt(request) }, stdout: 'pipe', stderr: { maxBytes: MAX_STDERR_BYTES } },
       graceMs: 1_000,
       signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-      env: {},
+      env: env ?? {},
     })
     const stdout = handle.stdout
     if (stdout === undefined) throw new AskError('ask-failed', 'Claude output is unavailable.')

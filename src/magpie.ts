@@ -90,12 +90,25 @@ export function normalizeGatewayModels(value: unknown): GatewayModel[] {
   return models
 }
 
+/** The key in the configured file. A missing or empty file is an error that
+ *  names the config field, not a bare `ENOENT` in a failed turn. */
+export async function readGatewayKey(gateway: ClaudeGateway): Promise<string> {
+  let key: string
+  try {
+    key = (await readFile(gateway.keyFile, 'utf8')).trim()
+  } catch (error) {
+    throw new Error(`dsh-claude: the gateway key file ${gateway.keyFile} (config gatewayKeyFile) cannot be read: ${(error as NodeJS.ErrnoException).code ?? String(error)}`)
+  }
+  if (key.length === 0) throw new Error(`dsh-claude: the gateway key file ${gateway.keyFile} (config gatewayKeyFile) is empty`)
+  return key
+}
+
 /** Read the gateway's models with this plugin's key, so the models the key
  *  may use are the ones listed (`magpie gateway-key models` narrows both).
  *  Undefined when the gateway does not answer or the key cannot be read. */
 export async function readGatewayModels(gateway: ClaudeGateway, fetcher: typeof fetch = fetch): Promise<GatewayModel[] | undefined> {
   try {
-    const key = (await readFile(gateway.keyFile, 'utf8')).trim()
+    const key = await readGatewayKey(gateway)
     const response = await fetcher(`${gateway.url}${MODELS_PATH}`, {
       headers: { authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
@@ -114,7 +127,7 @@ export async function readGatewayModels(gateway: ClaudeGateway, fetcher: typeof 
  * @param levels - the reasoning levels the gateway lists for the model.
  */
 export async function gatewayProcessEnv(gateway: ClaudeGateway, model: string, levels: readonly string[]): Promise<Record<string, string>> {
-  const key = (await readFile(gateway.keyFile, 'utf8')).trim()
+  const key = await readGatewayKey(gateway)
   const capabilities = [
     ...(levels.length > 0 ? ['effort'] : []),
     ...(levels.includes('xhigh') ? ['xhigh_effort'] : []),

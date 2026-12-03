@@ -1898,7 +1898,6 @@ export class ClaudeSupervisor {
     if (signalAborted(signal) || signalAborted(cancellationSignal)) throw abortFailure()
     const options: ClaudeOptions = {
       pathToClaudeCodeExecutable: this.#config.executablePath,
-      ...(extraEnv === undefined ? {} : { env: { ...process.env, ...extraEnv } }),
       cwd,
       settingSources: ['user', 'project', 'local'],
       systemPrompt: { type: 'preset', preset: 'claude_code', append: SYSTEM_PROMPT_APPEND },
@@ -1933,7 +1932,7 @@ export class ClaudeSupervisor {
       abortController: lifetime,
       spawnClaudeCodeProcess: createManagedClaudeSpawner(this.#runtime, this.#config.executablePath, process => {
         entry.process = process
-      }),
+      }, undefined, extraEnv),
       ...(binding === undefined || startFresh ? {} : {
         resume: binding.claudeSessionId,
         ...(forkAt === undefined ? {} : { resumeSessionAt: forkAt }),
@@ -1960,7 +1959,9 @@ export class ClaudeSupervisor {
       // The CLI's own /model lineup rides along on initialize, so the selector
       // tracks whatever Claude Code ships without a table in this plugin and
       // without a control request of its own.
-      recordClaudeModels(initialization.models)
+      // A process pointed at a gateway lists what the gateway serves, not the
+      // lineup of Claude Code's own sign-in; the gateway rows are read apart.
+      if (extraEnv === undefined) recordClaudeModels(initialization.models)
       if (entry.state === 'starting') entry.state = 'idle'
     })
     void entry.sdkInitialization.catch(error => this.#handleDisconnect(entry, error))
