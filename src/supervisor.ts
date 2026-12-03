@@ -650,6 +650,7 @@ export class ClaudeSupervisor {
   readonly #hostJobs: ClaudeHostJobs | undefined
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
   readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
+  readonly #limitResetAt: (() => Promise<number | undefined>) | undefined
   readonly #dshTools: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
   readonly #contextWindows = new Map<string, number>()
   /** The last slash-command catalog read in each working folder, and the
@@ -691,6 +692,9 @@ export class ClaudeSupervisor {
     resolveAgent?: (sessionId: string) => Agent | undefined
     /** Write a session's schedule to disk so a restart can start it again. */
     saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void
+    /** When an exhausted subscription window starts again (epoch ms), from a
+     *  gateway that knows it; undefined when none does. */
+    limitResetAt?: () => Promise<number | undefined>
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
@@ -708,6 +712,7 @@ export class ClaudeSupervisor {
     this.#hostJobs = dependencies.hostJobs
     this.#resolveAgent = dependencies.resolveAgent ?? (() => undefined)
     this.#saveLoop = dependencies.saveLoop
+    this.#limitResetAt = dependencies.limitResetAt
     this.#dshTools = dependencies.dshTools ?? (() => undefined)
   }
 
@@ -2767,6 +2772,14 @@ export class ClaudeSupervisor {
       await this.#flushTranscript(active)
       active.output.push({ type: 'complete', text: active.text })
       active.output.close()
+    }
+    // Behind a gateway a used-up subscription arrives as a failed request
+    // (HTTP 429), with no rate-limit event to carry the reset time. Ask the
+    // gateway when the window starts again, so the loop restarts then.
+    if (active.loopTurn && !result.success && active.rateLimitResetAt === undefined && this.#limitResetAt !== undefined
+      && /\b429\b|rate.?limit|hit your .{0,40}limit/iu.test([...(result.errors ?? []), result.failureDetail ?? ''].join(' '))) {
+      const resetAt = await this.#limitResetAt().catch(() => undefined)
+      if (resetAt !== undefined) active.rateLimitResetAt = resetAt
     }
     this.#afterLoopTurn(entry, active, result)
     if (active.signal !== undefined && active.abortListener !== undefined) {
