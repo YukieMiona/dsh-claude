@@ -90,10 +90,22 @@ function taskStatus(value: unknown): ClaudeTeamTaskStatus | undefined {
 }
 
 const SPAWN_TOOLS = new Set(['Agent', 'Task'])
+/** Every call the team view reads the input of. */
+const TEAM_TOOLS = new Set([...SPAWN_TOOLS, 'TaskCreate', 'TaskUpdate', 'SendMessage'])
+
+function byPosition(left: ClaudeActivityEvent, right: ClaudeActivityEvent): number {
+  return left.turn - right.turn || left.step - right.step || left.ordinal - right.ordinal
+}
+
+function inOrder(activities: readonly ClaudeActivityEvent[]): boolean {
+  for (let index = 1; index < activities.length; index += 1) {
+    if (byPosition(activities[index - 1]!, activities[index]!) > 0) return false
+  }
+  return true
+}
 
 /** What the activity log knows about one subagent, keyed by its spawning call. */
 interface SpawnRecord {
-  ordinal: number
   input: Record<string, unknown>
   taskId?: string
   settled?: ClaudeTaskStatus | undefined
@@ -113,15 +125,25 @@ interface SpawnRecord {
  *  board, and every earlier subagent fell out of the team. The board still
  *  gives the live status where it has the task. */
 export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: readonly ClaudeTaskInfo[]): ClaudeTeamView {
-  const ordered = [...activities].sort((left, right) => left.ordinal - right.ordinal)
+  // An ordinal counts within one step, so the order is turn, step, ordinal;
+  // by ordinal alone the turns of a long session interleaved. The projection
+  // hands the rows over in that order already, so sorting is the rare path.
+  const ordered = inOrder(activities) ? activities : [...activities].sort(byPosition)
+  // A row's place in that order: what "newest" and the mail order go by.
+  const seq = new Map<ClaudeActivityEvent, number>()
+  ordered.forEach((activity, index) => { seq.set(activity, index) })
+  const at = (activity: ClaudeActivityEvent): number => seq.get(activity) ?? 0
   const spawnInputs = new Map<string, Record<string, unknown>>()
   const spawns = new Map<string, SpawnRecord>()
   for (const activity of ordered) {
-    if (activity.toolUseId !== undefined && activity.toolName !== undefined && activity.phase === 'started') {
+    // Only the calls the team is built from are parsed. Parsing every call's
+    // input (thousands of subagent calls in a long session) on each new row
+    // took about 100 ms per update and made the page stutter.
+    if (activity.toolUseId !== undefined && activity.toolName !== undefined && activity.phase === 'started' && TEAM_TOOLS.has(activity.toolName)) {
       const input = parseRecord(activity.detail)
       if (input !== undefined) spawnInputs.set(activity.toolUseId, input)
       if (activity.kind === 'tool-call' && SPAWN_TOOLS.has(activity.toolName) && !spawns.has(activity.toolUseId)) {
-        spawns.set(activity.toolUseId, { ordinal: activity.ordinal, input: input ?? {}, reports: [], lastActive: activity.ordinal })
+        spawns.set(activity.toolUseId, { input: input ?? {}, reports: [], lastActive: at(activity) })
       }
     }
   }
@@ -158,13 +180,13 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       spawn.settled = 'completed'
       if (activity.summary !== undefined) {
         spawn.summary = activity.summary
-        spawn.reports.push({ ordinal: activity.ordinal, message: activity.summary })
+        spawn.reports.push({ ordinal: at(activity), message: activity.summary })
       }
     } else if (activity.phase === 'failed') {
       spawn.settled = 'failed'
       if (activity.summary !== undefined) {
         spawn.summary = activity.summary
-        spawn.reports.push({ ordinal: activity.ordinal, message: activity.summary })
+        spawn.reports.push({ ordinal: at(activity), message: activity.summary })
       }
     }
   }
@@ -172,7 +194,7 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
   for (const activity of ordered) {
     const spawn = activity.parentToolUseId === undefined ? undefined : spawns.get(activity.parentToolUseId)
     if (spawn === undefined) continue
-    spawn.lastActive = Math.max(spawn.lastActive, activity.ordinal)
+    spawn.lastActive = Math.max(spawn.lastActive, at(activity))
     if (activity.toolName !== undefined && activity.phase === 'started') spawn.lastTool = activity.toolName
   }
   const boardByCall = new Map(tasks.flatMap(task => task.toolUseId === undefined ? [] : [[task.toolUseId, task] as const]))
@@ -252,8 +274,8 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       upsert(id, { ...created, id })
       continue
     }
-    if (activity.phase !== 'started') continue
-    const input = parseRecord(activity.detail) ?? {}
+    if (activity.phase !== 'started' || !TEAM_TOOLS.has(activity.toolName)) continue
+    const input = spawnInputs.get(toolUseId) ?? {}
     if (activity.toolName === 'TaskCreate') {
       const subject = text(input.subject)
       if (subject === undefined) continue
@@ -287,7 +309,7 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
       const to = text(input.to) ?? strings(input.to).join(', ')
       const summary = text(input.summary)
       messages.push({
-        ordinal: activity.ordinal,
+        ordinal: at(activity),
         from: senderOf(activity),
         to: to.length === 0 ? LEAD_NAME : recipient(to),
         message,

@@ -32,7 +32,11 @@ export function markClaudePresetSeats(root: ParentNode): void {
     if (seat === null) continue
     // The intro animation splits the name into per-character spans, so read
     // the accumulated text rather than a single label node.
-    if (isClaudePresetText(seat.textContent ?? '')) seat.setAttribute(CLAUDE_SEAT_ATTRIBUTE, '')
+    // Write only on a change: setting the same value again still makes a
+    // mutation record, which woke every observer on the page on each frame.
+    const claude = isClaudePresetText(seat.textContent ?? '')
+    if (claude === seat.hasAttribute(CLAUDE_SEAT_ATTRIBUTE)) continue
+    if (claude) seat.setAttribute(CLAUDE_SEAT_ATTRIBUTE, '')
     else seat.removeAttribute(CLAUDE_SEAT_ATTRIBUTE)
   }
 }
