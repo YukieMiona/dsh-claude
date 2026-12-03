@@ -149,6 +149,10 @@ export function createManagedClaudeSpawner(
   executablePath: string,
   observe?: SpawnObserver,
   probe: HostSpawnProbe = defaultHostSpawnProbe(),
+  /** Variables this plugin sets on purpose, such as a gateway's address and
+   *  key. They are added after the scrub that keeps the Host's own secrets
+   *  out of Claude Code, so a `*_TOKEN` name here still arrives. */
+  trustedEnv: Readonly<Record<string, string>> = {},
 ): (options: SpawnOptions) => SpawnedProcess {
   return options => {
     if (options.command !== executablePath) {
@@ -172,14 +176,17 @@ export function createManagedClaudeSpawner(
       // board, so the plugin opts in. A user's own setting still wins.
       // `hostSpawnEnv` goes last: it never overrides a caller's
       // GIT_CONFIG_GLOBAL, and IS_SANDBOX must hold for root regardless.
-      env: appendToolPaths(scrubClaudeSpawnEnv({
-        CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
-        CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
-        HOME: process.env.HOME || '/root',
-        USER: process.env.USER || 'root',
-        ...options.env,
-        ...hostSpawnEnv(probe, options.env),
-      })),
+      env: appendToolPaths({
+        ...scrubClaudeSpawnEnv({
+          CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
+          CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+          HOME: process.env.HOME || '/root',
+          USER: process.env.USER || 'root',
+          ...options.env,
+          ...hostSpawnEnv(probe, options.env),
+        }),
+        ...trustedEnv,
+      }),
     })
     const managed = new ManagedClaudeProcess(handle)
     observe?.(managed, options)

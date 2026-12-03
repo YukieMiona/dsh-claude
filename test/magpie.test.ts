@@ -90,6 +90,8 @@ describe('magpie gateway', () => {
       CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/claude-fable-5-2=effort,xhigh_effort,max_effort',
     })
     expect(await gatewayProcessEnv(gateway, 'codex/gpt-6-astra', [])).not.toHaveProperty('CLAUDE_CODE_MODEL_CAPABILITIES')
+    await expect(gatewayProcessEnv({ ...gateway, keyFile: '/nonexistent/key' }, 'codex/x', [])).rejects.toThrow(/config gatewayKeyFile\) cannot be read: ENOENT/u)
+    await expect(gatewayProcessEnv({ ...gateway, keyFile: await keyFile(' \n') }, 'codex/x', [])).rejects.toThrow(/is empty/u)
   })
 
   it('draws the Claude windows under the ids the card knows, and other providers by name', () => {

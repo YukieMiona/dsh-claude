@@ -423,7 +423,7 @@ export function canonicalClaudeModelId(id: string): string {
  * selection moves it here. A model the lineup does not cover keeps its route.
  */
 export function canonicalClaudeSelection<T extends { readonly provider: string; readonly model: string }>(selection: T): T {
-  const row = claudeModelRow(selection.model)
+  const row = claudeModelRow(selection.model) ?? claudeModelRow(directClaudeModel(selection.model))
   return row === undefined ? selection : { ...selection, provider: providerOfRow(row), model: row.id }
 }
 

@@ -105,6 +105,7 @@ const CATALOG_RETRY_MS = 5_000
 /** How long after the plugin loads it restarts the schedules of the last run. */
 const LOOP_RESTORE_DELAY_MS = 20_000
 const GATEWAY_MODELS_REFRESH_MS = 10 * 60 * 1_000
+const GATEWAY_MODELS_RETRY_MS = 30_000
 const SCOPE_RETRY_MS = 500
 const MAX_CATALOG_RETRIES = 3
 // MAX_EXTRA_REPOSITORIES is bounded: each extra checkout costs a git chain and
@@ -282,6 +283,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
   /** The reasoning levels of each gateway model, from its last model list. */
   const gatewayLevels = new Map<string, readonly string[]>()
+  const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> =>
+    gateway === undefined || !isGatewayModel(model) ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
   const supervisorConfig = {
     executablePath: '',
     defaultModel: config.model ?? 'default',
@@ -330,9 +333,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
     saveLoop: (sessionId, loop) => { loops.save(sessionId, loop) },
     limitResetAt: async () => gateway === undefined ? undefined : claudeLimitResetAt(await readMagpieQuotas(gateway.url, Date.now()), Date.now()),
-    processEnv: async model => gateway === undefined || !isGatewayModel(model)
-      ? undefined
-      : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? []),
+    processEnv: gatewayEnv,
     // DSH tools Claude has no twin of (the sentinel first), as an MCP server.
     dshTools: sessionId => createDshToolBridge(
       ctx.get('tools') as DshToolRegistry | undefined,
@@ -376,21 +377,30 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx.effect(() => onClaudeLineup(syncRoutes), 'dsh-claude: provider routes')
     syncRoutes()
     // The gateway's own models join the lineup next to the CLI's. Its list is
-    // read again every 10 minutes: one local request, and a model added in
-    // magpie shows without a Host restart.
+    // read again every 10 minutes (one local request), so a model added in
+    // magpie shows without a Host restart; until the first read succeeds it is
+    // tried every 30 s. The rows leave with the config or the plugin: a row
+    // left behind would run on the direct sign-in, which has no such model.
+    recordGatewayModels([])
     if (gateway !== undefined) {
+      let stopped = false
+      let timer: ReturnType<typeof setTimeout> | undefined
       const refreshGatewayModels = async (): Promise<void> => {
         const models = await readGatewayModels(gateway)
-        if (models === undefined) return
-        gatewayLevels.clear()
-        for (const model of models) gatewayLevels.set(model.info.value, model.levels)
-        recordGatewayModels(models.map(model => model.info))
+        if (stopped) return
+        if (models !== undefined) {
+          gatewayLevels.clear()
+          for (const model of models) gatewayLevels.set(model.info.value, model.levels)
+          recordGatewayModels(models.map(model => model.info))
+        }
+        timer = setTimeout(() => { void refreshGatewayModels() }, models === undefined ? GATEWAY_MODELS_RETRY_MS : GATEWAY_MODELS_REFRESH_MS)
+        timer.unref?.()
       }
       void refreshGatewayModels()
-      ctx.effect(() => {
-        const timer = setInterval(() => { void refreshGatewayModels() }, GATEWAY_MODELS_REFRESH_MS)
-        timer.unref?.()
-        return () => { clearInterval(timer) }
+      ctx.effect(() => () => {
+        stopped = true
+        if (timer !== undefined) clearTimeout(timer)
+        recordGatewayModels([])
       }, 'dsh-claude: gateway models')
     }
     // The profile's default model is written by whatever the user last picked,
@@ -801,7 +811,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     registerClaudePromptNameRoute(webCtx, promptAssist)
     registerClaudePromptRefineRoute(webCtx, promptAssist)
     registerPullRequestFeedbackRoute(webCtx, new PullRequestFeedbackService(subprocess), cwdForClaudeSession)
-    registerAskRoute(webCtx, new AskService(subprocess, supervisorConfig.executablePath), cwdForClaudeSession, sessionId => {
+    registerAskRoute(webCtx, new AskService(subprocess, supervisorConfig.executablePath, gatewayEnv), cwdForClaudeSession, sessionId => {
       const snapshot = supervisor.snapshots().find(item => item.sessionId === sessionId)
       return snapshot === undefined ? undefined : { model: claudeModelValue(snapshot.model), ...(snapshot.thinkingMode === undefined ? {} : { thinkingMode: snapshot.thinkingMode }) }
     })

@@ -46,6 +46,8 @@ describe('a lineup from the CLI and a gateway', () => {
       ['default', 'Default (recommended)'], ['opus', 'Opus'], ['opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'],
     ])
     expect(claudeLineupProviders()).toEqual(['claude', 'claude:opencode-go'])
+    // A subscription id saved from magpie's picker maps to the direct row.
+    expect(canonicalClaudeSelection({ provider: 'claude', model: 'claude/opus' })).toEqual({ provider: 'claude', model: 'opus' })
     // A gateway list without the upstream takes its rows away again.
     recordGatewayModels([])
     expect(claudeLineupProviders()).toEqual(['claude'])

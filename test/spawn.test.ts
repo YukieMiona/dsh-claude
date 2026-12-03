@@ -80,6 +80,25 @@ describe('managed spawner', () => {
     return { command: '/local/claude', args: [], cwd: '/workspace', env, signal: new AbortController().signal }
   }
 
+  it('keeps the variables the plugin sets on purpose, after the scrub', () => {
+    const fake = fakeHandle()
+    const captured: { spec?: SubprocessSpawnSpec } = {}
+    const spawn = createManagedClaudeSpawner(
+      { spawn: value => { captured.spec = value; return fake.handle } },
+      '/local/claude',
+      undefined,
+      userHost,
+      { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'gateway-key' },
+    )
+    spawn(spawnOptions({ HOME: '/home/u', ANTHROPIC_AUTH_TOKEN: 'host-token', GITHUB_TOKEN: 'host-secret' }))
+    expect(captured.spec!.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'gateway-key' })
+    expect(captured.spec!.env).not.toHaveProperty('GITHUB_TOKEN')
+    // Without them the Host's own token is still removed.
+    const plain = capture(userHost)
+    plain.spawn(spawnOptions({ ANTHROPIC_AUTH_TOKEN: 'host-token' }))
+    expect(plain.captured.spec!.env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN')
+  })
+
   it('passes exact argv and removes credential-shaped environment', () => {
     const { spawn, captured } = capture(rootHost)
     const options: SpawnOptions = {

@@ -891,8 +891,16 @@ describe('Claude supervisor', () => {
   it('gives a gateway model the gateway environment, and a Claude model the Host environment', async () => {
     const transport = factory()
     const asked: string[] = []
+    const specs: { env?: Record<string, string | undefined> }[] = []
+    // The fake query never spawns; the test calls the spawner it was handed.
+    const spawned = (options: { spawnClaudeCodeProcess?: (o: never) => unknown }) => {
+      try {
+        options.spawnClaudeCodeProcess!({ command: '/local/claude', args: [], cwd: '/workspace', env: { HOME: '/root' }, signal: new AbortController().signal } as never)
+      } catch { /* the capturing runtime refuses to start anything */ }
+      return specs.at(-1)!.env
+    }
     const runtime = new ClaudeSupervisor({
-      runtime: { spawn: () => { throw new Error('fake query must not spawn') } },
+      runtime: { spawn: (spec: { env?: Record<string, string | undefined> }) => { specs.push(spec); throw new Error('captured') } },
       approval: { request: async () => 'allowed-once' },
       userQuestions: { ask: async () => ({ answers: [] }) },
       config: { executablePath: '/local/claude', idleTimeoutMs: 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin' },
@@ -904,12 +912,12 @@ describe('Claude supervisor', () => {
       },
     } as never)
     await runtime.runTurn({ agent: fakeAgent('dsh-a').agent, prompt: 'hello', model: 'opencode-go/step-5[1m]' })
-    expect(transport.queries[0]!.options.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'k' })
-    expect(transport.queries[0]!.options.env?.PATH).toBe(process.env.PATH)
+    // The key must survive the spawner's scrub of token-shaped names.
+    expect(spawned(transport.queries[0]!.options)).toMatchObject({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'k' })
     // A subscription id saved from magpie's picker runs on Claude Code's own sign-in.
     await runtime.runTurn({ agent: fakeAgent('dsh-b').agent, prompt: 'hello', model: 'claude/claude-opus-5-5[1m]' })
     expect(transport.queries[1]!.options.model).toBe('claude-opus-5-5[1m]')
-    expect(transport.queries[1]!.options.env).toBeUndefined()
+    expect(spawned(transport.queries[1]!.options)).not.toHaveProperty('ANTHROPIC_BASE_URL')
     expect(asked).toEqual(['opencode-go/step-5[1m]', 'claude-opus-5-5[1m]'])
     await runtime.dispose()
   })
