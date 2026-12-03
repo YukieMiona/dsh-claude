@@ -117,6 +117,13 @@ export async function gatewayProcessEnv(gateway: ClaudeGateway, model: string, l
   return {
     ANTHROPIC_BASE_URL: gateway.url,
     ANTHROPIC_AUTH_TOKEN: key,
+    // Background calls (titles, summaries) and a subagent that names a Claude
+    // alias stay on this model: the gateway key may not reach the Claude models.
+    ANTHROPIC_SMALL_FAST_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: model,
     ...(capabilities.length === 0 ? {} : { CLAUDE_CODE_MODEL_CAPABILITIES: `${model.replace(/\[1[mM]\]$/u, '')}=${capabilities.join(',')}` }),
   }
 }

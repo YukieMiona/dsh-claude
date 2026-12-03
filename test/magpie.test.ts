@@ -71,6 +71,11 @@ describe('magpie gateway', () => {
     expect(await gatewayProcessEnv(gateway, 'auto/claude-fable-5-2[1m]', ['low', 'xhigh', 'max'])).toEqual({
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
       ANTHROPIC_AUTH_TOKEN: 'secret',
+      ANTHROPIC_SMALL_FAST_MODEL: 'auto/claude-fable-5-2[1m]',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-fable-5-2[1m]',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'auto/claude-fable-5-2[1m]',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'auto/claude-fable-5-2[1m]',
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'auto/claude-fable-5-2[1m]',
       CLAUDE_CODE_MODEL_CAPABILITIES: 'auto/claude-fable-5-2=effort,xhigh_effort,max_effort',
     })
     expect(await gatewayProcessEnv(gateway, 'codex/gpt-6-astra', [])).not.toHaveProperty('CLAUDE_CODE_MODEL_CAPABILITIES')
