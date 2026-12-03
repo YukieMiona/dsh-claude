@@ -90,10 +90,16 @@ export function normalizeGatewayModels(value: unknown): GatewayModel[] {
   return models
 }
 
-/** Read the gateway's models. Undefined when it does not answer. */
-export async function readGatewayModels(gatewayUrl: string, fetcher: typeof fetch = fetch): Promise<GatewayModel[] | undefined> {
+/** Read the gateway's models with this plugin's key, so the models the key
+ *  may use are the ones listed (`magpie gateway-key models` narrows both).
+ *  Undefined when the gateway does not answer or the key cannot be read. */
+export async function readGatewayModels(gateway: ClaudeGateway, fetcher: typeof fetch = fetch): Promise<GatewayModel[] | undefined> {
   try {
-    const response = await fetcher(`${gatewayUrl}${MODELS_PATH}`, { signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS) })
+    const key = (await readFile(gateway.keyFile, 'utf8')).trim()
+    const response = await fetcher(`${gateway.url}${MODELS_PATH}`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(QUOTA_TIMEOUT_MS),
+    })
     if (!response.ok) return undefined
     return normalizeGatewayModels(await response.json())
   } catch {
