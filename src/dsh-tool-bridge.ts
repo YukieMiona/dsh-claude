@@ -16,10 +16,28 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  this bridge nothing could register one for a Claude session. */
 export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = ['sentinel_watch', 'sentinel_list', 'sentinel_cancel']
 
+/** The model-facing fields of one Host tool, as either listing API returns them. */
+export interface DshToolSchema {
+  name: string
+  description?: string
+  parameters?: unknown
+}
+
 /** The parts of the Host's tool registry the bridge uses, typed from the
- *  Host package. `execute` takes a batch of raw model calls; a hand-written
- *  single-call shape here once made every bridged call fail on the Host. */
-export type DshToolRegistry = Pick<ToolsService, 'schemas' | 'execute'>
+ *  Host package where that has stayed stable.
+ *
+ *  `execute` takes a batch of raw model calls; a hand-written single-call
+ *  shape here once made every bridged call fail on the Host.
+ *
+ *  Listing changed shape: DSH 0.2.3-alpha.3 removed `schemas()` and kept
+ *  `getAll()`, which lists the entries of the root the scope selects. Hosts
+ *  before it have `schemas()` and no `getAll()`. Both list the tools the
+ *  session's agent can call, so the bridge probes for whichever the loaded
+ *  Host offers instead of pinning one generation. */
+export type DshToolRegistry = Pick<ToolsService, 'execute'> & {
+  getAll?: (scope?: Agent) => readonly DshToolSchema[]
+  schemas?: (scope?: Agent) => readonly DshToolSchema[]
+}
 
 type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
@@ -55,6 +73,27 @@ function inputShape(parameters: unknown): z.ZodRawShape | undefined {
   }
 }
 
+/** The tools one session's agent can call, from whichever listing the Host has.
+ *
+ *  A Host without a selected root throws `ToolRegistryUnavailableError`, and a
+ *  name with several definitions throws `ToolCompositionError`. Both leave the
+ *  bridge with nothing to offer right now, so it reports the reason and serves
+ *  no tools: a missing list must not fail the Claude session that asked for it. */
+function listedSchemas(
+  registry: DshToolRegistry,
+  scope: Agent,
+  warn: (message: string) => void,
+): readonly DshToolSchema[] {
+  try {
+    if (typeof registry.getAll === 'function') return registry.getAll(scope)
+    if (typeof registry.schemas === 'function') return registry.schemas(scope)
+    warn('dsh-claude: the Host tool registry offers neither getAll() nor schemas(), so no DSH tool is bridged')
+  } catch (error) {
+    warn(`dsh-claude: the Host tool registry cannot list this session's tools: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  return []
+}
+
 /**
  * An in-process MCP server that hands one Claude session the named DSH tools.
  *
@@ -69,8 +108,9 @@ export function createDshToolBridge(
   registry: DshToolRegistry | undefined,
   agent: () => Agent | undefined,
   names: readonly string[] = DEFAULT_BRIDGED_DSH_TOOLS,
+  warn: (message: string) => void = () => {},
 ): McpSdkServerConfigWithInstance | undefined {
-  const tools = bridgedDshTools(registry, agent, names)
+  const tools = bridgedDshTools(registry, agent, names, warn)
   if (tools.length === 0) return undefined
   return createSdkMcpServer({ name: DSH_TOOL_BRIDGE_SERVER, version: '1.0.0', tools })
 }
@@ -80,12 +120,20 @@ export function bridgedDshTools(
   registry: DshToolRegistry | undefined,
   agent: () => Agent | undefined,
   names: readonly string[] = DEFAULT_BRIDGED_DSH_TOOLS,
+  warn: (message: string) => void = () => {},
 ): SdkMcpToolDefinition[] {
   const current = agent()
   if (registry === undefined || current === undefined || names.length === 0) return []
   const wanted = new Set(names)
-  return registry.schemas(current)
-    .filter(schema => wanted.has(schema.name))
+  const listed = listedSchemas(registry, current, warn)
+  const matched = listed.filter(schema => wanted.has(schema.name))
+  if (matched.length === 0 && listed.length > 0) {
+    // The registry listed tools, so it is reachable; it just cannot see the
+    // requested ones. Name both sides: under a PTC root the only entry is
+    // `run_code`, and a silent empty bridge would look like a plugin bug.
+    warn(`dsh-claude: none of the requested DSH tools (${names.join(', ')}) are callable in this session; it offers: ${listed.map(schema => schema.name).join(', ')}`)
+  }
+  return matched
     .flatMap(schema => {
       const shape = inputShape(schema.parameters)
       if (shape === undefined) return []

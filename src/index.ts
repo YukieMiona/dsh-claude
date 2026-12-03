@@ -310,6 +310,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       ctx.get('tools') as DshToolRegistry | undefined,
       () => ctx.agents.get(sessionId as never),
       config.dshTools ?? DEFAULT_BRIDGED_DSH_TOOLS,
+      // A Host whose tool registry cannot list a session's tools leaves the
+      // bridge empty; say so in the log instead of failing the session.
+      message => { ctx.logger.warn(message) },
     ),
     runDetached: operation => ctx.agents.withoutInitiator(operation),
     sidecar,
