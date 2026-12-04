@@ -27,7 +27,9 @@ const MAX_MESSAGES = 8
  *  cards, so a Claude session's team reads exactly like a native one. The
  *  Host's entry is hidden for Claude sessions in host-chrome.ts. */
 const TEAM_CSS = [
-  '.dsh-claude-team-root{position:relative;display:inline-flex}',
+  // flex:none: on a phone the header ran out of width and squeezed this button
+  // to nothing beside the diff action, which never shrinks.
+  '.dsh-claude-team-root{position:relative;display:inline-flex;flex:none}',
   '.dsh-claude-team-trigger{min-height:28px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:0;border-radius:6px;',
     'align-items:center;gap:5px;padding:3px 7px;font-size:12px;font-family:inherit;display:inline-flex}',
   '.dsh-claude-team-trigger:hover,.dsh-claude-team-trigger:focus-visible,.dsh-claude-team-trigger[aria-pressed="true"]{color:var(--dsw-alias-label-primary);outline:none}',
