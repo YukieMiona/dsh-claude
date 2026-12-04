@@ -17,17 +17,11 @@ describe('host chrome suppression', () => {
     expect(HOST_CHROME_CSS).toMatch(/button\[class\*="sessionLogButton"\],button\[class\*="moreButton"\]\[aria-haspopup="menu"\]\{display:none\}/)
   })
 
-  it('hides the header tab strip only in headers this plugin acts on', () => {
-    // Without the :has() scope this would strip the view tabs from every
-    // Session in the App, including ones driven by other agent presets.
-    // Host 0.1.7 nests the strip inside the header's Slot outlet, so the match
-    // is a descendant one; a direct-child match silently missed it.
-    expect(HOST_CHROME_CSS).toContain('header:has(.dsh-claude-header-diff) [role="tablist"]{display:none}')
-    // Every tablist selector must sit behind the :has() scope, so none of them
-    // may start a rule (rules start at the CSS head or right after a `}`).
-    for (const rule of HOST_CHROME_CSS.split('}').map(part => part.trim()).filter(Boolean)) {
-      if (rule.includes('[role="tablist"]')) expect(rule.startsWith('header:has(.dsh-claude-header-diff)')).toBe(true)
-    }
+  it('leaves the header tab strip of every Session alone', () => {
+    // Claude sessions switch between Chat, Trajectory, Timeline and Context
+    // like any other Session, so no rule may hide the Host's view tabs.
+    expect(HOST_CHROME_CSS).not.toContain('[role="tablist"]')
+    expect(HOST_CHROME_CSS).not.toContain('header:has(.dsh-claude-header-diff)')
   })
 
   it('hides the Host access selector only in a tool row holding this plugin\'s own', () => {
@@ -48,10 +42,6 @@ describe('host chrome suppression', () => {
 
   it('hides the Host team roster only where the plugin roster mounted', () => {
     expect(HOST_CHROME_CSS).toContain('header:has(.dsh-claude-team-root) [data-team-action]{display:none}')
-  })
-
-  it('restores the slack the tab row used to give the divider', () => {
-    expect(HOST_CHROME_CSS).toContain('header:has(.dsh-claude-header-diff){padding-bottom:10px}')
   })
 
   it('swaps the preset seat glyph only behind the flag that says it names Claude', () => {
