@@ -13,8 +13,6 @@
  * settings: its key stays in a file and reaches only the processes that use it.
  */
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { PlanUsageReport, PlanUsageWindow } from './plan-usage.ts'
 
@@ -81,31 +79,6 @@ export function isGatewayModel(value: string): boolean {
  *  sign-in. Other ids unchanged. */
 export function directClaudeModel(value: string): string {
   return subscriptionModel(value) ?? value
-}
-
-/**
- * The gateway Claude Code's own settings point every process at, if any.
- *
- * magpie's "route Claude Code" writes `env.ANTHROPIC_BASE_URL` (and a token)
- * into `~/.claude/settings.json`. The CLI applies that over the environment it
- * was started with, so a session of a Claude model then runs through magpie and
- * not on its own sign-in -- on 2026-12-03 that failed every turn. Read on each
- * process start, so switching the routing off takes effect without a restart.
- * @param file - the user settings file; Claude Code's by default.
- * @returns the base URL, or undefined when the settings set none.
- */
-export async function claudeSettingsGateway(file = join(homedir(), '.claude', 'settings.json')): Promise<string | undefined> {
-  try {
-    const value = record(record(JSON.parse(await readFile(file, 'utf8')))?.env)?.ANTHROPIC_BASE_URL
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/** The message a Claude-model turn fails with while the settings route it elsewhere. */
-export function routedClaudeModelError(baseUrl: string): Error {
-  return new Error(`dsh-claude: Claude Code's settings send every request to ${baseUrl} (env.ANTHROPIC_BASE_URL in ~/.claude/settings.json), so this Claude model would not run on Claude Code's own sign-in. Turn that routing off (\`magpie claude disconnect\`) or pick a gateway model.`)
 }
 
 /** One gateway model with the reasoning levels it takes. */

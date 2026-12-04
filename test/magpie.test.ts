@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeGateway, claudeLimitResetAt, claudeSettingsGateway, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readGatewayModels, readMagpieQuotas, routedClaudeModelError } from '../src/magpie.ts'
+import { claudeGateway, claudeLimitResetAt, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readGatewayModels, readMagpieQuotas } from '../src/magpie.ts'
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))) })
@@ -70,15 +70,6 @@ describe('magpie gateway', () => {
       ['codex/gpt-6-astra', 'GPT-6-Astra', 0],
     ])
     expect(normalizeGatewayModels({ error: 'no' })).toEqual([])
-  })
-
-  it('notices Claude Code\'s own settings routing every request to a gateway', async () => {
-    expect(await claudeSettingsGateway(await keyFile(JSON.stringify({ env: { ANTHROPIC_BASE_URL: ' http://127.0.0.1:3425 ', ANTHROPIC_AUTH_TOKEN: 'x' } })))).toBe('http://127.0.0.1:3425')
-    expect(await claudeSettingsGateway(await keyFile(JSON.stringify({ env: { OPENVIKING_USER: 'default' }, model: 'opus' })))).toBeUndefined()
-    expect(await claudeSettingsGateway(await keyFile('{ not json'))).toBeUndefined()
-    expect(await claudeSettingsGateway('/nonexistent/settings.json')).toBeUndefined()
-    // The message names the setting and the fix.
-    expect(routedClaudeModelError('http://127.0.0.1:3425').message).toMatch(/ANTHROPIC_BASE_URL.*magpie claude disconnect/su)
   })
 
   it('lists the gateway\'s models with the plugin\'s key, and nothing without a key file', async () => {
