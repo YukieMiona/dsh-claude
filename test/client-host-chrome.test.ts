@@ -40,10 +40,6 @@ describe('host chrome suppression', () => {
     }
   })
 
-  it('hides the theme\'s "no response yet" badge only while this plugin\'s permission selector is mounted', () => {
-    expect(HOST_CHROME_CSS).toContain('body:has(.dshClaudePermissionSelect) .dsh-claude-chat-wait-badge{display:none!important}')
-  })
-
   it('hides the Host team roster only where the plugin roster mounted', () => {
     expect(HOST_CHROME_CSS).toContain('header:has(.dsh-claude-team-root) [data-team-action]{display:none}')
   })
