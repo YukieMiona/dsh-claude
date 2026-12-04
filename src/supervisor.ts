@@ -127,6 +127,10 @@ export type ClaudeTurnStreamEvent =
   /** One settled Claude thinking block, forwarded only for the native
    *  renderer, which draws it as a DSH reasoning block. */
   | { type: 'thinking'; text: string }
+  /** Claude started its first output of the turn (a thinking, text or tool
+   *  block of the main thread), sent once per turn so the Host can see
+   *  activity before any block settles. */
+  | { type: 'output-started'; kind: 'thinking' | 'text' | 'tool' }
   | { type: 'usage'; usage: ClaudeUsage }
   | { type: 'segment-complete'; text: string }
   /** The turn's closing prose, sent under the plugin renderer just before
@@ -310,6 +314,8 @@ interface ActiveTurn {
   /** First output of the provider request now streaming, and the output time
    *  and tokens of the requests that have finished (see ClaudeUsage.decodeMs). */
   requestOutputAt: number | undefined
+  /** Whether this turn already sent `output-started`. */
+  outputStarted: boolean
   decodeMs: number
   decodeTokens: number
   aborted: boolean
@@ -1450,6 +1456,7 @@ export class ClaudeSupervisor {
       startedAt: Date.now(),
       firstOutputAt: undefined,
       requestOutputAt: undefined,
+      outputStarted: false,
       decodeMs: 0,
       decodeTokens: 0,
       aborted: false,
@@ -2327,6 +2334,10 @@ export class ClaudeSupervisor {
           active.requestOutputAt = undefined
         } else if (message.phase === 'token') {
           active.requestOutputAt ??= Date.now()
+          if (!active.outputStarted) {
+            active.outputStarted = true
+            active.output.push({ type: 'output-started', kind: outputKind(message.blockType) })
+          }
         } else {
           const outputTokens = message.outputTokens ?? 0
           if (active.requestOutputAt !== undefined && outputTokens > 0) {
@@ -3206,4 +3217,11 @@ export class ClaudeSupervisor {
     }
     this.#notifyCapacityChange()
   }
+}
+
+/** The kind of the first output block, for `output-started`. */
+function outputKind(blockType: string | undefined): 'thinking' | 'text' | 'tool' {
+  if (blockType === 'thinking' || blockType === 'redacted_thinking') return 'thinking'
+  if (blockType === 'text' || blockType === undefined) return 'text'
+  return 'tool'
 }

@@ -91,6 +91,8 @@ export type NormalizedSdkMessage =
     kind: 'request-timing'
     phase: 'start' | 'token' | 'end'
     outputTokens?: number
+    /** At `token`: the type of the content block that started (`thinking`, `text`, `tool_use`, ...). */
+    blockType?: string
     parentToolUseId?: string
   }
   | { kind: 'status'; title: string; summary?: string; detail?: unknown }
@@ -489,7 +491,10 @@ export function normalizeSdkMessage(message: SDKMessage): NormalizedSdkMessage[]
     }
     const scope = parentToolUseId === undefined ? {} : { parentToolUseId }
     if (event?.type === 'message_start') return [{ kind: 'request-timing', phase: 'start', ...scope }]
-    if (event?.type === 'content_block_start') return [{ kind: 'request-timing', phase: 'token', ...scope }]
+    if (event?.type === 'content_block_start') {
+      const blockType = string(record(event.content_block)?.type)
+      return [{ kind: 'request-timing', phase: 'token', ...(blockType === undefined ? {} : { blockType }), ...scope }]
+    }
     if (event?.type === 'message_delta') {
       // The one place a single request's own usage survives. The assistant
       // message the CLI also emits for the same request carries zeros -- it is
