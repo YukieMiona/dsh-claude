@@ -3,33 +3,19 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-jobs'
-import { CLAUDE_CODE_PROVIDER, isClaudeProvider } from './constants.ts'
 import { CLAUDE_COMMANDS_SERVICE } from './command-bridge.ts'
 import { claudePresenterDefinitions } from './presenters.ts'
-import { canonicalClaudeModelId } from './model-catalog.ts'
 
 export const name = 'claude-code-preset-route'
 export const inject = ['tools', 'commands']
 
-export interface Config {
-  model?: string
-}
+// No `agent/request` listener: the Host seeds that waterfall with the step's
+// selection and refuses any other provider, model or effort ("proposed ...
+// after step preparation fixed ..."), so a rewrite here could only fail the
+// turn. It did, for every model picked from another provider (2026-12-04).
+// The preset's model is chosen with agent.model.select() (preset-model-sync).
 
-export function apply(ctx: Context, config: Config = {}): void {
-  ctx.on('agent/request', async (_payload, next) => {
-    const upstream = await next()
-    const rawModel = config.model ?? upstream.model ?? 'default'
-    // If upstream already carries this exact model, preserve it without
-    // alias normalization so DSH step preparation does not throw a mismatch.
-    const model = upstream.model === rawModel ? rawModel : canonicalClaudeModelId(rawModel)
-    return {
-      ...upstream,
-      // The Host refuses a route that differs from the session's selection,
-      // so a selection already on one of this package's routes keeps it.
-      provider: isClaudeProvider(upstream.provider) ? upstream.provider : CLAUDE_CODE_PROVIDER,
-      model,
-    }
-  })
+export function apply(ctx: Context): void {
   // Expose the effective Host command names for collision-safe projection.
   // Claude Skills are not registered as Host commands: the Client slash source
   // submits them as ordinary messages, so no command lifecycle row is created.

@@ -1,5 +1,6 @@
 # Shipped by dsh-claude. Claude Code owns the inner agent loop and tools;
-# this system preset contributes only the request-route override. DSH resolves
+# this system preset contributes the command directory, tool presenters and
+# job controller; it leaves the request route to the Host. DSH resolves
 # the bare package specifier from the host profile when mounting system roots.
 - id: claude-code-route
   name: '@norman-else/dsh-claude/preset-route'
