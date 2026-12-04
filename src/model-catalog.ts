@@ -291,9 +291,17 @@ export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
       ? { ...row, name: row.name.slice(0, -suffix.length) }
       : row
   })
-  const uses = new Map<string, number>()
-  for (const row of rows) uses.set(row.name, (uses.get(row.name) ?? 0) + 1)
-  return rows.map(row => (uses.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
+  const count = (list: readonly ClaudeModelRow[]): Map<string, number> => {
+    const uses = new Map<string, number>()
+    for (const row of list) uses.set(row.name, (uses.get(row.name) ?? 0) + 1)
+    return uses
+  }
+  // The CLI labels `fable` and `fable[1m]` both "Fable". Say what differs, the
+  // way it labels `opus[1m]` itself; only a clash left after that shows the id.
+  const first = count(rows)
+  const widened = rows.map(row => (first.get(row.name) ?? 0) > 1 && WIDE_ROUTE.test(row.id) ? { ...row, name: `${row.name} (1M context)` } : row)
+  const second = count(widened)
+  return widened.map(row => (second.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
 }
 
 /** The lineup to advertise: whatever the CLI last reported, else the seed. */

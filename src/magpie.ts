@@ -13,6 +13,8 @@
  * settings: its key stays in a file and reaches only the processes that use it.
  */
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { PlanUsageReport, PlanUsageWindow } from './plan-usage.ts'
 
@@ -47,17 +49,63 @@ export function claudeGateway(url: string | undefined, keyFile: string | undefin
   }
 }
 
-/** Whether a CLI model id names a gateway upstream: `<upstream>/<model>`, the
- *  subscription's own `claude/` excepted. */
-export function isGatewayModel(value: string): boolean {
+/** magpie's routing groups (`auto/<model>`). A group of Claude models sends
+ *  them to the same subscription, by way of a second `claude` process magpie
+ *  runs, with other upstreams as fallbacks. */
+const GROUP_UPSTREAM = 'auto'
+
+/** The part after the upstream when the id is the Claude subscription's own
+ *  model, spelled through the gateway: `claude/<model>`, or a routing group of
+ *  a Claude model (`auto/claude-opus-5-5`). */
+function subscriptionModel(value: string): string | undefined {
   const slash = value.indexOf('/')
-  return slash > 0 && value.slice(0, slash) !== SUBSCRIPTION_UPSTREAM
+  if (slash <= 0) return undefined
+  const upstream = value.slice(0, slash)
+  const model = value.slice(slash + 1)
+  if (upstream === SUBSCRIPTION_UPSTREAM) return model
+  // On 2026-12-03 these groups failed every turn: the `claude` member's
+  // process kept exiting, the `anthropic` member's key answered 400. Claude
+  // Code runs the same model on its own sign-in, so the group adds nothing.
+  if (upstream === GROUP_UPSTREAM && model.startsWith('claude-')) return model
+  return undefined
 }
 
-/** A gateway id for the Claude subscription (`claude/claude-opus-5-5[1m]`),
- *  as the model id Claude Code runs on its own sign-in. Other ids unchanged. */
+/** Whether a CLI model id names a gateway upstream: `<upstream>/<model>`, the
+ *  subscription's own models excepted (see {@link subscriptionModel}). */
+export function isGatewayModel(value: string): boolean {
+  return value.indexOf('/') > 0 && subscriptionModel(value) === undefined
+}
+
+/** A gateway id for the Claude subscription (`claude/claude-opus-5-5[1m]`,
+ *  `auto/claude-opus-5-5`), as the model id Claude Code runs on its own
+ *  sign-in. Other ids unchanged. */
 export function directClaudeModel(value: string): string {
-  return value.startsWith(`${SUBSCRIPTION_UPSTREAM}/`) ? value.slice(SUBSCRIPTION_UPSTREAM.length + 1) : value
+  return subscriptionModel(value) ?? value
+}
+
+/**
+ * The gateway Claude Code's own settings point every process at, if any.
+ *
+ * magpie's "route Claude Code" writes `env.ANTHROPIC_BASE_URL` (and a token)
+ * into `~/.claude/settings.json`. The CLI applies that over the environment it
+ * was started with, so a session of a Claude model then runs through magpie and
+ * not on its own sign-in -- on 2026-12-03 that failed every turn. Read on each
+ * process start, so switching the routing off takes effect without a restart.
+ * @param file - the user settings file; Claude Code's by default.
+ * @returns the base URL, or undefined when the settings set none.
+ */
+export async function claudeSettingsGateway(file = join(homedir(), '.claude', 'settings.json')): Promise<string | undefined> {
+  try {
+    const value = record(record(JSON.parse(await readFile(file, 'utf8')))?.env)?.ANTHROPIC_BASE_URL
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The message a Claude-model turn fails with while the settings route it elsewhere. */
+export function routedClaudeModelError(baseUrl: string): Error {
+  return new Error(`dsh-claude: Claude Code's settings send every request to ${baseUrl} (env.ANTHROPIC_BASE_URL in ~/.claude/settings.json), so this Claude model would not run on Claude Code's own sign-in. Turn that routing off (\`magpie claude disconnect\`) or pick a gateway model.`)
 }
 
 /** One gateway model with the reasoning levels it takes. */

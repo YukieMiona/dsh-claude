@@ -58,7 +58,7 @@ import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
-import { claudeGateway, claudeLimitResetAt, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas } from './magpie.ts'
+import { claudeGateway, claudeLimitResetAt, claudeSettingsGateway, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas, routedClaudeModelError } from './magpie.ts'
 import { ScheduledSendStore, registerScheduledSendRoute } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
@@ -283,8 +283,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
   /** The reasoning levels of each gateway model, from its last model list. */
   const gatewayLevels = new Map<string, readonly string[]>()
-  const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> =>
-    gateway === undefined || !isGatewayModel(model) ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
+  const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> => {
+    if (!isGatewayModel(model)) {
+      // A Claude model must run on the CLI's own sign-in; fail plainly rather
+      // than through whatever the user settings route to.
+      const routed = await claudeSettingsGateway()
+      if (routed !== undefined) throw routedClaudeModelError(routed)
+      return undefined
+    }
+    return gateway === undefined ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
+  }
   const supervisorConfig = {
     executablePath: '',
     defaultModel: config.model ?? 'default',

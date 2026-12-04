@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeGateway, claudeLimitResetAt, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readGatewayModels, readMagpieQuotas } from '../src/magpie.ts'
+import { claudeGateway, claudeLimitResetAt, claudeSettingsGateway, directClaudeModel, gatewayProcessEnv, isGatewayModel, normalizeGatewayModels, normalizeMagpieQuotas, readGatewayModels, readMagpieQuotas, routedClaudeModelError } from '../src/magpie.ts'
 
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))) })
@@ -55,15 +55,30 @@ describe('magpie gateway', () => {
     expect(isGatewayModel('opus[1m]')).toBe(false)
     expect(directClaudeModel('claude/claude-opus-5-5[1m]')).toBe('claude-opus-5-5[1m]')
     expect(directClaudeModel('opencode-go/step-5')).toBe('opencode-go/step-5')
+    // magpie's routing groups of Claude models run on the CLI's own sign-in;
+    // a group of other models, and a Claude model of another upstream, do not.
+    expect(isGatewayModel('auto/claude-opus-5-5')).toBe(false)
+    expect(directClaudeModel('auto/claude-fable-5-2[1m]')).toBe('claude-fable-5-2[1m]')
+    expect(isGatewayModel('auto/glm-5.3')).toBe(true)
+    expect(isGatewayModel('opencode-go/claude-haiku-5-5')).toBe(true)
+    expect(directClaudeModel('opencode-go/claude-haiku-5-5')).toBe('opencode-go/claude-haiku-5-5')
   })
 
-  it('lists the other upstreams\' models with magpie\'s picker spelling, not the subscription\'s', () => {
+  it('lists the other upstreams\' models with magpie\'s picker spelling, not the subscription\'s nor its routing groups', () => {
     expect(normalizeGatewayModels(MODELS).map(model => [model.info.value, model.info.displayName, model.levels.length])).toEqual([
-      ['auto/claude-fable-5-2[1m]', 'Claude Fable 5.2 · routing group', 5],
       ['opencode-go/hy4-flash', 'Hy4 flash · OpenCode Go', 2],
       ['codex/gpt-6-astra', 'GPT-6-Astra', 0],
     ])
     expect(normalizeGatewayModels({ error: 'no' })).toEqual([])
+  })
+
+  it('notices Claude Code\'s own settings routing every request to a gateway', async () => {
+    expect(await claudeSettingsGateway(await keyFile(JSON.stringify({ env: { ANTHROPIC_BASE_URL: ' http://127.0.0.1:3425 ', ANTHROPIC_AUTH_TOKEN: 'x' } })))).toBe('http://127.0.0.1:3425')
+    expect(await claudeSettingsGateway(await keyFile(JSON.stringify({ env: { OPENVIKING_USER: 'default' }, model: 'opus' })))).toBeUndefined()
+    expect(await claudeSettingsGateway(await keyFile('{ not json'))).toBeUndefined()
+    expect(await claudeSettingsGateway('/nonexistent/settings.json')).toBeUndefined()
+    // The message names the setting and the fix.
+    expect(routedClaudeModelError('http://127.0.0.1:3425').message).toMatch(/ANTHROPIC_BASE_URL.*magpie claude disconnect/su)
   })
 
   it('lists the gateway\'s models with the plugin\'s key, and nothing without a key file', async () => {
@@ -72,7 +87,7 @@ describe('magpie gateway', () => {
       sent.push(String((init?.headers as Record<string, string> | undefined)?.authorization))
       return new Response(JSON.stringify(MODELS))
     }) as unknown as typeof fetch
-    expect(await readGatewayModels({ url: 'http://127.0.0.1:3425', keyFile: await keyFile('k1') }, answer)).toHaveLength(3)
+    expect(await readGatewayModels({ url: 'http://127.0.0.1:3425', keyFile: await keyFile('k1') }, answer)).toHaveLength(2)
     expect(sent).toEqual(['Bearer k1'])
     expect(await readGatewayModels({ url: 'http://127.0.0.1:3425', keyFile: '/nonexistent/key' }, answer)).toBeUndefined()
   })
