@@ -127,6 +127,14 @@ describe('provider routes of a lineup', () => {
     expect(replace).toHaveBeenCalledTimes(1)
   })
 
+  it('tells two rows of one name apart by what differs, and by id only when that is not enough', () => {
+    recordClaudeModels([row('default', 'Default (recommended)'), row('fable[1m]', 'Fable'), row('fable', 'Fable'), row('sonnet', 'Fable'), row('opus[1m]', 'Opus (1M context)')])
+    const names = claudeModelsOf('claude').map(model => model.name)
+    // `fable[1m]` says what it is; `fable` and `sonnet` still share "Fable", so they show their ids.
+    expect(names.filter(name => name.startsWith('Fable'))).toEqual(['Fable (1M context)', 'Fable (fable)', 'Fable (sonnet)'])
+    expect(new Set(names).size).toBe(names.length)
+  })
+
   it('keeps a route the next lineup no longer lists', () => {
     recordClaudeModels(GATEWAY)
     const replace = vi.fn()
