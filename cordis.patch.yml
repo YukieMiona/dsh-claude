@@ -11,7 +11,7 @@
         order: 10
         plugins:
           # Claude Code owns the inner agent loop and tools; this preset
-          # contributes only the request-route override.
+          # contributes the command directory, tool presenters and job controller.
           - id: claude-code-route
             name: '@norman-else/dsh-claude/preset-route'
             # Entry-local isolate realm: each Agent's preset mount gets its own

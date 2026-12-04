@@ -1,20 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { apply } from '../src/preset-route.ts'
-import { CLAUDE_CODE_PROVIDER } from '../src/constants.ts'
-import { recordClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 
-type RequestListener = (payload: unknown, next: () => Promise<{ provider?: string; model?: string }>) => Promise<{ provider?: string; model?: string }>
-
-function capture(jobs?: { attachController(name: string): () => void }): { ctx: Context; listener: () => RequestListener; registered: () => readonly string[]; provided: () => { name: string; value: unknown } | undefined } {
-  let listener: RequestListener = () => { throw new Error('unregistered') }
+function capture(jobs?: { attachController(name: string): () => void }): { ctx: Context; events: () => readonly string[]; registered: () => readonly string[]; provided: () => { name: string; value: unknown } | undefined } {
+  const events: string[] = []
   const names: string[] = []
   let service: { name: string; value: unknown } | undefined
   const ctx = {
-    on: (event: string, handler: RequestListener) => {
-      expect(event).toBe('agent/request')
-      listener = handler
-    },
+    on: (event: string) => { events.push(event) },
     effect: (setup: () => unknown) => { setup() },
     // Optional-service inject: the callback runs only when the Host has it.
     inject: (names: readonly string[], setup: (scoped: unknown) => void) => {
@@ -29,37 +22,16 @@ function capture(jobs?: { attachController(name: string): () => void }): { ctx: 
       },
     },
   } as unknown as Context
-  return { ctx, listener: () => listener, registered: () => names, provided: () => service }
+  return { ctx, events: () => events, registered: () => names, provided: () => service }
 }
 
 describe('Claude preset route', () => {
-  it('preserves the upstream selected model alias', async () => {
+  // The Host refuses any route an agent/request listener changes, so a model
+  // picked from another provider (oh-my-claude's claude-code) failed every turn.
+  it('leaves the request route to the Host selection', () => {
     const captured = capture()
     apply(captured.ctx)
-    const result = await captured.listener()({} as never, async () => ({ provider: 'upstream-provider', model: 'opus' }))
-    expect(result).toEqual({ provider: CLAUDE_CODE_PROVIDER, model: 'opus' })
-  })
-
-  it('keeps the upstream route of a selection that is already a Claude one', async () => {
-    // The Host throws when the route differs from the session's selection.
-    const captured = capture()
-    apply(captured.ctx)
-    const result = await captured.listener()({} as never, async () => ({ provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' }))
-    expect(result).toEqual({ provider: 'claude:opencode-go', model: 'opencode-go/step-5[1m]' })
-  })
-
-  it('defaults to default when upstream carries no model', async () => {
-    const captured = capture()
-    apply(captured.ctx)
-    const result = await captured.listener()({} as never, async () => ({ provider: 'upstream-provider' }))
-    expect(result).toEqual({ provider: CLAUDE_CODE_PROVIDER, model: 'default' })
-  })
-
-  it('lets explicit route config override the upstream selection', async () => {
-    const captured = capture()
-    apply(captured.ctx, { model: 'sonnet' })
-    const result = await captured.listener()({} as never, async () => ({ provider: 'upstream-provider', model: 'opus' }))
-    expect(result).toEqual({ provider: CLAUDE_CODE_PROVIDER, model: 'sonnet' })
+    expect(captured.events()).not.toContain('agent/request')
   })
 
   it('registers presentation-only tool mirrors into the preset scope', () => {
@@ -86,18 +58,4 @@ describe('Claude preset route', () => {
     expect(attached).toEqual(['dsh-claude'])
   })
 
-  it('preserves the fixed step preparation model without mutating it', async () => {
-    recordClaudeModels([
-      { value: 'opus[1m]', displayName: 'Opus (1M context)', description: '' },
-      { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: '' },
-    ])
-    const captured = capture()
-    apply(captured.ctx)
-    const route = (model: string) => captured.listener()({} as never, async () => ({ provider: 'claude', model }))
-    await expect(route('claude-fable-5-1[1m]')).resolves.toMatchObject({ model: 'claude-fable-5-1[1m]' })
-    await expect(route('claude-fable-5-2')).resolves.toMatchObject({ model: 'claude-fable-5-2' })
-    await expect(route('opus[1m]')).resolves.toMatchObject({ model: 'opus[1m]' })
-    await expect(route('something-else')).resolves.toMatchObject({ model: 'something-else' })
-    resetClaudeModels()
-  })
 })
