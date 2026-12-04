@@ -45,6 +45,9 @@ const ACTION_CSS = [
   // than on the digits, which reads as the counts riding high next to the
   // glyph. A tight box tracks the ink instead.
   '.dsh-claude-header-diff-add,.dsh-claude-header-diff-del{line-height:1}',
+  // A phone has no room for the counts beside the other header actions; the
+  // diff panel still shows them.
+  '@media (max-width:600px){.dsh-claude-header-diff[data-counts]{padding:0}.dsh-claude-header-diff-add,.dsh-claude-header-diff-del{display:none}}',
   '.dsh-claude-header-diff-add{color:var(--dsw-alias-state-success-primary)}',
   '.dsh-claude-header-diff-del{color:var(--dsw-alias-state-error-primary)}',
 ].join('')

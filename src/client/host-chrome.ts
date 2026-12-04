@@ -57,7 +57,14 @@ const PERMISSION_SELECT_CSS = [
 const AGENT_TEAM_CSS = 'header:has(.dsh-claude-team-root) [data-team-action]{display:none}'
 
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}`
+/** dsh-claude-style marks a turn "no response yet" when the Host timeline has
+ *  held no assistant content for 10 s. A Claude session draws its transcript
+ *  from this plugin's sidecar and gives the Host only the closing prose, so the
+ *  badge showed a few seconds into every Claude turn. Hidden while this
+ *  plugin's permission selector is mounted, which it is in Claude sessions alone. */
+const WAIT_BADGE_CSS = `body:has(.${PERMISSION_SELECT_CLASS}) .dsh-claude-chat-wait-badge{display:none!important}`
+
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${WAIT_BADGE_CSS}`
 
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */
