@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Restart DSH once no Claude turn is running, so the restart does not abort one.
+# Restart DSH once no session is running a turn, so the restart does not abort one.
 #
 #   scripts/restart-dsh-when-idle.sh [max-wait-seconds]
 #
-# Reads the activity file dsh-claude keeps (running turn count, refreshed every
-# few seconds). Restarts at once when the file is missing or stale, which means
-# DSH is not running this build or is not running at all. After the wait limit
-# it restarts anyway, unless DSH_RESTART_FORCE=0.
+# Two sources must both say idle: the activity file dsh-claude keeps (Claude
+# turns), and the Host's own session list (every agent, DeepSeek included).
+# Only the Claude count was read once, and a restart killed a DeepSeek turn
+# (2026-12-04 02:12). A Host list that cannot be read counts as busy.
+# After the wait limit it restarts anyway, unless DSH_RESTART_FORCE=0.
 set -u
 unit="${DSH_UNIT:-dsh.service}"
 home="${DSH_HOME:-$HOME/.dsh}"
 file="$home/plugins/dsh-claude/activity.json"
 limit="${1:-1800}"
 settle="${DSH_RESTART_SETTLE:-6}"
+port="${DSH_PORT:-3080}"
+token_file="${DSH_LAUNCH_TOKEN:-$home/secrets/launch-token}"
 started=$(date +%s)
 idle_since=0
 
@@ -26,18 +29,37 @@ print("stale" if not fresh or data.get("stopped") else int(data["running"]))
 PY
 }
 
+host_running() {
+  # Prints how many Host sessions are running, or "unknown".
+  python3 - "$port" "$token_file" <<'PY' 2>/dev/null || echo unknown
+import http.cookiejar, json, sys, urllib.request
+port, token_file = sys.argv[1], sys.argv[2]
+token = open(token_file).read().strip()
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+base = f"http://127.0.0.1:{port}"
+opener.open(f"{base}/?token={token}", timeout=10).read()
+body = json.dumps({"type": "client-request", "rpcId": "restart-when-idle", "method": "session/list", "payload": {"args": {"_request": {}}}}).encode()
+request = urllib.request.Request(f"{base}/api/session/list", data=body, headers={"content-type": "application/json"})
+answer = json.load(opener.open(request, timeout=20))
+items = answer["result"]["value"]["items"]
+print(sum(1 for item in items if item.get("running") is True))
+PY
+}
+
 while :; do
   now=$(date +%s)
   count=$(running)
-  if [ "$count" = "stale" ]; then
-    echo "dsh-claude reports no activity file to trust; restarting $unit now"
+  host=$(host_running)
+  if [ "$count" = "stale" ] && [ "$host" = "0" ]; then
+    echo "no activity file to trust and no Host session running; restarting $unit now"
     break
   fi
-  if [ "$count" = "0" ]; then
+  if { [ "$count" = "0" ] || [ "$count" = "stale" ]; } && [ "$host" = "0" ]; then
     [ "$idle_since" = 0 ] && idle_since=$now
     # Idle has to hold for a moment: a follow-up turn opens right after one ends.
     if [ $((now - idle_since)) -ge "$settle" ]; then
-      echo "no Claude turn running; restarting $unit"
+      echo "no Claude turn and no Host session running; restarting $unit"
       break
     fi
   else
@@ -45,10 +67,10 @@ while :; do
   fi
   if [ $((now - started)) -ge "$limit" ]; then
     if [ "${DSH_RESTART_FORCE:-1}" = "0" ]; then
-      echo "still $count turn(s) running after ${limit}s; not restarting" >&2
+      echo "still busy after ${limit}s (claude: $count, host: $host); not restarting" >&2
       exit 1
     fi
-    echo "still $count turn(s) running after ${limit}s; restarting $unit anyway"
+    echo "still busy after ${limit}s (claude: $count, host: $host); restarting $unit anyway"
     break
   fi
   sleep 2
