@@ -1,5 +1,6 @@
 import { CLAUDE_PRESET_DESCRIPTION } from '../constants.ts'
 import { isClaudePresetText } from './hero-dom-bridge.ts'
+import { touchesOutsideEditors } from './editor-mutations.ts'
 import { en, zh } from './locales.ts'
 
 /** Flags the Host's agent-preset seat while it names the Claude preset.
@@ -86,7 +87,7 @@ export function trackClaudePresetSeats(description?: () => string): () => void {
   }
   // Attributes are deliberately not observed: this bridge writes one, and
   // observing them would make it re-enter on its own mutations.
-  const observer = new MutationObserver(schedule)
+  const observer = new MutationObserver(records => { if (touchesOutsideEditors(records)) schedule() })
   observer.observe(document.body, { childList: true, subtree: true, characterData: true })
   markClaudePresetSeats(document)
   if (description !== undefined) localizeClaudePresetDescription(document, description())

@@ -15,6 +15,7 @@ import { rewindSession } from './rewind-api.ts'
 import { useActionToast } from './action-toast.tsx'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import * as styles from './styles.ts'
+import { touchesOutsideEditors } from './editor-mutations.ts'
 
 /** The chat facts this control needs, read structurally so the package keeps
  *  its distance from the Host's conversation types. */
@@ -165,7 +166,7 @@ export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, p
       queueMicrotask(reconcile)
     }
     reconcile()
-    const observer = new MutationObserver(schedule)
+    const observer = new MutationObserver(records => { if (touchesOutsideEditors(records)) schedule() })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => {
       observer.disconnect()
