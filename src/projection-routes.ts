@@ -35,9 +35,26 @@ export function carrierKey(url: URL): string {
   return `${MULTI_SEGMENT}:anonymous-${anonymousCarriers}`
 }
 
+/** What a page already holds of one lane: the snapshot's revision and count. */
+export interface LaneHeld { readonly revision: number; readonly seq: number }
+
 type ProjectionTarget =
   | { readonly kind: 'snapshot'; readonly sessionId: string }
-  | { readonly kind: 'multi'; readonly sessionIds: readonly string[] }
+  | { readonly kind: 'multi'; readonly sessionIds: readonly string[]; readonly held: ReadonlyMap<string, LaneHeld> }
+
+/** `have=<session>:<revision>:<seq>,...`; malformed or unlisted entries are dropped. */
+export function heldFromUrl(url: URL, sessionIds: readonly string[]): ReadonlyMap<string, LaneHeld> {
+  const held = new Map<string, LaneHeld>()
+  const raw = url.searchParams.get('have')
+  if (raw === null) return held
+  const listed = new Set(sessionIds)
+  for (const entry of raw.split(',')) {
+    const match = /^(.+):(\d{1,15}):(\d{1,15})$/u.exec(entry)
+    if (match === null || !listed.has(match[1] as string)) continue
+    held.set(match[1] as string, { revision: Number(match[2]), seq: Number(match[3]) })
+  }
+  return held
+}
 
 function validSessionId(value: string): boolean {
   return value.length > 0 && value.length <= MAX_SESSION_ID_CHARS
@@ -54,7 +71,7 @@ function targetFromUrl(url: URL): ProjectionTarget | undefined {
     const sessionIds = [...new Set(raw.split(',').filter(id => id.length > 0))]
     if (sessionIds.length === 0 || sessionIds.length > MAX_MULTIPLEX_SESSIONS) return undefined
     if (!sessionIds.every(validSessionId)) return undefined
-    return { kind: 'multi', sessionIds }
+    return { kind: 'multi', sessionIds, held: heldFromUrl(url, sessionIds) }
   }
   try {
     const sessionId = decodeURIComponent(encoded)
@@ -293,7 +310,7 @@ export function registerClaudeProjectionRoute(
     return probed
   }
 
-  const streamMulti = async (res: ServerResponse, io: PluginRouteIo, sessionIds: readonly string[]): Promise<void> => {
+  const streamMulti = async (res: ServerResponse, io: PluginRouteIo, sessionIds: readonly string[], held: ReadonlyMap<string, LaneHeld> = new Map()): Promise<void> => {
     info(`dsh-claude: projection stream opened for ${sessionIds.length} session(s)`)
     let textDeltas = 0
     let textBytes = 0
@@ -333,8 +350,13 @@ export function registerClaudeProjectionRoute(
         reviewComments: meta.reviewComments,
       })
     }
-    const writeSnapshot = async (sessionId: string): Promise<void> => {
+    const writeSnapshot = async (sessionId: string, offered?: LaneHeld): Promise<void> => {
       const projection = await sidecar.read(sessionId)
+      const seq = sidecar.sequence(sessionId)
+      // The page already holds exactly this state: nothing written since its
+      // snapshot (revision), and nothing published (count). Sending the
+      // snapshot again is what made every reopen cost every lane's transcript.
+      const current = offered !== undefined && offered.revision === projection.revision && offered.seq === seq
       // The repository probe runs a chain of git commands and a `gh pr view`
       // over the network -- seconds, where the transcript is already in
       // memory. It rides a later meta line so the prose paints first.
@@ -342,7 +364,12 @@ export function registerClaudeProjectionRoute(
       metas.set(sessionId, meta)
       // Where the notification stream stands as of this read, so the first
       // delta after this line has a number to be contiguous with.
-      writeLine({ type: 'snapshot', session: sessionId, seq: sidecar.sequence(sessionId), ...envelope(projection, meta, 'recent') })
+      if (current) {
+        writeLine({ type: 'resume', session: sessionId, seq })
+        writeMeta(sessionId, meta)
+      } else {
+        writeLine({ type: 'snapshot', session: sessionId, seq, ...envelope(projection, meta, 'recent') })
+      }
       const writeIfNew = (next: ProjectionMeta): void => {
         if (closed || JSON.stringify(next) === JSON.stringify(metas.get(sessionId))) return
         writeMeta(sessionId, next)
@@ -404,7 +431,7 @@ export function registerClaudeProjectionRoute(
     // Per-session, in parallel: a wedged repository probe costs its own lane
     // its first paint, not everyone else's.
     for (const sessionId of sessionIds) {
-      void writeSnapshot(sessionId).catch(() => undefined)
+      void writeSnapshot(sessionId, held.get(sessionId)).catch(() => undefined)
     }
     // One sweep at a time. Each lane's probe chains git commands and a network
     // `gh pr view`, and the interval has no idea how long the last one took --
@@ -467,7 +494,7 @@ export function registerClaudeProjectionRoute(
         res.write(JSON.stringify({ error: 'invalid session id' }))
         return
       }
-      if (target.kind === 'multi') return await streamMulti(res, io, target.sessionIds)
+      if (target.kind === 'multi') return await streamMulti(res, io, target.sessionIds, target.held)
       // A steady 2s cadence here means a stale (pre-streaming) client bundle.
       info(`dsh-claude: projection poll for ${target.sessionId.slice(0, 64)}`)
       try {

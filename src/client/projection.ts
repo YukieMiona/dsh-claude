@@ -288,6 +288,10 @@ export interface ClaudeProjectionSource extends HostObservable<ClaudeClientProje
   dispose(): void
   /** Apply one NDJSON line the store demultiplexed to this session. */
   feed(line: string): void
+  /** `<revision>:<seq>` of the snapshot this reducer holds, while no line has
+   *  changed it since. The carrier offers it so the Host can answer with a
+   *  `resume` line rather than the same snapshot again. */
+  resumeToken?(): string | undefined
 }
 
 /** The part of `document` the carrier reads. */
@@ -345,6 +349,9 @@ export function createClaudeProjectionSource(
   /** Last carrier line this reducer applied, by the server's count. Undefined
    *  until a snapshot states where the stream stands. */
   let seq: number | undefined
+  /** The Host's revision and count as of the last snapshot; see `resumeToken`. */
+  let snapshotRevision: number | undefined
+  let snapshotSeq: number | undefined
   let owned = false
   let commands: readonly ClaudeCommandView[] = []
   let tasks: ClaudeTasksEvent | undefined
@@ -560,6 +567,14 @@ export function createClaudeProjectionSource(
     if (event === undefined || typeof event.type !== 'string') return
     // A checkpoint carries no change: it only restates where the stream ended,
     // which is the sole way a turn's LAST lost delta ever becomes visible.
+    // The Host still stands where this reducer's snapshot left it, so the
+    // snapshot it would send is the one already held. Anything else is a hole.
+    if (event.type === 'resume') {
+      if (!nonNegativeInteger(event.seq) || seq === undefined || event.seq !== seq) {
+        desync('projection-gap', `resume at ${String(event.seq)}, applied ${String(seq)}`)
+      }
+      return
+    }
     if (event.type === 'checkpoint') {
       if (nonNegativeInteger(event.seq) && seq !== undefined && event.seq !== seq) {
         desync('projection-gap', `checkpoint at ${event.seq}, applied ${seq}`)
@@ -576,6 +591,8 @@ export function createClaudeProjectionSource(
         case 'snapshot': {
           const next = parseClaudeClientProjection(event)
           seq = nonNegativeInteger(event.seq) ? event.seq : undefined
+          snapshotSeq = seq
+          snapshotRevision = nonNegativeInteger(next.revision) ? next.revision : undefined
           revision = next.revision
           owned = next.owned
           commands = next.commands
@@ -681,6 +698,9 @@ export function createClaudeProjectionSource(
   return {
     getSnapshot: () => snapshot,
     feed: applyLine,
+    resumeToken: () => seq !== undefined && seq === snapshotSeq && snapshotRevision !== undefined
+      ? `${snapshotRevision}:${seq}`
+      : undefined,
     subscribe(listener) {
       if (disposed) return () => {}
       listeners.add(listener)
@@ -704,6 +724,20 @@ export function createClaudeProjectionSource(
       onDemand(false)
     },
   }
+}
+
+/** The carrier URL, offering the Host what each lane already holds.
+ *
+ *  Every reopen used to restate every lane: opening one more session re-sent
+ *  the snapshots of all the others, measured at about 28 MB for nine lanes in
+ *  six minutes. A lane whose snapshot is still current costs a `resume` line. */
+export function carrierPath(lanes: readonly string[], tokenFor: (sessionId: string) => string | undefined): string {
+  const have = lanes.flatMap(sessionId => {
+    const token = tokenFor(sessionId)
+    return token === undefined ? [] : [`${encodeURIComponent(sessionId)}:${token}`]
+  })
+  return `${CLAUDE_PROJECTION_PATH}/multi?sessions=${lanes.map(encodeURIComponent).join(',')}&client=${CARRIER_CLIENT_ID}`
+    + (have.length === 0 ? '' : `&have=${have.join(',')}`)
 }
 
 /** Whether two lane sets carry the same sessions. Order is the LRU's business,
@@ -898,7 +932,7 @@ export class ClaudeProjectionStore {
         let superseded = false
         try {
           const reader = await this.#open(
-            `${CLAUDE_PROJECTION_PATH}/multi?sessions=${lanes.map(encodeURIComponent).join(',')}&client=${CARRIER_CLIENT_ID}`,
+            carrierPath(lanes, sessionId => this.#sources.get(sessionId)?.resumeToken?.()),
             controller.signal,
           )
           this.#carrierFailing = false

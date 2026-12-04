@@ -9,6 +9,7 @@ import { menuNavigationIndex as branchMenuNavigationIndex } from './menu-navigat
 import { loadRepositoryBranches, refreshRepositoryBranches, type RepositoryPreparationStage } from './repository-setup-api.ts'
 import { JiraClientError, loadJiraStatus, searchJiraTickets, type JiraTicket } from './jira-api.ts'
 import * as styles from './styles.ts'
+import { touchesOutsideEditors } from './editor-mutations.ts'
 
 export interface BatchTicketProgress {
   ticketKey: string
@@ -435,7 +436,7 @@ export function ClaudeHeroRepositoryControls({
       queueMicrotask(reconcile)
     }
     reconcile()
-    const observer = new MutationObserver(schedule)
+    const observer = new MutationObserver(records => { if (touchesOutsideEditors(records)) schedule() })
     observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-phase'] })
     return () => {
       observer.disconnect()

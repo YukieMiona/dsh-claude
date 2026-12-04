@@ -342,6 +342,33 @@ describe('Claude sidecar projection route', () => {
     await pending
   })
 
+  it('answers a lane the page already holds with a resume line, and any other lane with its snapshot', async () => {
+    const ctx = context()
+    const revisions: Record<string, number> = { held: 7, moved: 9, written: 3 }
+    const sequences: Record<string, number> = { held: 4, moved: 6, written: 2 }
+    const sidecar = {
+      read: async (sessionId: string) => ({ schemaVersion: 1 as const, revision: revisions[sessionId] ?? 0, activities: [] }),
+      sequence: (sessionId: string) => sequences[sessionId] ?? 0,
+      subscribe: () => () => undefined,
+    } as unknown as ClaudeSidecarRepository
+    registerClaudeProjectionRoute(ctx, sidecar, () => true)
+    const res = response()
+    // held: unchanged. moved: a delta was published since. written: the state
+    // changed without a delta. fresh: nothing offered.
+    const pending = ctx.handler(request(`${multi('held', 'moved', 'written', 'fresh')}&have=held:7:4,moved:9:5,written:2:2,stranger:1:1`), res)
+    await settled()
+    const byLane = new Map(lines(res).filter(line => line.type !== 'meta').map(line => [line.session, line]))
+    expect(byLane.get('held')).toEqual({ type: 'resume', session: 'held', seq: 4 })
+    expect(byLane.get('moved')).toMatchObject({ type: 'snapshot', seq: 6, revision: 9 })
+    expect(byLane.get('written')).toMatchObject({ type: 'snapshot', seq: 2, revision: 3 })
+    expect(byLane.get('fresh')).toMatchObject({ type: 'snapshot' })
+    expect(byLane.has('stranger')).toBe(false)
+    // A resumed lane still gets its metadata, which the snapshot would have carried.
+    expect(lines(res)).toContainEqual(expect.objectContaining({ type: 'meta', session: 'held', owned: true }))
+    for (const callback of res.closeHandlers) callback()
+    await pending
+  })
+
   it('paints every lane before its repository probe, and follows with the probed meta', async () => {
     const ctx = context()
     const sidecar = {
