@@ -860,7 +860,9 @@ describe('Claude supervisor', () => {
       at(2_000)
       stream({ type: 'message_delta', usage: { output_tokens: 100 } })
       query.push(result('hello'))
-      await collect(output)
+      const events = await collect(output)
+      // One output-started per turn, from the main thread's first block only.
+      expect(events.filter(event => event.type === 'output-started')).toEqual([{ type: 'output-started', kind: 'thinking' }])
       const snapshot = await projection(runtime)
       const recorded = snapshot.activities.filter(activity => activity.kind === 'usage')
       expect(recorded).toContainEqual(expect.objectContaining({

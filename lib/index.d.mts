@@ -478,6 +478,13 @@ type ClaudeTurnStreamEvent = {
 {
   type: 'thinking';
   text: string;
+} |
+/** Claude started its first output of the turn (a thinking, text or tool
+ *  block of the main thread), sent once per turn so the Host can see
+ *  activity before any block settles. */
+{
+  type: 'output-started';
+  kind: 'thinking' | 'text' | 'tool';
 } | {
   type: 'usage';
   usage: ClaudeUsage;

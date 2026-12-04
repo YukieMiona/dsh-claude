@@ -415,6 +415,30 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     let completed = false
     let blockIndex = 0
     let text = ''
+    /** A block opened at Claude's first output and not yet closed. A bare
+     *  block-start gives the Host's assistant step a block, so the turn reads
+     *  as active (the theme's "No response yet" badge reads exactly that);
+     *  it carries no delta, so it changes neither the first-token time nor
+     *  the output speed, and an empty block is not drawn. The first block of
+     *  the same type closes it; another type first closes it empty. */
+    let opened: { index: number; type: 'text' | 'reasoning' } | undefined
+    /** Start a block of `type`, reusing the opened one when it matches. */
+    function* startBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
+      if (opened !== undefined && opened.type === type) {
+        opened = undefined
+        return
+      }
+      yield* closeOpened()
+      yield { type: 'block-start', index: blockIndex, blockType: type }
+    }
+    /** Close the opened block with no text (no block of its type came). */
+    function* closeOpened(): Generator<StreamChunk> {
+      if (opened === undefined) return
+      const { index, type } = opened
+      opened = undefined
+      yield { type: 'block-end', index, block: { type, text: '' } }
+      blockIndex = index + 1
+    }
     /** Settle the buffered prose as one text block. Each Claude result is one
      *  block so tool activity stays ahead of the prose it explains and a
      *  background-task report can follow in a block of its own. */
@@ -427,7 +451,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // speed tokens over a few milliseconds (100 000 tok/s and more). The
       // Host assembles the block from block-end alone, and a step with no
       // token delta is left out of its speed figures instead.
-      yield { type: 'block-start', index: blockIndex, blockType: 'text' }
+      yield* startBlock('text')
       yield { type: 'block-end', index: blockIndex, block: { type: 'text', text: settled } }
       blockIndex += 1
     }
@@ -435,6 +459,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       for await (const event of events) {
         if (event.type === 'usage') {
           pendingUsage = tokenUsage(event.usage)
+          continue
+        }
+        if (event.type === 'output-started') {
+          if (opened !== undefined) continue
+          // Always a text block: one left empty is dropped when the history
+          // goes to another provider (dsh-llm-deepseek, pi-ai), while an
+          // empty reasoning block would go out as an empty thinking part.
+          yield { type: 'block-start', index: blockIndex, blockType: 'text' }
+          opened = { index: blockIndex, type: 'text' }
           continue
         }
         if (event.type === 'text-delta') {
@@ -453,13 +486,14 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           // buffered yet; flush anyway to keep block order faithful when a
           // model interleaves the two.
           yield* flushText()
-          yield { type: 'block-start', index: blockIndex, blockType: 'reasoning' }
+          yield* startBlock('reasoning')
           yield { type: 'block-end', index: blockIndex, block: { type: 'reasoning', text: event.text } }
           blockIndex += 1
           continue
         }
         yield* flushText()
         if (event.type === 'segment-complete') continue
+        yield* closeOpened()
         completed = true
         if (pendingUsage !== undefined) yield { type: 'usage', usage: pendingUsage }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -468,6 +502,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       if ((error as Error).name === 'AbortError') {
         completed = true
         yield* flushText()
+        yield* closeOpened()
         yield {
           type: 'finish',
           reason: {

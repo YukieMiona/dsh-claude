@@ -708,6 +708,85 @@ describe('DSH stream mapping under the native renderer', () => {
     ])
   })
 
+  // The theme's "No response yet" badge shows while the Host step has no
+  // block; a bare block-start at Claude's first output gives it one.
+  it('opens the answer block at Claude first output under the plugin renderer', async () => {
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([
+      { type: 'output-started', kind: 'thinking' },
+      { type: 'text-delta', text: 'Done.' },
+      { type: 'answer', text: 'Done.' },
+      { type: 'complete', text: 'Done.' },
+    ]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'Done.' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
+  it('closes the early block empty when the turn ends without an answer', async () => {
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([
+      { type: 'output-started', kind: 'tool' },
+      { type: 'complete', text: '' },
+    ]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
+  // Never an early reasoning block: one left empty (hidden thinking) would go
+  // to another provider as an empty thinking part; an empty text part is dropped.
+  it('opens a text block even when the first output is thinking under the native renderer', async () => {
+    const adapter = nativeAdapter([
+      { type: 'output-started', kind: 'thinking' },
+      { type: 'text-delta', text: 'Here is the plan.' },
+      { type: 'complete', text: 'Here is the plan.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'Here is the plan.' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
+  it('closes an early block of another type empty before the first real block', async () => {
+    const adapter = nativeAdapter([
+      { type: 'output-started', kind: 'tool' },
+      { type: 'thinking', text: 'Checking.' },
+      { type: 'complete', text: '' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'block-start', index: 1, blockType: 'reasoning' },
+      { type: 'block-end', index: 1, block: { type: 'reasoning', text: 'Checking.' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
+  it('closes the early block before an aborted finish', async () => {
+    const abort = new Error('Claude Code turn aborted')
+    abort.name = 'AbortError'
+    const adapter = nativeAdapter([{ type: 'output-started', kind: 'text' }], abort)
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'finish', reason: { kind: 'aborted', failure: { code: 'aborted', message: 'Claude Code turn aborted' } } },
+    ])
+  })
+
   it('settles the delivered prefix before an aborted finish', async () => {
     const abort = new Error('Claude Code turn aborted')
     abort.name = 'AbortError'

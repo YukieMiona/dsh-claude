@@ -178,7 +178,7 @@ describe('Claude SDK message normalization', () => {
       type: 'stream_event',
       parent_tool_use_id: null,
       event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
-    }))).toEqual([{ kind: 'request-timing', phase: 'token' }])
+    }))).toEqual([{ kind: 'request-timing', phase: 'token', blockType: 'thinking' }])
   })
 
   it('tags a subagent message_delta and ignores one without usage', () => {
