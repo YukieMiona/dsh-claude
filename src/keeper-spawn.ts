@@ -239,6 +239,40 @@ function answeredRequestIds(text: string): string[] {
   return ids
 }
 
+/** A directory with no keeper record this long after it was made is a start
+ *  that failed before the keeper ran. */
+const UNSTARTED_KEEPER_MS = 10 * 60_000
+
+/** Delete the directories of keepers that have exited: their record, log and
+ *  adopt record are of no use once the process is gone. A directory whose
+ *  keeper still runs is kept, and so is a new one whose keeper may still be
+ *  starting. Returns how many were deleted. */
+export function pruneKeeperDirs(root = defaultKeeperRoot(), now = Date.now()): number {
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const name of names) {
+    const dir = join(root, name)
+    try {
+      if (!lstatSync(dir).isDirectory()) continue
+      const info = readKeeperInfo(dir)
+      const gone = info === undefined
+        ? now - lstatSync(dir).mtimeMs > UNSTARTED_KEEPER_MS
+        : !alive(info.pid)
+      if (!gone) continue
+      rmSync(dir, { recursive: true, force: true })
+      removed += 1
+    } catch {
+      // Another Host pruned it first, or it is not ours to read: leave it.
+    }
+  }
+  return removed
+}
+
 /** End a keeper the plugin never reached: its whole scope where it has one
  *  (Claude included), else the keeper itself, whose exit closes Claude's stdin. */
 function stopUnattached(id: string, scope: boolean, child: ChildProcess | undefined, log: KeeperLaunch['log']): void {

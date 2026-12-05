@@ -18,6 +18,7 @@ import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES,
 import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
+import { pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
 import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
@@ -88,8 +89,9 @@ export interface Config {
   gatewayUrl?: string
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string
-  /** Start each Claude process through a keeper outside the Host's service
-   *  (keeper plan, step 2). Off by default while the plan is under way. */
+  /** Start each Claude process through a keeper outside the Host's service,
+   *  so a Host restart leaves a running turn running. On by default (the
+   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
   keeper?: boolean
 }
 
@@ -102,13 +104,14 @@ export const Config: z<Config> = z.object({
   dshTools: z.array(z.string()).default([...DEFAULT_BRIDGED_DSH_TOOLS]),
   gatewayUrl: z.string().default(''),
   gatewayKeyFile: z.string().default(''),
-  keeper: z.boolean().default(false),
+  keeper: z.boolean().default(true),
 })
 
 const CLAUDE_SCOPE_UNAVAILABLE_MESSAGE = 'agent command scope unavailable (preset route not mounted?)'
 const CATALOG_RETRY_MS = 5_000
 /** How long after the plugin loads it restarts the schedules of the last run. */
 const LOOP_RESTORE_DELAY_MS = 20_000
+const KEEPER_PRUNE_INTERVAL_MS = 60 * 60 * 1_000
 const GATEWAY_MODELS_REFRESH_MS = 10 * 60 * 1_000
 const GATEWAY_MODELS_RETRY_MS = 30_000
 const SCOPE_RETRY_MS = 500
@@ -303,7 +306,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   const supervisorConfig = {
     nativeToolRows: () => nativeToolRowsSupport,
-    ...(config.keeper === true ? { keeper: () => ({ log: (message: string) => { ctx.logger.info(message) } }) } : {}),
+    ...(config.keeper !== false ? { keeper: () => ({ log: (message: string) => { ctx.logger.info(message) } }) } : {}),
     executablePath: '',
     defaultModel: config.model ?? 'default',
     ...(config.foregroundBashBackgroundMs === undefined ? {} : { foregroundBashBackgroundMs: config.foregroundBashBackgroundMs }),
@@ -701,13 +704,28 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }, 'dsh-claude: restore /loop schedules')
   // After a restart, take back the Claude processes the last run left in
   // keepers (keeper plan, step 3), once the Host has loaded its sessions.
-  if (config.keeper === true) {
+  if (config.keeper !== false) {
+    const pruneKeepers = (): void => {
+      try {
+        const removed = pruneKeeperDirs()
+        if (removed > 0) ctx.logger.info(`dsh-claude: removed ${String(removed)} directories of keepers that exited`)
+      } catch (error) {
+        ctx.logger.warn(`dsh-claude: keeper clean-up failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     ctx.effect(() => {
       const timer = setTimeout(() => {
         void supervisor.adoptKeepers(sessionId => ensureAgent(ctx, sessionId))
+          .finally(() => { pruneKeepers() })
       }, LOOP_RESTORE_DELAY_MS)
       timer.unref?.()
-      return () => { clearTimeout(timer) }
+      // Keepers that exited since: their directories go once an hour.
+      const sweep = setInterval(pruneKeepers, KEEPER_PRUNE_INTERVAL_MS)
+      sweep.unref?.()
+      return () => {
+        clearTimeout(timer)
+        clearInterval(sweep)
+      }
     }, 'dsh-claude: adopt Claude processes left in keepers')
   }
   ctx.effect(() => {
