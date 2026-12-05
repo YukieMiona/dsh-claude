@@ -3328,7 +3328,10 @@ describe('Claude native renderer mirroring', () => {
     ])
   })
 
-  it('keeps thinking and prose before a tool above its card and sends the rest as final blocks', async () => {
+  // The Host keeps one assistant message per step and draws only the last,
+  // so prose written as a row before a tool was hidden by the answer
+  // (session 7f846501, 2026-12-05). All of it goes out as the final blocks.
+  it('sends all thinking and prose of the turn as final blocks, split at each tool', async () => {
     const transport = factory()
     const owner = fakeAgent()
     const runtime = nativeRows(transport.create)
@@ -3344,17 +3347,15 @@ describe('Claude native renderer mirroring', () => {
     query.push(result('done'))
     const events = await collect(output)
 
-    const rows = rowsOf(owner.events)
     const prose = (owner.events as Row[]).filter(event => event.type === 'assistant/message'
       && (event.data.message as { content: { type: string }[] }).content[0]?.type !== 'tool-call')
-    expect(prose).toHaveLength(1)
-    expect((prose[0]!.data.message as { content: unknown[] }).content).toEqual([
+    expect(prose).toEqual([])
+    expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
+    expect(events).toContainEqual({ type: 'blocks', blocks: [
       { type: 'reasoning', text: 'Need a listing.' },
       { type: 'text', text: 'Listing first.' },
-    ])
-    expect(prose[0]!.seq).toBeLessThan(rows[0]!.seq)
-    expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
-    expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'All done.' }] })
+      { type: 'text', text: 'All done.' },
+    ] })
     await runtime.dispose()
   })
 

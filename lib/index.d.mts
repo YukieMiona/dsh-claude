@@ -496,8 +496,9 @@ type ClaudeTurnStreamEvent = {
   type: 'thinking';
   text: string;
 } |
-/** Native tool rows: the turn's last thinking and prose, in Claude's order.
- *  Earlier segments went to the log as rows at each tool call. */
+/** Native tool rows: all of the turn's thinking and prose, in Claude's
+ *  order, sent when the turn completes. The Host draws one assistant
+ *  message per step, so it shows below the tool cards. */
 {
   type: 'blocks';
   blocks: readonly ProseBlock[];
