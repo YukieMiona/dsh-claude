@@ -532,7 +532,10 @@ export function createClaudeProjectionSource(
     // The answer stamp arrives on a later full-text line, after the base.
     const full = { ...template, text: fullText, ...(answer === true ? { answer: true as const } : {}) }
     const shown = Math.min(pending?.shown ?? existing?.text?.length ?? 0, fullText.length)
-    if (fullText.length - shown > MAX_INSTANT_REVEAL) {
+    // DSH draws natively stamped prose itself and the plugin transcript skips
+    // it, so a typewriter reveal of it only re-published the projection every
+    // frame for nothing (measured cost while streaming, 2026-12-05).
+    if (full.renderer === 'native' || fullText.length - shown > MAX_INSTANT_REVEAL) {
       reveal.delete(revealKey)
       upsertActivity(full)
       return true
