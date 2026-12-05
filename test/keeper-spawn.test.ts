@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -126,6 +126,38 @@ describe('Claude through a keeper', () => {
     expect(kept.exitCode).toBe(-1)
     expect((await errored).message).toMatch(/keeper did not answer.*launch: .*no-keeper\.mjs/s)
   }, 20_000)
+
+  it('gives the keeper an orphan limit, so a Host that dies without unloading does not leave Claude running', () => {
+    const { root, script } = fixture()
+    const started = startKeeper({ command: process.execPath, args: [script], cwd: root, env: {}, sessionId: 's1' }, { root, entry: join(root, 'idle.cjs'), scope: false, attachTimeoutMs: 1 })
+    started.connection.catch(() => undefined)
+    // The keeper never ran (no entry), so the spec is still there to read.
+    expect(JSON.parse(readFileSync(join(started.dir, 'spec.json'), 'utf8'))).toMatchObject({ orphanMs: 60_000 })
+  })
+
+  it('stops a keeper that starts but never answers', async () => {
+    const { root, script } = fixture()
+    const idle = join(root, 'idle.cjs')
+    writeFileSync(idle, "require('node:fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000)")
+    const kept = new KeeperClaudeProcess(startKeeper(
+      { command: process.execPath, args: [script], cwd: root, env: {}, sessionId: 's1' },
+      { root, entry: idle, scope: false, attachTimeoutMs: 1_000 },
+    ))
+    await kept.waitForExit(AbortSignal.timeout(8_000))
+    const pid = Number(readFileSync(join(kept.dir, 'pid'), 'utf8'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
+  it('refuses a keeper root that others can open', () => {
+    const { root, script } = fixture()
+    const shared = join(root, 'shared')
+    mkdirSync(shared)
+    chmodSync(shared, 0o777)
+    expect(() => startKeeper({ command: process.execPath, args: [script], cwd: root, env: {}, sessionId: 's1' }, { root: shared, scope: false }))
+      .toThrow(/not a private directory/)
+    expect(existsSync(join(shared, 'x'))).toBe(false)
+  })
 
   it('rejects a wait that its signal aborts first', async () => {
     const kept = start()
