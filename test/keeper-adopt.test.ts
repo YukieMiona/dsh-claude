@@ -328,6 +328,30 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     }
   })
 
+  it('adopts the kept Claude when a metadata request comes before the adoption pass', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const dir = first.queries[0]!.process.dir
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    // The page asks for the session's commands as it loads.
+    await second.supervisor.supportedCommands(second.agent)
+    expect(second.queries).toHaveLength(1)
+    expect(second.queries[0]!.process.dir).toBe(dir)
+    expect(detachedKeepers(join(root, 'keepers'))).toEqual([])
+    await until(() => second.followups.length === 1)
+    expect(second.followups[0]!.text).toMatch(/DSH restarted while Claude Code was working/)
+    // The adoption pass that runs later finds nothing left to take.
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toHaveLength(1)
+  })
+
   it('adopts an idle Claude without opening a turn', async () => {
     const root = fixtureRoot()
     const first = harness(root)

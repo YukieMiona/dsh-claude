@@ -1752,6 +1752,16 @@ export class ClaudeSupervisor {
       if (cancellationSignal.aborted) throw abortFailure()
       entry = undefined
     }
+    // The last Host left this session's Claude in a keeper: a metadata
+    // request (the page asks for commands as it loads, before the adoption
+    // pass) adopts it rather than start a second CLI on the same session.
+    // Seen live 2026-12-05: the second CLI made the adoption pass skip it.
+    const kept = entry === undefined ? this.#keptFor(sessionId) : undefined
+    if (kept !== undefined) {
+      await this.#adoptKeeper(agent, kept.dir, kept.record)
+      entry = this.#entries.get(sessionId)
+      if (entry === undefined) throw new Error(`dsh-claude: keeper ${kept.dir} for ${sessionId} could not be adopted`)
+    }
     if (entry === undefined) {
       await this.#makeRoom()
       if (cancellationSignal.aborted) throw abortFailure()
