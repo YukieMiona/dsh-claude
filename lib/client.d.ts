@@ -62,7 +62,7 @@ declare const en: {
   readonly renderer: "AI output renderer";
   readonly rendererPlugin: "Plugin renderer";
   readonly rendererNative: "DSH native renderer";
-  readonly rendererEffect: "The plugin renderer keeps this package’s own transcript: interleaved prose, grouped tool cards, and activity rows. The DSH native renderer hands the same turn to DSH itself — prose as ordinary assistant text blocks, thinking as reasoning blocks; Claude’s tool cards are still drawn by this package. A change applies from the next turn; turns already recorded keep the renderer they were recorded with and are not redrawn.";
+  readonly rendererEffect: "The plugin renderer keeps this package’s own transcript: interleaved prose, grouped tool cards, and activity rows. The DSH native renderer hands the same turn to DSH itself — prose as ordinary assistant text blocks, thinking as reasoning blocks, and Claude’s tool calls as DSH tool cards when DSH can load them. Task, Agent and question cards stay with this package. A change applies from the next turn; turns already recorded keep the renderer they were recorded with and are not redrawn.";
   readonly prose: "Markdown colour highlighting";
   readonly prosePlain: "Off";
   readonly proseEnhanced: "On";

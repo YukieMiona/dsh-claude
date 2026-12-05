@@ -774,6 +774,25 @@ describe('DSH stream mapping under the native renderer', () => {
     ])
   })
 
+  it('draws the final blocks in Claude order and reuses the early block', async () => {
+    const adapter = nativeAdapter([
+      { type: 'output-started', kind: 'thinking' },
+      { type: 'blocks', blocks: [{ type: 'reasoning', text: 'Weighing.' }, { type: 'text', text: 'Done.' }, { type: 'reasoning', text: ' ' }] },
+      { type: 'complete', text: 'Done.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'block-start', index: 1, blockType: 'reasoning' },
+      { type: 'block-end', index: 1, block: { type: 'reasoning', text: 'Weighing.' } },
+      { type: 'block-start', index: 2, blockType: 'text' },
+      { type: 'block-end', index: 2, block: { type: 'text', text: 'Done.' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
   it('closes the early block before an aborted finish', async () => {
     const abort = new Error('Claude Code turn aborted')
     abort.name = 'AbortError'

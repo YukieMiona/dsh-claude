@@ -1,0 +1,376 @@
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { redactText, safeDetail } from './events.ts'
+
+/**
+ * Claude Code's own tool calls written into the Host session log as the
+ * Host's own tool rows, so the Host draws them as its native tool cards.
+ *
+ * Claude Code runs every tool itself. The Host has no flag for "already
+ * executed", and a `tool-call` block in the provider stream would make it run
+ * the tool again. So the rows go to the log directly, inside the step that is
+ * open, in the shape the Host loader accepts (dsh-session-format-v3-to-v4
+ * `assertReleasedV4Relationships`):
+ *
+ * 1. an `assistant/message` whose only block announces the call;
+ * 2. `tool/call` with the same id, name and arguments;
+ * 3. `tool/result` answering it, before the step ends.
+ *
+ * Without the announcement the log does not load again (issue #57, the reason
+ * the first mirror was removed in 9232a00). `settle` gives every open call a
+ * result; the caller must run it before the turn's output ends, because the
+ * Host writes `step/end` as soon as the stream finishes.
+ */
+
+/** Claude Code tool names mapped to the names of the Host's tool cards
+ *  (dsh-client-ui-tool toolviews). The cards read Claude's own argument keys
+ *  (`command`, `file_path`, `pattern`), so arguments pass through unchanged.
+ *  A name not listed keeps Claude's name and gets the generic card. */
+export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  Bash: 'bash',
+  Read: 'read',
+  Edit: 'edit',
+  MultiEdit: 'edit',
+  Write: 'write',
+  Grep: 'grep',
+  Glob: 'glob',
+  WebFetch: 'web_fetch',
+  WebSearch: 'web_search',
+  TodoWrite: 'todo_write',
+})
+
+/** Claude tools the plugin keeps drawing: a Task or Agent card nests its
+ *  subagent's calls, and an AskUserQuestion card shows the answers. */
+export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'AskUserQuestion'])
+
+/** The Host card name for one Claude tool. */
+export function hostToolName(name: string): string {
+  return Object.hasOwn(HOST_TOOL_NAMES, name) ? HOST_TOOL_NAMES[name]! : name
+}
+
+/** A tool result kept in the log is capped: the full output stays in Claude's
+ *  own transcript, and the log is replayed on every session open. */
+export const NATIVE_RESULT_MAX_CHARS = 20_000
+/** Arguments are never cut: a cut JSON string would not parse, and the card
+ *  would show nothing. Only very large inputs (a Write of a big file) are
+ *  replaced by a short notice. */
+export const NATIVE_ARGUMENTS_MAX_CHARS = 200_000
+
+/** One block of Claude's prose or thinking, in the order Claude wrote it. */
+export interface ProseBlock {
+  readonly type: 'text' | 'reasoning'
+  readonly text: string
+}
+
+/** The part of the Host session the rows need. */
+export interface NativeRowSession {
+  append(inputs: readonly (readonly unknown[])[]): readonly { readonly seq: number }[]
+}
+
+export interface NativeRowCursor {
+  readonly turn: number
+  readonly step: number
+}
+
+/** The rows of one Claude turn. One instance per turn; not reused. */
+export class NativeToolRows {
+  readonly #session: NativeRowSession
+  readonly #cursor: () => NativeRowCursor
+  readonly #source: { provider: string; model: string }
+  /** Open calls: Claude's id to the seq of its `tool/call` row. */
+  readonly #open = new Map<string, number>()
+  /** Every call this turn wrote, answered or not. */
+  readonly #drawn = new Set<string>()
+  #broken = false
+  /** Set by `settle`: the Host closes the step once the turn output ends, so
+   *  nothing may be written after it (a late row breaks the next load). */
+  #closed = false
+
+  constructor(session: NativeRowSession, cursor: () => NativeRowCursor, source: { provider: string; model: string }) {
+    this.#session = session
+    this.#cursor = cursor
+    this.#source = source
+  }
+
+  /** False after a write failed: the turn then writes no more rows, and the
+   *  caller keeps drawing the remaining tools itself. */
+  get writing(): boolean {
+    return !this.#broken && !this.#closed
+  }
+
+  /** Whether the Host will draw a call of `toolName` from these rows. Read
+   *  by name, so records written before the call row (a permission prompt
+   *  can come first) decide the same way as the ones after it. */
+  draws(toolName: string | undefined): boolean {
+    return this.writing && toolName !== undefined && !PLUGIN_DRAWN_TOOLS.has(toolName)
+  }
+
+  /** Whether `toolUseId` has an open `tool/call` row in this turn. */
+  has(toolUseId: string): boolean {
+    return this.#open.has(toolUseId)
+  }
+
+  /** Whether the Host draws `toolUseId`: its `tool/call` row was written. */
+  drew(toolUseId: string): boolean {
+    return this.#drawn.has(toolUseId)
+  }
+
+  /** Announce and write one root tool call. Returns whether it was written. */
+  call(toolUseId: string, toolName: string, input: unknown): boolean {
+    if (!this.writing || PLUGIN_DRAWN_TOOLS.has(toolName) || this.#open.has(toolUseId)) return false
+    const { turn, step } = this.#cursor()
+    const callId = ToolCallId(toolUseId)
+    const name = hostToolName(toolName)
+    const args = callArguments(input)
+    const announcement = createAssistantMessage({
+      content: [{ type: 'tool-call', id: callId, name, arguments: args }],
+      source: this.#source,
+    } as never)
+    try {
+      const [, call] = this.#session.append([
+        ['assistant/message', { turn, step, message: announcement, stream: [] }, { surfaceOp: 'append' }],
+        ['tool/call', { turn, step, callId, name, arguments: args }],
+      ])
+      if (call === undefined) throw new Error('tool/call row was not written')
+      this.#open.set(toolUseId, call.seq)
+      this.#drawn.add(toolUseId)
+      return true
+    } catch {
+      this.#broken = true
+      return false
+    }
+  }
+
+  /** Write Claude's thinking and prose that came before a tool call as one
+   *  assistant message row, so it stays above the tool card after the turn
+   *  settles. Returns whether it was written; empty blocks are left out. */
+  prose(blocks: readonly ProseBlock[]): boolean {
+    const content = blocks.filter(block => block.text.trim() !== '')
+    if (content.length === 0) return true
+    if (!this.writing) return false
+    const { turn, step } = this.#cursor()
+    const message = createAssistantMessage({ content: content.map(block => ({ ...block })), source: this.#source } as never)
+    try {
+      this.#session.append([['assistant/message', { turn, step, message, stream: [] }, { surfaceOp: 'append' }]])
+      return true
+    } catch {
+      this.#broken = true
+      return false
+    }
+  }
+
+  /** Write the result of a call this turn announced. Returns whether it was written. */
+  result(toolUseId: string, output: unknown, isError: boolean): boolean {
+    const callSeq = this.#open.get(toolUseId)
+    if (callSeq === undefined || this.#closed) return false
+    this.#open.delete(toolUseId)
+    const { turn, step } = this.#cursor()
+    try {
+      this.#session.append([
+        ['tool/result', {
+          turn,
+          step,
+          message: createToolResultMessage({
+            callId: ToolCallId(toolUseId),
+            content: [{ type: 'text', text: resultText(output) }],
+            isError,
+          }),
+        }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] }],
+      ])
+      return true
+    } catch {
+      // The call stays answered for the loader's sake only if this write
+      // landed; a failed write leaves it to `settle`.
+      this.#open.set(toolUseId, callSeq)
+      this.#broken = true
+      return false
+    }
+  }
+
+  /** Answer every open call with `summary` as a failed result. Run before the
+   *  turn's output ends; a call left open breaks the next load of the log. */
+  settle(summary: string): void {
+    if (this.#closed) return
+    this.#closed = true
+    for (const [toolUseId, callSeq] of [...this.#open]) {
+      this.#open.delete(toolUseId)
+      const { turn, step } = this.#cursor()
+      try {
+        this.#session.append([
+          ['tool/result', {
+            turn,
+            step,
+            message: createToolResultMessage({
+              callId: ToolCallId(toolUseId),
+              content: [{ type: 'text', text: summary }],
+              isError: true,
+            }),
+          }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] }],
+        ])
+      } catch {
+        this.#broken = true
+      }
+    }
+  }
+}
+
+function callArguments(input: unknown): string {
+  const text = safeDetail(input ?? {}, NATIVE_ARGUMENTS_MAX_CHARS + 1) ?? '{}'
+  if (text.length > NATIVE_ARGUMENTS_MAX_CHARS) return JSON.stringify({ note: 'input too large to show' })
+  try {
+    JSON.parse(text)
+    return text
+  } catch {
+    return JSON.stringify({ input: text })
+  }
+}
+
+function resultText(output: unknown): string {
+  if (typeof output === 'string') return redactText(output, NATIVE_RESULT_MAX_CHARS)
+  return safeDetail(output, NATIVE_RESULT_MAX_CHARS) ?? ''
+}
+
+// ---------------------------------------------------------------------------
+// Load probe
+// ---------------------------------------------------------------------------
+
+/** What the probe found. `ok: false` keeps the plugin drawing the tools. */
+export interface NativeRowsSupport {
+  readonly ok: boolean
+  readonly reason: string
+}
+
+/** The Host modules the probe calls: the restore its JSONL loader runs, the
+ *  per-row admission check and the relationship check after the restore. */
+export interface HostLogLoader {
+  readonly currentVersion: number
+  createRestore(header: unknown, options: { recovery: string; validation: string }): {
+    decodeRow(row: unknown): void
+    finish(): unknown
+  }
+  admitRow(row: unknown): void
+  assertRelationships(artifact: unknown): void
+}
+
+const T0 = 1_700_000_000_000
+
+/** A small session log with one turn and one Claude tool, written by the same
+ *  `NativeToolRows` code the turns use, so the probe tests what is written. */
+export function sampleLog(version: number): { header: unknown; rows: unknown[] } {
+  const rows: { type: string; seq: number; time: number; data: unknown; surfaceOp?: string; sourceEventSeqs?: number[] }[] = []
+  const push = (type: string, data: unknown, opts?: { surfaceOp?: string; sourceEventSeqs?: number[] }): { seq: number } => {
+    const seq = rows.length
+    rows.push({ type, seq, time: T0 + seq, ...(opts ?? {}), data })
+    return { seq }
+  }
+  push('turn/start', { turn: 1 })
+  push('step/start', { turn: 1, step: 1 })
+  push('user/message', { content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' }, role: 'user', id: 'probe-user' }, { surfaceOp: 'append' })
+  const writer = new NativeToolRows({
+    append: inputs => inputs.map(input => {
+      const [type, data, opts] = input as [string, unknown, { surfaceOp?: string; sourceEventSeqs?: number[] } | undefined]
+      // Events carry plain JSON in the log.
+      return push(type, JSON.parse(JSON.stringify(data)), opts)
+    }),
+  }, () => ({ turn: 1, step: 1 }), { provider: 'claude', model: 'probe' })
+  writer.prose([{ type: 'reasoning', text: 'Checking.' }, { type: 'text', text: 'Listing first.' }])
+  writer.call('toolu_probe_1', 'Bash', { command: 'true' })
+  writer.result('toolu_probe_1', 'ok', false)
+  writer.call('toolu_probe_2', 'Read', { file_path: '/tmp/x' })
+  writer.settle('Cancelled with the turn')
+  const answer = JSON.parse(JSON.stringify(createAssistantMessage({
+    content: [{ type: 'text', text: 'done' }],
+    source: { provider: 'claude', model: 'probe' },
+  } as never)))
+  push('assistant/message', {
+    turn: 1,
+    step: 1,
+    message: answer,
+    stream: [
+      { type: 'chunk', time: T0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+      { type: 'chunk', time: T0, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } } },
+    ],
+  }, { surfaceOp: 'append' })
+  push('step/end', { turn: 1, step: 1 })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  return {
+    header: {
+      type: 'session',
+      version,
+      id: 'session-00000000-0000-4000-8000-000000000000',
+      createdAt: T0,
+      cwd: '/',
+      isSeeded: false,
+      delegationDepth: 0,
+      agentPreset: 'probe',
+    },
+    rows,
+  }
+}
+
+/** Run the sample log through the Host loader. */
+export function probeWithLoader(loader: HostLogLoader): NativeRowsSupport {
+  try {
+    const { header, rows } = sampleLog(loader.currentVersion)
+    const restore = loader.createRestore(header, { recovery: 'strict', validation: 'transformed' })
+    for (const row of rows) {
+      loader.admitRow(row)
+      restore.decodeRow(row)
+    }
+    loader.assertRelationships(restore.finish())
+    return { ok: true, reason: '' }
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** The Host's own module of `pkg`, found next to the running Host entry: a
+ *  copy in this plugin's node_modules would test a different Host. */
+function hostModulePath(pkg: string, entry: string): string | undefined {
+  let start: string
+  try {
+    start = realpathSync(entry)
+  } catch {
+    start = resolve(entry)
+  }
+  const rel = join('node_modules', '@deepseek-ai', pkg, 'lib', 'index.js')
+  for (let dir = dirname(start); ; dir = dirname(dir)) {
+    const at = join(dir, rel)
+    if (existsSync(at)) return at
+    if (dir === dirname(dir)) return undefined
+  }
+}
+
+/** Load the Host's loader modules. Undefined when one is missing or changed shape. */
+export async function hostLogLoader(entry = process.argv[1] ?? ''): Promise<HostLogLoader | undefined> {
+  const paths = ['dsh-session-format-catalog', 'dsh-session-format-v3-to-v4', 'dsh-session'].map(pkg => hostModulePath(pkg, entry))
+  if (paths.some(path => path === undefined)) return undefined
+  const [catalogModule, v4Module, sessionModule] = await Promise.all(
+    paths.map(path => import(pathToFileURL(path!).href) as Promise<Record<string, unknown>>),
+  )
+  const catalog = catalogModule?.sessionFormatCatalog as { currentVersion?: number; createRestore?: HostLogLoader['createRestore'] } | undefined
+  const admit = v4Module?.assertV4RowAdmission as ((row: unknown, known: ReadonlySet<string>) => void) | undefined
+  const relationships = v4Module?.assertReleasedV4Relationships as ((artifact: unknown, known: ReadonlySet<string>) => void) | undefined
+  const known = sessionModule?.KNOWN_SESSION_EVENT_TYPES as ReadonlySet<string> | undefined
+  if (typeof catalog?.createRestore !== 'function' || typeof admit !== 'function'
+    || typeof relationships !== 'function' || !(known instanceof Set)) return undefined
+  return {
+    currentVersion: catalog.currentVersion ?? 4,
+    createRestore: (header, options) => catalog.createRestore!.call(catalog, header, options),
+    admitRow: row => admit(row, known),
+    assertRelationships: artifact => relationships(artifact, known),
+  }
+}
+
+/** Whether the running Host loads a log with these rows. Never throws. */
+export async function probeNativeToolRows(entry?: string): Promise<NativeRowsSupport> {
+  try {
+    const loader = await hostLogLoader(entry)
+    if (loader === undefined) return { ok: false, reason: 'Host session loader not found' }
+    return probeWithLoader(loader)
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}

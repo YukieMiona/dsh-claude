@@ -19,6 +19,7 @@ import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRoute
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
 import { resolveClaudeExecutable } from './executable.ts'
+import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
 import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
 import { mountClaudeSteering } from './steering.ts'
 import { createClaudeCodeAdapter } from './adapter.ts'
@@ -288,7 +289,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // 2026-12-04), the CLI follows them, so magpie sees these turns as well.
   const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> =>
     gateway === undefined || !isGatewayModel(model) ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
+  // Whether this Host loads Claude's tools as its own tool rows. Probed once
+  // at start against the Host's own loader; until it answers, and if it
+  // fails, the plugin keeps drawing the tools (issue #57).
+  let nativeToolRowsSupport: NativeRowsSupport | undefined
+  void probeNativeToolRows().then(support => {
+    nativeToolRowsSupport = support
+    if (!support.ok) ctx.logger.warn(`dsh-claude: Claude tools stay plugin-drawn under the native renderer: ${support.reason}`)
+  })
   const supervisorConfig = {
+    nativeToolRows: () => nativeToolRowsSupport,
     executablePath: '',
     defaultModel: config.model ?? 'default',
     ...(config.foregroundBashBackgroundMs === undefined ? {} : { foregroundBashBackgroundMs: config.foregroundBashBackgroundMs }),

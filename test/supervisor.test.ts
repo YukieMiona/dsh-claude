@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { rm } from 'node:fs/promises'
@@ -13,6 +14,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import { hostLogLoader } from '../src/native-tool-rows.ts'
 import { AsyncQueue } from '../src/async-queue.ts'
 import { latestClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
@@ -84,8 +86,10 @@ function factory(models: ModelInfo[] = []) {
   return { create, queries }
 }
 
+const HOST_ENTRY = '/usr/lib/node_modules/@deepseek-ai/dsh/lib/bin.js'
+
 function fakeAgent(id = 'dsh-session-1', cwd = '/workspace', onAppend?: (type: string, data: unknown) => void) {
-  const events: Array<{ type: string; data: unknown; seq: number; time: number }> = [
+  const events: Array<{ type: string; data: unknown; seq: number; time: number; surfaceOp?: string; sourceEventSeqs?: number[] }> = [
     { type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 },
     { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 },
   ]
@@ -94,12 +98,23 @@ function fakeAgent(id = 'dsh-session-1', cwd = '/workspace', onAppend?: (type: s
     header: { cwd },
     // Host 0.1.2-rc.1: `Session.events` is gone; the snapshot is a method.
     snapshotEvents: () => Object.freeze([...events]),
-    append: async (type: string, data: unknown) => {
+    // The Host's append also takes a batch, written at once and returned in
+    // order (native-tool-rows.ts writes the announcement and the call so).
+    append: (type: string | readonly (readonly unknown[])[], data?: unknown) => {
+      if (typeof type !== 'string') {
+        if (appendError !== undefined) throw appendError
+        return type.map(([batchType, batchData, opts]) => {
+          onAppend?.(batchType as string, batchData)
+          const event = { type: batchType as string, data: batchData, seq: events.length, time: Date.now(), ...(opts as object | undefined ?? {}) }
+          events.push(event)
+          return event
+        })
+      }
       onAppend?.(type, data)
-      if (appendError !== undefined) throw appendError
+      if (appendError !== undefined) return Promise.reject(appendError)
       const event = { type, data, seq: events.length, time: Date.now() }
       events.push(event)
-      return event
+      return Promise.resolve(event)
     },
   }
   const registeredTools: string[] = []
@@ -3228,6 +3243,255 @@ describe('Claude supervisor', () => {
 
 describe('Claude native renderer mirroring', () => {
   const native = (create: ClaudeQueryFactory) => supervisor(create, 4, 60_000, undefined, 'native')
+
+  // Native tool rows: the Host draws Claude's root tools as its own cards,
+  // from rows written with the announcing message the v4 loader requires.
+  const nativeRows = (create: ClaudeQueryFactory) => {
+    const runtime = native(create)
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    return runtime
+  }
+  type Row = { type: string; data: Record<string, unknown>; seq: number; surfaceOp?: string; sourceEventSeqs?: number[] }
+  const rowsOf = (events: readonly unknown[]) => (events as Row[]).filter(event =>
+    event.type === 'tool/call' || event.type === 'tool/result'
+    || (event.type === 'assistant/message' && (event.data.message as { content: { type: string }[] }).content[0]?.type === 'tool-call'))
+
+  it('writes each root tool call as an announced Host tool row with its result', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push(result('done'))
+    await collect(output)
+
+    const rows = rowsOf(owner.events)
+    expect(rows.map(row => row.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
+    expect((rows[0]!.data.message as { content: unknown[] }).content).toEqual([
+      { type: 'tool-call', id: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' },
+    ])
+    expect(rows[1]!.data).toMatchObject({ turn: 1, step: 1, callId: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' })
+    expect(rows[2]).toMatchObject({ surfaceOp: 'append', sourceEventSeqs: [rows[1]!.seq] })
+    expect(rows[2]!.data.message).toMatchObject({ toolCallId: 'tool-1', isError: false, content: [{ type: 'text', text: 'listed' }] })
+    // The Host draws the card, so the plugin transcript must not.
+    const activities = (await projection(runtime)).activities
+    expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer]))
+      .toEqual([['tool-call', 'native'], ['tool-result', 'native']])
+    await runtime.dispose()
+  })
+
+  // The rows a real turn writes, with the step the Host closes around them,
+  // must load through the Host installed on this machine (issue #57).
+  it.runIf(existsSync(HOST_ENTRY))('writes rows that the installed Host loads', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('Listing first.'))
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push({ ...toolCallMessage, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-2', name: 'Read', input: { file_path: '/a' } }] } } as SDKMessage)
+    query.push(result('done'))
+    await collect(output)
+    await runtime.dispose()
+
+    const loader = (await hostLogLoader(HOST_ENTRY))!
+    const T = 1_700_000_000_000
+    const rows: Row[] = JSON.parse(JSON.stringify(owner.events.filter(event => !event.type.startsWith('plugin:'))))
+    const tail = (type: string, data: unknown, extra: object = {}) => rows.push({ type, data: data as Record<string, unknown>, seq: rows.length, ...extra })
+    tail('user/message', { content: [{ type: 'text', text: 'look around' }], source: { kind: 'user' }, role: 'user', id: 'u1' }, { surfaceOp: 'append' })
+    tail('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: { role: 'assistant', source: { kind: 'model', provider: 'claude', model: 'default' }, id: 'answer', content: [{ type: 'text', text: 'done' }] },
+      stream: [],
+    }, { surfaceOp: 'append' })
+    tail('step/end', { turn: 1, step: 1 })
+    tail('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const restore = loader.createRestore({
+      type: 'session', version: loader.currentVersion, id: 'session-00000000-0000-4000-8000-000000000001',
+      createdAt: T, cwd: '/', isSeeded: false, delegationDepth: 0, agentPreset: 'claude',
+    }, { recovery: 'strict', validation: 'transformed' })
+    for (const row of rows) {
+      const line = { ...row, time: T + row.seq }
+      loader.admitRow(line)
+      restore.decodeRow(line)
+    }
+    expect(() => loader.assertRelationships(restore.finish())).not.toThrow()
+    expect(rowsOf(owner.events).map(row => row.type)).toEqual([
+      'assistant/message', 'tool/call', 'tool/result', 'assistant/message', 'tool/call', 'tool/result',
+    ])
+  })
+
+  it('keeps thinking and prose before a tool above its card and sends the rest as final blocks', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Need a listing.' }] } } as SDKMessage)
+    query.push(delta('Listing '))
+    query.push(delta('first.'))
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push(delta('All done.'))
+    query.push(result('done'))
+    const events = await collect(output)
+
+    const rows = rowsOf(owner.events)
+    const prose = (owner.events as Row[]).filter(event => event.type === 'assistant/message'
+      && (event.data.message as { content: { type: string }[] }).content[0]?.type !== 'tool-call')
+    expect(prose).toHaveLength(1)
+    expect((prose[0]!.data.message as { content: unknown[] }).content).toEqual([
+      { type: 'reasoning', text: 'Need a listing.' },
+      { type: 'text', text: 'Listing first.' },
+    ])
+    expect(prose[0]!.seq).toBeLessThan(rows[0]!.seq)
+    expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
+    expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'All done.' }] })
+    await runtime.dispose()
+  })
+
+  it('leaves Task and AskUserQuestion cards to the plugin', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'delegate' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'task-1', name: 'Task', input: { description: 'look', prompt: 'look' } }] } } as SDKMessage)
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'task-1', content: 'seen' }] }, tool_use_result: 'seen' } as SDKMessage)
+    query.push(result('done'))
+    await collect(output)
+    expect(rowsOf(owner.events)).toEqual([])
+    const activities = (await projection(runtime)).activities
+    expect(activities.find(activity => activity.toolUseId === 'task-1' && activity.kind === 'tool-call')?.renderer).toBeUndefined()
+    await runtime.dispose()
+  })
+
+  it('writes no Host tool rows when the load probe failed', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = native(transport.create)
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: false, reason: 'refused' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push(result('done'))
+    await collect(output)
+    expect(rowsOf(owner.events)).toEqual([])
+    const activities = (await projection(runtime)).activities
+    expect(activities.find(activity => activity.kind === 'tool-call')?.renderer).toBeUndefined()
+    await runtime.dispose()
+  })
+
+  it('answers an open Host tool row before the turn output completes', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    query.push(result('done'))
+    let rowsAtComplete: Row[] = []
+    for await (const event of output) {
+      if (event.type === 'complete') rowsAtComplete = rowsOf(owner.events)
+    }
+    expect(rowsAtComplete.map(row => row.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
+    expect(rowsAtComplete[2]!.data.message).toMatchObject({ toolCallId: 'tool-1', isError: true })
+    await runtime.dispose()
+  })
+
+  it('answers an open Host tool row before a cancelled turn output ends', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const controller = new AbortController()
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around', signal: controller.signal })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    let rowsAtEnd: Row[] | undefined
+    const drained = (async () => {
+      try {
+        for await (const _event of output) { /* drain */ }
+      } catch {
+        // cancelled
+      }
+      rowsAtEnd = rowsOf(owner.events)
+    })()
+    controller.abort()
+    await drained
+    expect(rowsAtEnd!.map(row => row.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
+    expect(rowsAtEnd![2]!.data.message).toMatchObject({ toolCallId: 'tool-1', isError: true })
+    query.push(result('done'))
+    await runtime.dispose()
+  })
+
+  // A Stop ends the turn output and the Host closes the step at once; a
+  // tool call or prose Claude sends after that must not reach the log.
+  it('writes no Host rows after a Stop has ended the turn output', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const controller = new AbortController()
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around', signal: controller.signal })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const drained = (async () => {
+      try {
+        for await (const _event of output) { /* drain */ }
+      } catch {
+        // cancelled
+      }
+    })()
+    controller.abort()
+    await drained
+    const settled = rowsOf(owner.events).length
+    const late = owner.events.length
+    query.push(delta('late prose'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-9', name: 'Bash', input: { command: 'true' } }] } } as SDKMessage)
+    query.push(result('done'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await runtime.dispose()
+    expect(rowsOf(owner.events)).toHaveLength(settled)
+    expect((owner.events as Row[]).slice(late).filter(event => event.type === 'assistant/message' || event.type.startsWith('tool/'))).toEqual([])
+  })
+
+  it('answers a denied Host tool row as a failure', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(toolCallMessage)
+    query.push({
+      type: 'system',
+      subtype: 'permission_denied',
+      tool_use_id: 'tool-1',
+      tool_name: 'Bash',
+      message: 'The user rejected this action in DeepSeek Harness.',
+    } as SDKMessage)
+    query.push(result('done'))
+    await collect(output)
+    const rows = rowsOf(owner.events)
+    expect(rows.map(row => row.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
+    expect(rows[2]!.data.message).toMatchObject({ toolCallId: 'tool-1', isError: true })
+    await runtime.dispose()
+  })
 
   it('never appends raw tool events a v4 session log would reject on reload (issue #57)', async () => {
     const transport = factory()

@@ -19,7 +19,7 @@ import type { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { AsyncQueue } from './async-queue.ts'
-import { DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
+import { CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   redactText,
@@ -34,6 +34,7 @@ import { createUserQuestionBridge } from './user-question.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
 import { claudePermissionMode, type ClaudePermissionMode, type ClaudePermissionSelector } from './permission-mode.ts'
 import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.ts'
+import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -120,6 +121,9 @@ export interface ClaudeSupervisorConfig {
   renderMode?: ClaudeRenderMode
   /** After this long a blocking Bash call is moved to the background; 0 disables it. */
   foregroundBashBackgroundMs?: number
+  /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
+   *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
+  nativeToolRows?: () => NativeRowsSupport | undefined
 }
 
 export type ClaudeTurnStreamEvent =
@@ -127,6 +131,9 @@ export type ClaudeTurnStreamEvent =
   /** One settled Claude thinking block, forwarded only for the native
    *  renderer, which draws it as a DSH reasoning block. */
   | { type: 'thinking'; text: string }
+  /** Native tool rows: the turn's last thinking and prose, in Claude's order.
+   *  Earlier segments went to the log as rows at each tool call. */
+  | { type: 'blocks'; blocks: readonly ProseBlock[] }
   /** Claude started its first output of the turn (a thinking, text or tool
    *  block of the main thread), sent once per turn so the Host can see
    *  activity before any block settles. */
@@ -290,6 +297,11 @@ interface ActiveTurn {
   /** Whether this turn is produced for DSH's own renderer. Frozen at admission
    *  so every record of the turn carries one answer. */
   native: boolean
+  /** Claude's root tool calls as the Host's own tool rows (native renderer,
+   *  probe passed). Undefined: the plugin draws the tools. */
+  rows?: NativeToolRows
+  /** With `rows`: thinking and prose since the last tool call, in order. */
+  segment: ProseBlock[]
   output: AsyncQueue<ClaudeTurnStreamEvent>
   promptUuid: ReturnType<typeof randomUUID>
   /** Every prompt this turn owns: the one that opened it, plus any steered
@@ -608,11 +620,15 @@ function rootCallSummary(toolName: string, input: unknown): string {
 }
 
 /** Records the plugin draws even under the native renderer: Claude's root tool
- *  cards, their results and denials, and the subagent calls nested in them. */
-function pluginDrawnUnderNative(activity: ClaudeActivityInput): boolean {
-  return activity.kind === 'tool-call'
-    || activity.kind === 'tool-result'
-    || (activity.kind === 'permission' && activity.toolUseId !== undefined)
+ *  cards, their results and denials, and the subagent calls nested in them,
+ *  unless the Host draws that call from its own tool rows. */
+function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolRows | undefined): boolean {
+  const drew = rows !== undefined && activity.toolUseId !== undefined && rows.drew(activity.toolUseId)
+  // A permission prompt can be recorded before its call row is written, so
+  // it is decided by tool name; the Host's approval dialog showed it already.
+  const permissionDrawn = rows !== undefined && (drew || rows.draws(activity.toolName))
+  return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
+    || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
 }
 
@@ -1441,6 +1457,7 @@ export class ClaudeSupervisor {
       cursor,
       progressOrdinals: new Map(),
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
+      segment: [],
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
       promptUuid,
       ownedPromptUuids: new Set([promptUuid]),
@@ -1464,6 +1481,13 @@ export class ClaudeSupervisor {
       openCalls: new Map(),
       backgroundTimers: new Map(),
       ...(request.signal === undefined ? {} : { signal: request.signal }),
+    }
+    if (active.native && this.#config.nativeToolRows?.()?.ok === true) {
+      active.rows = new NativeToolRows(
+        request.agent.session as never,
+        () => active.cursor,
+        { provider: CLAUDE_CODE_PROVIDER, model },
+      )
     }
     entry.active = active
     entry.state = 'running'
@@ -2227,7 +2251,7 @@ export class ClaudeSupervisor {
         active.transcriptText += message.text
         await this.#upsertTranscriptText(active)
         active.firstOutputAt ??= Date.now()
-        active.output.push({ type: 'text-delta', text: message.text })
+        this.#emitProse(active, 'text', message.text)
         return
       case 'assistant-text':
         if (message.parentToolUseId !== undefined) {
@@ -2251,7 +2275,7 @@ export class ClaudeSupervisor {
           active.transcriptText += message.text
           await this.#upsertTranscriptText(active)
           active.firstOutputAt ??= Date.now()
-        active.output.push({ type: 'text-delta', text: message.text })
+        this.#emitProse(active, 'text', message.text)
         }
         return
       case 'thinking':
@@ -2269,10 +2293,18 @@ export class ClaudeSupervisor {
         })
         // The plugin transcript reads thinking off the sidecar; the native
         // renderer needs it on the stream to build a reasoning block.
-        if (active.native) active.output.push({ type: 'thinking', text: message.text })
+        if (active.native) this.#emitProse(active, 'reasoning', message.text)
         return
       case 'tool-call':
-        if (message.parentToolUseId === undefined) this.#closeTranscriptTextSegment(active)
+        if (message.parentToolUseId === undefined) {
+          this.#closeTranscriptTextSegment(active)
+          // Written before the sidecar record, which reads it to decide
+          // who draws the card. The prose before the call goes first, so it
+          // stays above the card.
+          this.#writeSegment(active)
+          // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion) are skipped there.
+          active.rows?.call(message.toolUseId, message.toolName, message.input)
+        }
         await this.#appendActivity(active, {
           kind: message.parentToolUseId === undefined ? 'tool-call' : 'subagent',
           phase: 'started',
@@ -2300,6 +2332,7 @@ export class ClaudeSupervisor {
         return
       case 'tool-result': {
         active.openCalls.delete(message.toolUseId)
+        if (message.parentToolUseId === undefined) active.rows?.result(message.toolUseId, message.output, message.isError)
         this.#disarmAutoBackground(active, message.toolUseId)
         if (entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)) {
           await this.#writeTodos(active, entry.taskBoard.todos())
@@ -2409,6 +2442,9 @@ export class ClaudeSupervisor {
         }
         return
       case 'permission-denied':
+        // A denied call gets no tool result from Claude Code; its Host row is
+        // answered here, or the step would end over an open call.
+        active.rows?.result(message.toolUseId, message.summary ?? 'Permission denied', true)
         await this.#appendActivity(active, {
           kind: 'permission',
           phase: 'denied',
@@ -2618,9 +2654,10 @@ export class ClaudeSupervisor {
       active.text = result.text
       active.transcriptText = result.text
       await this.#upsertTranscriptText(active)
-      active.output.push({ type: 'text-delta', text: result.text })
+      this.#emitProse(active, 'text', result.text)
     }
     await this.#upsertTranscriptText(active)
+    this.#writeSegment(active)
     active.output.push({ type: 'segment-complete', text: active.text })
     active.sawTextDelta = false
     active.text = ''
@@ -2752,7 +2789,7 @@ export class ClaudeSupervisor {
         active.text = result.text
         active.transcriptText = result.text
         await this.#upsertTranscriptText(active)
-        active.output.push({ type: 'text-delta', text: result.text })
+        this.#emitProse(active, 'text', result.text)
       }
       await this.#upsertTranscriptText(active)
       await this.#flushTranscript(active)
@@ -2767,13 +2804,15 @@ export class ClaudeSupervisor {
         summary: message,
         isError: true,
       })
+      this.#writeSegment(active)
+      active.rows?.settle('Claude Code failed the turn')
       active.output.fail(new Error(message))
     } else {
       if (!active.sawTextDelta && active.text.length === 0 && result.text !== undefined) {
         active.text = result.text
         active.transcriptText = result.text
         await this.#upsertTranscriptText(active)
-        active.output.push({ type: 'text-delta', text: result.text })
+        this.#emitProse(active, 'text', result.text)
       }
       await this.#upsertTranscriptText(active)
       if ((active.phase === 'primary' || active.phase === 'follow-up') && this.#hasRunningTasks(entry, active)) {
@@ -2794,6 +2833,10 @@ export class ClaudeSupervisor {
       })
       this.#markAnswer(active)
       await this.#flushTranscript(active)
+      active.rows?.settle('Claude Code finished the turn before this tool answered')
+      if (active.rows !== undefined && active.segment.length > 0) {
+        active.output.push({ type: 'blocks', blocks: active.segment.splice(0) })
+      }
       active.output.push({ type: 'complete', text: active.text })
       active.output.close()
     }
@@ -2911,6 +2954,31 @@ export class ClaudeSupervisor {
     active.output.push({ type: 'answer', text: active.transcriptText })
   }
 
+  /** Send Claude's prose or thinking toward the Host. With native tool rows
+   *  it is kept in order in the segment, written as a row at the next tool
+   *  call or sent as the final blocks; otherwise it streams as before. */
+  #emitProse(active: ActiveTurn, type: ProseBlock['type'], text: string): void {
+    // After a Stop the output has ended; what Claude still sends goes nowhere.
+    if (active.aborted) return
+    if (active.rows === undefined) {
+      active.output.push(type === 'text' ? { type: 'text-delta', text } : { type: 'thinking', text })
+      return
+    }
+    const last = active.segment.at(-1)
+    if (type === 'text' && last?.type === 'text') {
+      active.segment[active.segment.length - 1] = { type, text: last.text + text }
+    } else {
+      active.segment.push({ type, text })
+    }
+  }
+
+  /** Write the segment as a row. Kept when the write fails: it then goes out
+   *  with the final blocks, so nothing Claude wrote is lost. */
+  #writeSegment(active: ActiveTurn): void {
+    if (active.rows === undefined || active.segment.length === 0) return
+    if (active.rows.prose(active.segment)) active.segment.length = 0
+  }
+
   #closeTranscriptTextSegment(active: ActiveTurn): void {
     void this.#flushTranscript(active)
     active.transcriptText = ''
@@ -2932,10 +3000,10 @@ export class ClaudeSupervisor {
       // Stamp the renderer this record was produced for. The Client reads it
       // back per record, so what DSH draws natively is never also drawn by the
       // plugin transcript -- and history keeps whichever renderer produced it.
-      // Tool records stay unstamped: the v4 session format only accepts a
-      // `tool/call` its own assistant message advertised (issue #57), so the
-      // plugin draws Claude's tool cards under both renderers.
-      ...(active.native && !pluginDrawnUnderNative(activity) ? { renderer: 'native' as const } : {}),
+      // Tool records stay unstamped unless this turn wrote the call as a Host
+      // tool row (native-tool-rows.ts, with the announcing message the v4
+      // format requires, issue #57); otherwise the plugin draws the card.
+      ...(active.native && !pluginDrawnUnderNative(activity, active.rows) ? { renderer: 'native' as const } : {}),
       turn: active.cursor.turn,
       step: active.cursor.step,
       ordinal,
@@ -3040,6 +3108,8 @@ export class ClaudeSupervisor {
    *  drawing those calls as running for as long as the session lives, and no
    *  later event would ever correct it. Written as the failures they are. */
   async #settleOpenCalls(active: ActiveTurn, summary: string): Promise<void> {
+    this.#writeSegment(active)
+    active.rows?.settle(summary)
     const open = [...active.openCalls]
     active.openCalls.clear()
     for (const toolUseId of [...active.backgroundTimers.keys()]) this.#disarmAutoBackground(active, toolUseId)
@@ -3061,6 +3131,10 @@ export class ClaudeSupervisor {
     if (active === undefined || entry.state === 'interrupting') return
     entry.state = 'interrupting'
     active.aborted = true
+    // Before the output ends: the Host writes step/end as soon as the stream
+    // finishes, and an open tool row under it breaks the next load.
+    this.#writeSegment(active)
+    active.rows?.settle('Cancelled with the turn')
     active.output.fail(abortFailure())
     // Stop means stop: the interrupt ends this process, and with it Claude
     // Code's schedule; the plugin must not bring the loop back either.
@@ -3205,6 +3279,8 @@ export class ClaudeSupervisor {
     entry.lifetime.abort()
     if (entry.active !== undefined) {
       for (const toolUseId of [...entry.active.backgroundTimers.keys()]) this.#disarmAutoBackground(entry.active, toolUseId)
+      this.#writeSegment(entry.active)
+      entry.active.rows?.settle('Claude Code stopped before the tool answered')
       entry.active.output.fail(abortFailure())
     }
     entry.process?.kill('SIGTERM')

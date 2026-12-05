@@ -1,0 +1,122 @@
+import { existsSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { NativeToolRows, hostLogLoader, hostToolName, probeNativeToolRows, probeWithLoader, sampleLog, type HostLogLoader } from '../src/native-tool-rows.ts'
+
+/** A session that keeps what it is given, numbering rows like the Host does. */
+function recordingSession(failAt?: number) {
+  const rows: { type: string; data: Record<string, unknown>; opts?: Record<string, unknown>; seq: number }[] = []
+  return {
+    rows,
+    append(inputs: readonly (readonly unknown[])[]) {
+      if (failAt !== undefined && rows.length >= failAt) throw new Error('append refused')
+      return inputs.map(input => {
+        const [type, data, opts] = input as [string, Record<string, unknown>, Record<string, unknown> | undefined]
+        const seq = rows.length
+        rows.push({ type, data, ...(opts === undefined ? {} : { opts }), seq })
+        return { seq }
+      })
+    },
+  }
+}
+
+const cursor = () => ({ turn: 3, step: 1 })
+const source = { provider: 'claude', model: 'opus' }
+
+describe('native tool rows', () => {
+  it('announces each call in its own assistant message before the tool/call row', () => {
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    expect(rows.call('toolu_1', 'Bash', { command: 'ls' })).toBe(true)
+    const [announce, call] = session.rows
+    expect(announce?.type).toBe('assistant/message')
+    expect(announce?.opts).toEqual({ surfaceOp: 'append' })
+    const message = announce?.data.message as { content: { type: string; id: string; name: string; arguments: string }[] }
+    expect(message.content).toEqual([{ type: 'tool-call', id: 'toolu_1', name: 'bash', arguments: '{"command":"ls"}' }])
+    expect(announce?.data.stream).toEqual([])
+    expect(call).toMatchObject({ type: 'tool/call', data: { turn: 3, step: 1, callId: 'toolu_1', name: 'bash', arguments: '{"command":"ls"}' } })
+  })
+
+  it('answers a call with a tool/result that cites the call row', () => {
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    rows.call('toolu_1', 'Read', { file_path: '/a' })
+    expect(rows.result('toolu_1', 'file text', false)).toBe(true)
+    const result = session.rows[2]
+    expect(result?.type).toBe('tool/result')
+    expect(result?.opts).toEqual({ surfaceOp: 'append', sourceEventSeqs: [1] })
+    expect(result?.data.message).toMatchObject({ role: 'tool', toolCallId: 'toolu_1', isError: false, content: [{ type: 'text', text: 'file text' }] })
+    expect(rows.result('toolu_1', 'again', false)).toBe(false)
+  })
+
+  it('settles every open call as a failure', () => {
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    rows.call('toolu_1', 'Bash', { command: 'sleep 9' })
+    rows.call('toolu_2', 'Grep', { pattern: 'x' })
+    rows.result('toolu_1', 'done', false)
+    rows.settle('Cancelled with the turn')
+    const results = session.rows.filter(row => row.type === 'tool/result')
+    expect(results.map(row => (row.data.message as { toolCallId: string; isError: boolean }))).toMatchObject([
+      { toolCallId: 'toolu_1', isError: false },
+      { toolCallId: 'toolu_2', isError: true },
+    ])
+    expect(rows.has('toolu_2')).toBe(false)
+  })
+
+  it('stops writing after a failed write and leaves the rest to the caller', () => {
+    const session = recordingSession(0)
+    const rows = new NativeToolRows(session, cursor, source)
+    expect(rows.call('toolu_1', 'Bash', {})).toBe(false)
+    expect(rows.writing).toBe(false)
+    expect(rows.call('toolu_2', 'Bash', {})).toBe(false)
+  })
+
+  it('maps Claude tools to the Host card names and keeps unknown names', () => {
+    expect(hostToolName('Bash')).toBe('bash')
+    expect(hostToolName('MultiEdit')).toBe('edit')
+    expect(hostToolName('mcp__x__y')).toBe('mcp__x__y')
+    expect(hostToolName('constructor')).toBe('constructor')
+  })
+
+  it('reports a loader that refuses the sample log', () => {
+    const loader: HostLogLoader = {
+      currentVersion: 4,
+      createRestore: () => ({ decodeRow: () => undefined, finish: () => ({}) }),
+      admitRow: () => undefined,
+      assertRelationships: () => { throw new Error('has no advertised tool lifecycle') },
+    }
+    expect(probeWithLoader(loader)).toEqual({ ok: false, reason: 'has no advertised tool lifecycle' })
+  })
+
+  // The regression check for issue #57: the rows must load in the Host that
+  // is installed on this machine. Skipped where no Host is installed.
+  const hostEntry = '/usr/lib/node_modules/@deepseek-ai/dsh/lib/bin.js'
+  it.runIf(existsSync(hostEntry))('loads through the installed Host loader', async () => {
+    expect(await probeNativeToolRows(hostEntry)).toEqual({ ok: true, reason: '' })
+  })
+
+  // The probe must be able to fail: the same log without the announcing
+  // messages is the shape issue #57 wrote, and the Host refuses it.
+  it.runIf(existsSync(hostEntry))('is refused by the installed Host without the announcements', async () => {
+    const loader = await hostLogLoader(hostEntry)
+    expect(loader).toBeDefined()
+    const { header, rows } = sampleLog(loader!.currentVersion)
+    type Row = { type: string; seq: number; sourceEventSeqs?: number[]; data: { message?: { content?: { type: string }[] } } }
+    const kept = (rows as Row[])
+      .filter(row => !(row.type === 'assistant/message' && row.data.message?.content?.[0]?.type === 'tool-call'))
+    const renumbered = new Map(kept.map((row, seq) => [row.seq, seq]))
+    const unannounced = kept.map((row, seq) => ({
+      ...row,
+      seq,
+      ...(row.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: row.sourceEventSeqs.map(old => renumbered.get(old)!) }),
+    }))
+    const restore = loader!.createRestore(header, { recovery: 'strict', validation: 'transformed' })
+    expect(() => {
+      for (const row of unannounced) {
+        loader!.admitRow(row)
+        restore.decodeRow(row)
+      }
+      loader!.assertRelationships(restore.finish())
+    }).toThrow(/advertised/)
+  })
+})
