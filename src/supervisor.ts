@@ -131,8 +131,9 @@ export type ClaudeTurnStreamEvent =
   /** One settled Claude thinking block, forwarded only for the native
    *  renderer, which draws it as a DSH reasoning block. */
   | { type: 'thinking'; text: string }
-  /** Native tool rows: the turn's last thinking and prose, in Claude's order.
-   *  Earlier segments went to the log as rows at each tool call. */
+  /** Native tool rows: all of the turn's thinking and prose, in Claude's
+   *  order, sent when the turn completes. The Host draws one assistant
+   *  message per step, so it shows below the tool cards. */
   | { type: 'blocks'; blocks: readonly ProseBlock[] }
   /** Claude started its first output of the turn (a thinking, text or tool
    *  block of the main thread), sent once per turn so the Host can see
@@ -302,6 +303,9 @@ interface ActiveTurn {
   rows?: NativeToolRows
   /** With `rows`: thinking and prose since the last tool call, in order. */
   segment: ProseBlock[]
+  /** A tool call or progress segment came since the last text block: the
+   *  next text starts a block of its own instead of joining it. */
+  segmentBreak?: boolean
   output: AsyncQueue<ClaudeTurnStreamEvent>
   promptUuid: ReturnType<typeof randomUUID>
   /** Every prompt this turn owns: the one that opened it, plus any steered
@@ -2299,9 +2303,11 @@ export class ClaudeSupervisor {
         if (message.parentToolUseId === undefined) {
           this.#closeTranscriptTextSegment(active)
           // Written before the sidecar record, which reads it to decide
-          // who draws the card. The prose before the call goes first, so it
-          // stays above the card.
-          this.#writeSegment(active)
+          // who draws the card. The prose before the call stays in the
+          // segment: the Host keeps one assistant message per step and draws
+          // only the last one, so a prose row written here would be hidden
+          // by the step's answer. It goes out with the final blocks instead.
+          active.segmentBreak = true
           // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion) are skipped there.
           active.rows?.call(message.toolUseId, message.toolName, message.input)
         }
@@ -2657,7 +2663,7 @@ export class ClaudeSupervisor {
       this.#emitProse(active, 'text', result.text)
     }
     await this.#upsertTranscriptText(active)
-    this.#writeSegment(active)
+    active.segmentBreak = true
     active.output.push({ type: 'segment-complete', text: active.text })
     active.sawTextDelta = false
     active.text = ''
@@ -2965,15 +2971,18 @@ export class ClaudeSupervisor {
       return
     }
     const last = active.segment.at(-1)
-    if (type === 'text' && last?.type === 'text') {
+    const joins = type === 'text' && last?.type === 'text' && active.segmentBreak !== true
+    active.segmentBreak = false
+    if (joins && last !== undefined) {
       active.segment[active.segment.length - 1] = { type, text: last.text + text }
     } else {
       active.segment.push({ type, text })
     }
   }
 
-  /** Write the segment as a row. Kept when the write fails: it then goes out
-   *  with the final blocks, so nothing Claude wrote is lost. */
+  /** Write the segment as a row, on a turn that ends without its final
+   *  blocks (failure, Stop, exit): the row is then the step's last assistant
+   *  message, which the Host draws. Kept when the write fails. */
   #writeSegment(active: ActiveTurn): void {
     if (active.rows === undefined || active.segment.length === 0) return
     if (active.rows.prose(active.segment)) active.segment.length = 0
