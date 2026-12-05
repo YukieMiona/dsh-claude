@@ -111,8 +111,11 @@ export type NormalizedSdkMessage =
     kind: 'scheduled-turn'
     commandUuid: string
     /** `foreign`: a turn the CLI started for a reason its start frame does not
-     *  name, such as a message from another Claude session (see command-started). */
-    source: 'loop_wakeup' | 'schedule_wakeup' | 'foreign'
+     *  name, such as a message from another Claude session (see command-started).
+     *  `reattached`: a turn that ran on across a Host restart, in a keeper. */
+    source: 'loop_wakeup' | 'schedule_wakeup' | 'foreign' | 'reattached'
+    /** Prompt ids the adopted DSH turn may close on (`reattached`). */
+    ownedPromptUuids?: readonly string[]
     scheduledFor?: number
   }
   | {

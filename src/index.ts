@@ -698,6 +698,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     timer.unref?.()
     return () => { clearTimeout(timer) }
   }, 'dsh-claude: restore /loop schedules')
+  // After a restart, take back the Claude processes the last run left in
+  // keepers (keeper plan, step 3), once the Host has loaded its sessions.
+  if (config.keeper === true) {
+    ctx.effect(() => {
+      const timer = setTimeout(() => {
+        void supervisor.adoptKeepers(sessionId => ensureAgent(ctx, sessionId))
+      }, LOOP_RESTORE_DELAY_MS)
+      timer.unref?.()
+      return () => { clearTimeout(timer) }
+    }, 'dsh-claude: adopt Claude processes left in keepers')
+  }
   ctx.effect(() => {
     void scheduledSends.load().then(() => { scheduledSends.start() })
     return () => { void scheduledSends.dispose() }

@@ -10,7 +10,7 @@ import {
   type SubprocessHandle,
   type SubprocessRuntime,
 } from '@deepseek-ai/dsh-subprocess'
-import { KeeperClaudeProcess, startKeeper, type KeeperLaunch } from './keeper-spawn.ts'
+import { attachRunningKeeper, KeeperClaudeProcess, startKeeper, type KeeperLaunch } from './keeper-spawn.ts'
 
 export const CLAUDE_PROCESS_GRACE_MS = 2_000
 export const CLAUDE_STDERR_TAIL_BYTES = 32 * 1024
@@ -170,7 +170,9 @@ export function createManagedClaudeSpawner(
   trustedEnv: Readonly<Record<string, string>> = {},
   /** Start Claude through a keeper, outside the Host's service (keeper plan,
    *  step 2). Undefined: the Host's subprocess runtime owns it, as before. */
-  keeper?: KeeperLaunch & { readonly sessionId: string },
+  /** `attach`: the directory of a keeper that already runs this session's
+   *  Claude (after a Host restart); the SDK's arguments are then not used. */
+  keeper?: KeeperLaunch & { readonly sessionId: string; readonly attach?: string },
 ): (options: SpawnOptions) => SpawnedProcess {
   return options => {
     if (options.command !== executablePath) {
@@ -180,7 +182,7 @@ export function createManagedClaudeSpawner(
     const env = claudeEnv(options, probe, trustedEnv)
     if (keeper !== undefined) {
       const spec = { command: executablePath, args: [...options.args], cwd, env: definedEnv(env), sessionId: keeper.sessionId }
-      const kept = new KeeperClaudeProcess(startKeeper(spec, keeper), options.signal)
+      const kept = new KeeperClaudeProcess(keeper.attach === undefined ? startKeeper(spec, keeper) : attachRunningKeeper(keeper.attach), options.signal)
       observe?.(kept, options)
       return kept
     }

@@ -57,7 +57,7 @@ import {
   type PendingWakeup,
 } from './loop-schedule.ts'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
-import type { KeeperLaunch } from './keeper-spawn.ts'
+import { detachedKeepers, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
 import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.ts'
 import type {} from '@deepseek-ai/dsh-tool-todo'
@@ -102,6 +102,8 @@ export interface ClaudeSteeringService {
  *  failure can say how it ended. A process that died for its own reasons
  *  resolves immediately; this only bounds the case where it has not died. */
 export const DISCONNECT_EXIT_WAIT_MS = 1_000
+
+const PLUGIN_UNLOADED = 'plugin unloaded'
 
 export type ClaudeSupervisorState =
   | 'starting'
@@ -390,7 +392,7 @@ interface SupervisorEntry {
   scheduleCalls: Map<string, { toolName: string; input: unknown }>
   /** Set while a turn the CLI's scheduler started waits for DSH to open a
    *  turn for it. `followupId` is the DSH message the supervisor asked for. */
-  adoption?: { followupId: string; label: string; attached: Promise<boolean>; attach: () => void }
+  adoption?: { followupId: string; label: string; attached: Promise<boolean>; attach: () => void; ownedPromptUuids?: readonly string[] }
   /** A scheduler-fired turn is running that no DSH turn draws (attaching timed
    *  out or no agent was reachable). The process is busy until its result. */
   orphanScheduledTurn?: boolean
@@ -550,6 +552,7 @@ export function slimTaskActivity(activity: ClaudeActivityInput): ClaudeActivityI
  *  CLI does not pass on the text that started it, so this says where it came
  *  from and nothing more. */
 const FOREIGN_TURN_LABEL = 'Claude Code started this turn itself, most often to answer a message from another Claude session.'
+const REATTACHED_TURN_LABEL = 'DSH restarted while Claude Code was working; this turn shows the rest of its work.'
 
 const BACKGROUND_TASK_REPORT_PROMPT = [
   '[Automatic note from the DSH host, not a message from the user.]',
@@ -889,6 +892,45 @@ export class ClaudeSupervisor {
    *  from the idle reaper). A pending wakeup gets its safety net again, which
    *  restarts the loop through its `/loop` command when nothing else fires.
    *  @param ensureAgent - the session's live agent, resumed when dormant. */
+  /** Take back the Claude processes the last Host left running in keepers.
+   *  A process that was mid-turn gets a DSH turn that shows the rest of its
+   *  work; an idle one simply serves the session's next turn. */
+  async adoptKeepers(ensureAgent: (sessionId: string) => Promise<Agent | undefined>, root?: string): Promise<void> {
+    for (const { dir, record } of detachedKeepers(root)) {
+      if (this.#disposed) return
+      const sessionId = record.sessionId
+      if (this.#entries.has(sessionId)) {
+        this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${sessionId} already runs a Claude Code process`)
+        continue
+      }
+      let agent: Agent | undefined
+      try {
+        agent = await ensureAgent(sessionId)
+      } catch (error) {
+        this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      // Not this profile's session, or gone: the keeper ends at its orphan limit.
+      if (agent === undefined || this.#disposed || this.#entries.has(sessionId)) continue
+      let entry: SupervisorEntry
+      try {
+        entry = await this.#createEntry(agent, record.model, record.thinkingMode as ClaudeThinkingMode | undefined, undefined, undefined, dir)
+        this.#entries.set(sessionId, entry)
+        await entry.sdkInitialization
+      } catch (error) {
+        this.#logger?.warn(`dsh-claude: keeper ${dir} for ${sessionId} could not be adopted: ${error instanceof Error ? error.message : String(error)}`)
+        continue
+      }
+      removeAdoptRecord(dir)
+      this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
+      this.#notifyCapacityChange()
+      if (record.midTurn) {
+        void this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'reattached', ownedPromptUuids: record.promptUuids })
+      } else if (entry.state === 'idle') {
+        this.#armIdleTimer(entry)
+      }
+    }
+  }
+
   async restoreLoops(saved: ReadonlyMap<string, SavedLoop>, ensureAgent: (sessionId: string) => Promise<Agent | undefined>): Promise<void> {
     for (const [sessionId, entry] of saved) {
       if (this.#disposed) return
@@ -1085,13 +1127,13 @@ export class ClaudeSupervisor {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = undefined
     }
-    const label = message.source === 'foreign' ? FOREIGN_TURN_LABEL : scheduledTurnLabel(wakeup, onlyCronPrompt)
+    const label = message.source === 'foreign' ? FOREIGN_TURN_LABEL : message.source === 'reattached' ? REATTACHED_TURN_LABEL : scheduledTurnLabel(wakeup, onlyCronPrompt)
     const followupId = randomUUID()
     let settle: (attached: boolean) => void = () => undefined
     const attached = new Promise<boolean>(resolve => { settle = resolve })
     const timer = setTimeout(() => { settle(false) }, SCHEDULED_TURN_ADOPTION_TIMEOUT_MS)
     timer.unref?.()
-    const adoption = { followupId, label, attached, attach: () => { clearTimeout(timer); settle(true) } }
+    const adoption = { followupId, label, attached, attach: () => { clearTimeout(timer); settle(true) }, ...(message.ownedPromptUuids === undefined ? {} : { ownedPromptUuids: message.ownedPromptUuids }) }
     entry.adoption = adoption
     // A user turn already being admitted for this session draws the scheduled
     // turn itself; asking for a follow-up as well would leave an empty turn
@@ -1548,6 +1590,9 @@ export class ClaudeSupervisor {
     if (adoption !== undefined) {
       delete entry.adoption
       active.loopTurn = true
+      // A turn reattached after a restart closes on the result of the prompt
+      // the earlier Host sent.
+      for (const uuid of adoption.ownedPromptUuids ?? []) active.ownedPromptUuids.add(uuid)
       adoption.attach()
       // The CLI's scheduler already started this turn; DSH only needed a turn
       // to draw it in, so there is nothing to send.
@@ -1816,7 +1861,7 @@ export class ClaudeSupervisor {
     await Promise.allSettled([
       ...pendingAdmissions,
       ...pendingMetadata,
-      ...entries.map(entry => this.#disposeEntry(entry, 'plugin unloaded')),
+      ...entries.map(entry => this.#disposeEntry(entry, PLUGIN_UNLOADED)),
     ])
   }
 
@@ -1863,6 +1908,8 @@ export class ClaudeSupervisor {
     thinkingMode?: ClaudeThinkingMode,
     signal?: AbortSignal,
     cancellationSignal?: AbortSignal,
+    /** The directory of a keeper that already runs this session's Claude. */
+    attachKeeper?: string,
   ): Promise<SupervisorEntry> {
     const sessionId = agent.id as string
     const cwd = agentCwd(agent)
@@ -1934,7 +1981,8 @@ export class ClaudeSupervisor {
     // A model change restarts the process (see runTurn), so the environment
     // chosen here holds for every turn this process runs.
     const extraEnv = await this.#processEnv(cliModel)
-    const keeperLaunch = this.#config.keeper?.()
+    const configuredKeeper = this.#config.keeper?.()
+    const keeperLaunch = attachKeeper === undefined ? configuredKeeper : { ...configuredKeeper, attach: attachKeeper }
     if (signalAborted(signal) || signalAborted(cancellationSignal)) throw abortFailure()
     const options: ClaudeOptions = {
       pathToClaudeCodeExecutable: this.#config.executablePath,
@@ -3289,6 +3337,24 @@ export class ClaudeSupervisor {
       }
     }
     if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer)
+    // A Host that unloads leaves a keeper's Claude running, with a record the
+    // next Host adopts (keeper plan, step 3). Any other end still ends Claude.
+    if (reason === PLUGIN_UNLOADED && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null) {
+      const promptUuids = [...new Set([...(entry.active?.ownedPromptUuids ?? []), ...entry.sentPrompts])]
+      try {
+        writeAdoptRecord(entry.process.dir, {
+          sessionId: entry.sessionId,
+          model: entry.model,
+          ...(entry.thinkingMode === undefined ? {} : { thinkingMode: entry.thinkingMode }),
+          midTurn: entry.active !== undefined || entry.sentPrompts.size > 0 || entry.adoption !== undefined,
+          promptUuids,
+        })
+        entry.process.detach()
+        this.#logger?.warn(`dsh-claude: left Claude Code for ${entry.sessionId} running in keeper ${entry.process.dir}`)
+      } catch (error) {
+        this.#logger?.warn(`dsh-claude: could not leave Claude Code for ${entry.sessionId} running: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     entry.state = 'disposed'
     this.#hostJobs?.abandon(entry.sessionId)
     entry.input.discard(abortFailure())

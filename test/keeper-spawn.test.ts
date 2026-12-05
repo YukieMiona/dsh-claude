@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
-import { KeeperClaudeProcess, startKeeper } from '../src/keeper-spawn.ts'
+import { KEEPER_ORPHAN_MS, KeeperClaudeProcess, startKeeper } from '../src/keeper-spawn.ts'
 import { createManagedClaudeSpawner } from '../src/spawn.ts'
 
 const ENTRY = join(import.meta.dirname, '..', 'src', 'keeper.ts')
@@ -132,7 +132,7 @@ describe('Claude through a keeper', () => {
     const started = startKeeper({ command: process.execPath, args: [script], cwd: root, env: {}, sessionId: 's1' }, { root, entry: join(root, 'idle.cjs'), scope: false, attachTimeoutMs: 1 })
     started.connection.catch(() => undefined)
     // The keeper never ran (no entry), so the spec is still there to read.
-    expect(JSON.parse(readFileSync(join(started.dir, 'spec.json'), 'utf8'))).toMatchObject({ orphanMs: 60_000 })
+    expect(JSON.parse(readFileSync(join(started.dir, 'spec.json'), 'utf8'))).toMatchObject({ orphanMs: KEEPER_ORPHAN_MS })
   })
 
   it('stops a keeper that starts but never answers', async () => {
