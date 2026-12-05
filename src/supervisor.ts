@@ -2332,7 +2332,7 @@ export class ClaudeSupervisor {
         return
       case 'tool-result': {
         active.openCalls.delete(message.toolUseId)
-        if (message.parentToolUseId === undefined) active.rows?.result(message.toolUseId, message.output, message.isError)
+        if (message.parentToolUseId === undefined) active.rows?.result(message.toolUseId, message.content ?? message.output, message.isError)
         this.#disarmAutoBackground(active, message.toolUseId)
         if (entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)) {
           await this.#writeTodos(active, entry.taskBoard.todos())
