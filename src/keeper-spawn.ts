@@ -173,7 +173,7 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Keepers an unloaded Host left running for this one, oldest first. A keeper
+/** Keepers an unloaded Host left running for this one, newest first. A keeper
  *  whose Claude has exited, or that left no record, is not listed: the first
  *  ends on its own, the second at its orphan limit. */
 export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord; readonly startedAt: number }> {
@@ -196,7 +196,10 @@ export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly di
     }
     if (isAdoptRecord(record)) found.push({ dir, record, startedAt: info.startedAt })
   }
-  return found.sort((left, right) => left.startedAt - right.startedAt)
+  // Newest first: when one session left two keepers (a second CLI started
+  // before adoption), the newer holds its latest state; the older ends at
+  // its orphan limit.
+  return found.sort((left, right) => right.startedAt - left.startedAt)
 }
 
 /** Line types the SDK's Query.readMessages handles itself and never yields
