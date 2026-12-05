@@ -1,12 +1,12 @@
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { attachKeeper, keeperSocketPath, writeKeeperSpec, type KeeperConnection } from './keeper-client.ts'
+import { attachKeeper, keeperSocketPath, readKeeperInfo, writeKeeperSpec, type KeeperConnection } from './keeper-client.ts'
 import type { KeeperSpec } from './keeper.ts'
 import type { ClaudeProcess } from './spawn.ts'
 
@@ -18,10 +18,10 @@ import type { ClaudeProcess } from './spawn.ts'
 
 /** How long a new keeper has to listen and answer the hello. */
 export const KEEPER_ATTACH_TIMEOUT_MS = 10_000
-/** Nobody attached and Claude silent this long: the keeper ends Claude. Step 2
- *  has no reattach, so a Host that died without unloading (crash, OOM, SIGKILL)
- *  must not leave Claude running in its own scope. Step 3 raises it. */
-export const KEEPER_ORPHAN_MS = 60_000
+/** Nobody attached and Claude silent this long: the keeper ends Claude. Longer
+ *  than a Host restart, so the next Host can attach again; short enough that a
+ *  Host that never comes back does not leave Claude running for long. */
+export const KEEPER_ORPHAN_MS = 10 * 60_000
 /** The stderr kept for the failure message, as for a Host-owned process. */
 const STDERR_TAIL_CHARS = 32 * 1024
 
@@ -121,6 +121,80 @@ export function startKeeper(
   return { dir, connection }
 }
 
+/** Attach to a keeper that is already running (after a Host restart). */
+export function attachRunningKeeper(dir: string, timeoutMs = KEEPER_ATTACH_TIMEOUT_MS): { readonly dir: string; readonly connection: Promise<KeeperConnection> } {
+  return { dir, connection: attachKeeper(keeperSocketPath(dir, {}), timeoutMs, dir) }
+}
+
+/** What an unloading Host leaves for the next one, in the keeper's directory. */
+export interface KeeperAdoptRecord {
+  /** The DSH session. */
+  readonly sessionId: string
+  readonly model: string
+  readonly thinkingMode?: string
+  /** A turn was running or a prompt was unanswered at the unload. */
+  readonly midTurn: boolean
+  /** Prompt ids whose result the reattached turn may close on. */
+  readonly promptUuids: readonly string[]
+}
+
+const ADOPT_FILE = 'adopt.json'
+
+export function writeAdoptRecord(dir: string, record: KeeperAdoptRecord): void {
+  const path = join(dir, ADOPT_FILE)
+  const temporary = `${path}.${String(process.pid)}.tmp`
+  writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 })
+  renameSync(temporary, path)
+}
+
+export function removeAdoptRecord(dir: string): void {
+  rmSync(join(dir, ADOPT_FILE), { force: true })
+}
+
+function isAdoptRecord(value: unknown): value is KeeperAdoptRecord {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.sessionId === 'string' && typeof record.model === 'string' && typeof record.midTurn === 'boolean'
+    && Array.isArray(record.promptUuids) && record.promptUuids.every(uuid => typeof uuid === 'string')
+    && (record.thinkingMode === undefined || typeof record.thinkingMode === 'string')
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // EPERM: it exists, under another user.
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** Keepers an unloaded Host left running for this one, oldest first. A keeper
+ *  whose Claude has exited, or that left no record, is not listed: the first
+ *  ends on its own, the second at its orphan limit. */
+export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord; readonly startedAt: number }> {
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return []
+  }
+  const found: Array<{ dir: string; record: KeeperAdoptRecord; startedAt: number }> = []
+  for (const name of names) {
+    const dir = join(root, name)
+    const info = readKeeperInfo(dir)
+    if (info === undefined || info.exit !== null || !alive(info.pid)) continue
+    let record: unknown
+    try {
+      record = JSON.parse(readFileSync(join(dir, ADOPT_FILE), 'utf8'))
+    } catch {
+      continue
+    }
+    if (isAdoptRecord(record)) found.push({ dir, record, startedAt: info.startedAt })
+  }
+  return found.sort((left, right) => left.startedAt - right.startedAt)
+}
+
 /** End a keeper the plugin never reached: its whole scope where it has one
  *  (Claude included), else the keeper itself, whose exit closes Claude's stdin. */
 function stopUnattached(id: string, scope: boolean, child: ChildProcess | undefined, log: KeeperLaunch['log']): void {
@@ -169,6 +243,7 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
   readonly dir: string
   readonly #connection: Promise<KeeperConnection>
   #killed = false
+  #detached = false
   #exited = false
   #exitCode: number | null = null
   #signalCode: NodeJS.Signals | null = null
@@ -193,7 +268,7 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
       // The SDK closes stdin to end the CLI; the keeper has no half-close, so
       // this ends Claude the way a Host-owned process ended.
       final: done => {
-        this.kill('SIGTERM')
+        if (!this.#detached) this.kill('SIGTERM')
         done()
       },
     })
@@ -245,8 +320,21 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
     return this.#signalCode
   }
 
+  /** Leave Claude running and close the connection (a Host that unloads).
+   *  Every later kill, stdin close or abort is ignored; the socket close then
+   *  reports the exit as `socket-closed`. */
+  detach(): void {
+    if (this.#exited) return
+    this.#detached = true
+    void this.#connection.then(connection => { connection.close() }, () => {})
+  }
+
+  get detached(): boolean {
+    return this.#detached
+  }
+
   kill(_signal: NodeJS.Signals): boolean {
-    if (this.#exited) return false
+    if (this.#exited || this.#detached) return false
     this.#killed = true
     void this.#connection.then(connection => { connection.kill() }, () => {})
     return true

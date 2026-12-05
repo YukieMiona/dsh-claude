@@ -1,0 +1,249 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Options, Query, SDKMessage, SDKUserMessage, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { AsyncQueue } from '../src/async-queue.ts'
+import { readKeeperInfo } from '../src/keeper-client.ts'
+import { detachedKeepers, KeeperClaudeProcess } from '../src/keeper-spawn.ts'
+import { ClaudeSidecarRepository } from '../src/sidecar.ts'
+import { ClaudeSupervisor, type ClaudeQueryFactory, type ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+
+const KEEPER = join(import.meta.dirname, '..', 'src', 'keeper.ts')
+
+/** Stands in for the CLI behind the keeper; the SDK side is FakeQuery. */
+const FAKE_CLAUDE = `
+const rl = require('node:readline').createInterface({ input: process.stdin })
+rl.on('line', () => {})
+rl.on('close', () => process.exit(0))
+process.on('SIGTERM', () => process.exit(143))
+`
+
+class FakeQuery extends AsyncQueue<SDKMessage> {
+  readonly sent: SDKUserMessage[] = []
+  readonly interrupt = vi.fn(async () => ({ still_queued: [] }))
+  readonly setPermissionMode = vi.fn(async () => undefined)
+  readonly initializationResult = vi.fn(async () => ({
+    commands: [], agents: [], output_style: 'default', available_output_styles: [], models: [], account: {},
+  }))
+  readonly supportedCommands = vi.fn(async () => [])
+  readonly getContextUsage = vi.fn(async () => ({ rawMaxTokens: 200_000, maxTokens: 200_000, model: 'claude-test' }))
+  readonly process: KeeperClaudeProcess
+
+  constructor(input: AsyncIterable<SDKUserMessage>, readonly options: Options, script: string) {
+    super()
+    // What the SDK does first: start the CLI through the plugin's spawner.
+    this.process = options.spawnClaudeCodeProcess!({
+      command: process.execPath, args: [script], cwd: '/', env: { PATH: process.env.PATH ?? '' }, signal: new AbortController().signal,
+    } as SpawnOptions) as KeeperClaudeProcess
+    void (async () => { for await (const message of input) this.sent.push(message) })()
+  }
+
+  // The SDK closes the CLI's stdin when the query closes.
+  override close(): void {
+    this.process.stdin.end()
+    super.close()
+  }
+}
+
+const roots: string[] = []
+const supervisors: ClaudeSupervisor[] = []
+
+afterEach(async () => {
+  for (const supervisor of supervisors.splice(0)) await supervisor.dispose()
+  // A detached keeper outlives its supervisor: end it through its scope-less pid.
+  for (const root of roots.splice(0)) {
+    for (const { dir } of detachedKeepers(join(root, 'keepers'))) {
+      const info = readKeeperInfo(dir)
+      if (info !== undefined) {
+        try {
+          process.kill(info.claudePid!, 'SIGKILL')
+          process.kill(info.pid, 'SIGKILL')
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function harness(root: string) {
+  const script = join(root, 'fake-claude.cjs')
+  writeFileSync(script, FAKE_CLAUDE)
+  const queries: FakeQuery[] = []
+  const create: ClaudeQueryFactory = ({ prompt, options }) => {
+    const fake = new FakeQuery(prompt as AsyncIterable<SDKUserMessage>, options, script)
+    queries.push(fake)
+    return fake as unknown as Query
+  }
+  const followups: Array<{ id: string; text: string }> = []
+  const agent = {
+    id: 'kept-session',
+    session: {
+      header: { cwd: '/workspace' },
+      snapshotEvents: () => Object.freeze([{ type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 }, { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 }]),
+      append: async (type: string, data: unknown) => ({ type, data, seq: 2, time: Date.now() }),
+    },
+    ctx: { tools: { register: () => () => undefined } },
+    followup: vi.fn((message: { id: string; content: Array<{ text: string }> }) => {
+      followups.push({ id: message.id, text: message.content[0]!.text })
+    }),
+  } as unknown as Agent
+  const warnings: string[] = []
+  const supervisor = new ClaudeSupervisor({
+    runtime: { spawn: () => { throw new Error('the keeper path must not use the Host runtime') } },
+    approval: { request: async () => 'allowed-once' },
+    userQuestions: { ask: async () => ({ answers: [] }) },
+    config: {
+      executablePath: process.execPath, idleTimeoutMs: 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin',
+      keeper: () => ({ root: join(root, 'keepers'), entry: KEEPER, scope: false }),
+    },
+    queryFactory: create,
+    sidecar: new ClaudeSidecarRepository({ root: join(root, 'sidecar') }),
+    resolveAgent: id => (id === 'kept-session' ? agent : undefined),
+    logger: { warn: message => { warnings.push(message) } },
+  })
+  supervisors.push(supervisor)
+  return { supervisor, queries, agent, followups, warnings }
+}
+
+function fixtureRoot(): string {
+  // Short: the keeper's socket path must stay under the unix limit.
+  const root = join(tmpdir(), `dshc-a-${randomUUID().slice(0, 8)}`)
+  mkdirSync(root, { mode: 0o700 })
+  roots.push(root)
+  mkdirSync(join(root, 'keepers'), { mode: 0o700 })
+  return root
+}
+
+const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out')
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}
+
+const init = { type: 'system', subtype: 'init', session_id: 'claude-1', claude_code_version: '2.1.337', cwd: '/workspace', capabilities: ['msg_lifecycle_v1'] } as unknown as SDKMessage
+const result = (text: string, promptUuid: string) => ({
+  type: 'result', subtype: 'success', session_id: 'claude-1', result: text, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, user_message_uuid: promptUuid,
+}) as unknown as SDKMessage
+
+async function drain(stream: AsyncIterable<ClaudeTurnStreamEvent>): Promise<ClaudeTurnStreamEvent[]> {
+  const events: ClaudeTurnStreamEvent[] = []
+  for await (const event of stream) events.push(event)
+  return events
+}
+
+describe('Claude across a Host restart', { timeout: 20_000 }, () => {
+  it('leaves a mid-turn Claude running on unload and records the turn for the next Host', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    const kept = first.queries[0]!.process
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    expect(kept.detached).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    const left = detachedKeepers(join(root, 'keepers'))
+    expect(left).toHaveLength(1)
+    expect(left[0]!.record).toMatchObject({ sessionId: 'kept-session', model: 'default', midTurn: true })
+    expect(left[0]!.record.promptUuids).toContain(promptUuid)
+    expect(readKeeperInfo(left[0]!.dir)).toMatchObject({ exit: null })
+  })
+
+  it('ends Claude on any other end, such as a session reset', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const kept = first.queries[0]!.process
+    await first.supervisor.disposeSession('kept-session')
+    await drain(await turn).catch(() => undefined)
+    await kept.waitForExit(AbortSignal.timeout(8_000))
+    expect(kept.detached).toBe(false)
+    // Ended by SIGTERM: exit 143 once the stand-in set its handler, the signal before.
+    expect(kept.exitCode === 143 || kept.signalCode === 'SIGTERM').toBe(true)
+    expect(detachedKeepers(join(root, 'keepers'))).toEqual([])
+  })
+
+  it('adopts the kept Claude after a restart and closes the reattached turn on the old prompt', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    await until(() => readKeeperInfo(first.queries[0]!.process.dir) !== undefined)
+    const claudePid = readKeeperInfo(first.queries[0]!.process.dir)!.claudePid
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async id => (id === 'kept-session' ? second.agent : undefined), join(root, 'keepers'))
+    expect(second.queries).toHaveLength(1)
+    const adopted = second.queries[0]!.process
+    expect(adopted.dir).toBe(first.queries[0]!.process.dir)
+    // The same Claude, reached through the same keeper.
+    expect(readKeeperInfo(adopted.dir)!.claudePid).toBe(claudePid)
+    expect(detachedKeepers(join(root, 'keepers'))).toEqual([])
+
+    await until(() => second.followups.length === 1)
+    expect(second.followups[0]!.text).toMatch(/DSH restarted while Claude Code was working/)
+    const shown = second.supervisor.runTurn({ agent: second.agent, prompt: second.followups[0]!.text, messageId: second.followups[0]!.id, model: 'default' })
+    const events = drain(await shown)
+    second.queries[0]!.push(init)
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    const output = await events
+    expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'done after the restart' })
+    // Nothing was sent: the CLI was already working on the earlier prompt.
+    expect(second.queries[0]!.sent).toEqual([])
+  })
+
+  it('adopts an idle Claude without opening a turn', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'hi', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    first.queries[0]!.push(result('hello', first.queries[0]!.sent[0]!.uuid!))
+    await drain(await turn)
+    await first.supervisor.dispose()
+
+    const left = detachedKeepers(join(root, 'keepers'))
+    expect(left[0]!.record.midTurn).toBe(false)
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toHaveLength(1)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(second.followups).toEqual([])
+  })
+
+  it('leaves a keeper of a session it cannot open to its orphan limit', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'hi', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async () => undefined, join(root, 'keepers'))
+    expect(second.queries).toEqual([])
+    expect(detachedKeepers(join(root, 'keepers'))).toHaveLength(1)
+  })
+})
