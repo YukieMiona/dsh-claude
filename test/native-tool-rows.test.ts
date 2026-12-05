@@ -48,6 +48,14 @@ describe('native tool rows', () => {
     expect(rows.result('toolu_1', 'again', false)).toBe(false)
   })
 
+  it('writes the text of a tool_result block list', () => {
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    rows.call('toolu_1', 'Read', { file_path: '/a' })
+    rows.result('toolu_1', [{ type: 'text', text: '1\tline one' }, { type: 'text', text: '2\tline two' }], false)
+    expect(session.rows[2]?.data.message).toMatchObject({ content: [{ type: 'text', text: '1\tline one\n2\tline two' }] })
+  })
+
   it('settles every open call as a failure', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)

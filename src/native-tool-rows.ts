@@ -227,8 +227,15 @@ function callArguments(input: unknown): string {
   }
 }
 
+/** The model-facing text of a result: a string, or the text blocks of a
+ *  tool_result block list. The structured `tool_use_result` (a Read's
+ *  `{type, file: {...}}`) is not shown to the model and would print as JSON. */
 function resultText(output: unknown): string {
   if (typeof output === 'string') return redactText(output, NATIVE_RESULT_MAX_CHARS)
+  if (Array.isArray(output) && output.length > 0 && output.every(block => typeof block === 'object' && block !== null && 'type' in block)) {
+    const texts = output.flatMap(block => (block as { type: string; text?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string' ? [(block as { text: string }).text] : [])
+    if (texts.length > 0) return redactText(texts.join('\n'), NATIVE_RESULT_MAX_CHARS)
+  }
   return safeDetail(output, NATIVE_RESULT_MAX_CHARS) ?? ''
 }
 
