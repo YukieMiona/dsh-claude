@@ -686,6 +686,7 @@ export class ClaudeSupervisor {
   readonly #logger: { warn(message: string): void } | undefined
   readonly #hostJobs: ClaudeHostJobs | undefined
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
+  readonly #hostStopping: () => boolean
   readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
   readonly #limitResetAt: (() => Promise<number | undefined>) | undefined
   readonly #processEnv: (model: string) => Promise<Record<string, string> | undefined>
@@ -728,6 +729,10 @@ export class ClaudeSupervisor {
     hostJobs?: ClaudeHostJobs
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined
+    /** Whether the Host itself is shutting down or unloading this plugin.
+     *  The Host aborts running turns before it unloads plugins, so this is
+     *  what tells that abort from a user's stop. */
+    hostStopping?: () => boolean
     /** Write a session's schedule to disk so a restart can start it again. */
     saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void
     /** When an exhausted subscription window starts again (epoch ms), from a
@@ -753,6 +758,7 @@ export class ClaudeSupervisor {
     this.#logger = dependencies.logger
     this.#hostJobs = dependencies.hostJobs
     this.#resolveAgent = dependencies.resolveAgent ?? (() => undefined)
+    this.#hostStopping = dependencies.hostStopping ?? (() => false)
     this.#saveLoop = dependencies.saveLoop
     this.#limitResetAt = dependencies.limitResetAt
     this.#dshTools = dependencies.dshTools ?? (() => undefined)
@@ -1637,7 +1643,14 @@ export class ClaudeSupervisor {
       return active.output
     }
     if (request.signal !== undefined) {
-      const abortListener = () => { void this.#startInterrupt(entry as SupervisorEntry) }
+      const abortListener = () => {
+        const kept = entry as SupervisorEntry
+        if (this.#abortedByHostStop(request.signal, kept)) {
+          void this.#leaveRunningForRestart(kept)
+          return
+        }
+        void this.#startInterrupt(kept)
+      }
       active.abortListener = abortListener
       request.signal.addEventListener('abort', abortListener, { once: true })
     }
@@ -3148,6 +3161,32 @@ export class ClaudeSupervisor {
    * in-memory turn or leak process ownership. Audit failure is best-effort. */
   async #appendSafely(active: ActiveTurn, activity: ClaudeActivityInput): Promise<void> {
     await this.#appendActivity(active, activity).catch(() => undefined)
+  }
+
+  /** The Host ends each agent with `{ kind: 'disposed' }` when it stops
+   *  (dsh-agent-loop teardown), or `{ kind: 'parent' }` for a subagent whose
+   *  parent goes with it. A user's stop is `{ kind: 'user' }`. A Claude that
+   *  runs in a keeper then stays up for the next Host, as on unload. */
+  #abortedByHostStop(signal: AbortSignal | undefined, entry: SupervisorEntry): boolean {
+    if (!(entry.process instanceof KeeperClaudeProcess) || entry.process.exitCode !== null) return false
+    const kind = (signal?.reason as { kind?: unknown } | undefined)?.kind
+    if (kind !== 'disposed' && kind !== 'parent') return false
+    try {
+      return this.#hostStopping()
+    } catch {
+      return false
+    }
+  }
+
+  /** A Host restart aborted this turn: hand the keeper on now, with the turn
+   *  and its prompts recorded, instead of interrupting Claude. Done here
+   *  rather than in dispose(): the Host may exit before it gets there. */
+  async #leaveRunningForRestart(entry: SupervisorEntry): Promise<void> {
+    if (entry.state === 'disposed') return
+    this.#logger?.warn(`dsh-claude: the Host is stopping; Claude Code for ${entry.sessionId} keeps working in its keeper`)
+    entry.active?.rows?.settle('DSH restarted; Claude Code keeps working and shows the rest after the restart')
+    if (this.#entries.get(entry.sessionId) === entry) this.#entries.delete(entry.sessionId)
+    await this.#disposeEntry(entry, PLUGIN_UNLOADED)
   }
 
   #startInterrupt(entry: SupervisorEntry): Promise<void> {
