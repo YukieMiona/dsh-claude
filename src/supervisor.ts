@@ -563,6 +563,7 @@ export function slimTaskActivity(activity: ClaudeActivityInput): ClaudeActivityI
  *  CLI does not pass on the text that started it, so this says where it came
  *  from and nothing more. */
 const FOREIGN_TURN_LABEL = 'Claude Code started this turn itself, most often to answer a message from another Claude session.'
+const TASK_REACTION_LABEL = 'A background task finished after the last turn; Claude Code is reacting to it.'
 const REATTACHED_TURN_LABEL = 'DSH restarted while Claude Code was working; this turn shows the rest of its work.'
 
 const BACKGROUND_TASK_REPORT_PROMPT = [
@@ -1180,7 +1181,7 @@ export class ClaudeSupervisor {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = undefined
     }
-    const label = message.source === 'foreign' ? FOREIGN_TURN_LABEL : message.source === 'reattached' ? REATTACHED_TURN_LABEL : scheduledTurnLabel(wakeup, onlyCronPrompt)
+    const label = message.source === 'foreign' ? FOREIGN_TURN_LABEL : message.source === 'reattached' ? REATTACHED_TURN_LABEL : message.source === 'task-reaction' ? TASK_REACTION_LABEL : scheduledTurnLabel(wakeup, onlyCronPrompt)
     const followupId = randomUUID()
     let settle: (attached: boolean) => void = () => undefined
     const attached = new Promise<boolean>(resolve => { settle = resolve })
@@ -2214,6 +2215,18 @@ export class ClaudeSupervisor {
         entry.consumedRewind = false
         await this.#sidecar.clearRewindPending(entry.sessionId)
       }
+      // A later init with no DSH turn open, none being adopted and no prompt
+      // of ours outstanding is a turn the CLI started by itself. The usual
+      // case is its reaction to a background task that ended after the turn:
+      // the CLI queues that with no uuid, so no command_lifecycle frame
+      // announces it (measured on CLI 2.1.337, 2026-12-05), and its output was
+      // dropped as turn-less. Held inline, like any adoption, so nothing the
+      // CLI sends meanwhile is lost.
+      if (!firstInitialization && entry.active === undefined && entry.adoption === undefined
+        && entry.orphanScheduledTurn !== true && entry.sentPrompts.size === 0) {
+        entry.scheduledTurnsOpen += 1
+        await this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'task-reaction' })
+      }
       return
     }
 
@@ -2331,7 +2344,9 @@ export class ClaudeSupervisor {
       // counted as queued).
       const scheduledResult = message.userMessageUuid === undefined && entry.scheduledTurnsOpen > 0
       if (scheduledResult) entry.scheduledTurnsOpen -= 1
-      if (scheduledResult && active.promptSent === true && active.phase !== 'waiting-tasks') {
+      // Unless it also names this turn's prompt: the CLI folded the prompt
+      // into the scheduled turn, and this is the only answer it will get.
+      if (scheduledResult && active.promptSent === true && active.phase !== 'waiting-tasks' && !foldedAnswer) {
         await this.#completeProgressSegment(active, message)
         return
       }
@@ -2341,7 +2356,7 @@ export class ClaudeSupervisor {
       // the user's turn empty and the real answer was dropped. This CLI names
       // the prompt every answer belongs to, so a result naming none is not
       // the answer to the prompt this turn sent.
-      if (message.userMessageUuid === undefined && entry.namesPrompts && active.promptSent === true && active.phase === 'primary') {
+      if (message.userMessageUuid === undefined && entry.namesPrompts && active.promptSent === true && active.phase === 'primary' && !foldedAnswer) {
         this.#logger?.warn(`dsh-claude: a result naming no prompt arrived while ${active.promptUuid} is unanswered in ${entry.sessionId}; shown as progress`)
         active.unattributedResult = message
         await this.#completeProgressSegment(active, message)
