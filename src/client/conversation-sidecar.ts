@@ -1,7 +1,7 @@
 import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage } from '../events.ts'
+import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage, ClaudeWorkflowProgress } from '../events.ts'
 import { API_RETRY_TITLE, PROSE_MARK, PROSE_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
@@ -49,6 +49,16 @@ export interface ClaudeTranscriptTool {
   deletions?: number
   diffs?: readonly ClaudeTranscriptDiff[]
   subcalls: readonly ClaudeSubcall[]
+  /** A Workflow call's run, from the task board: its tool result only says
+   *  that the run started, so the board is what shows it working. */
+  workflow?: ClaudeWorkflowView
+}
+
+export interface ClaudeWorkflowView extends ClaudeWorkflowProgress {
+  readonly name?: string
+  readonly status: ClaudeTaskStatus
+  readonly result?: string
+  readonly usage?: ClaudeTaskInfo['usage']
 }
 
 export interface ClaudeCompaction {
@@ -718,7 +728,39 @@ export function transcriptItemsForStep(
     emitRow(activity)
   }
   flushGroup()
+  attachWorkflows(homes, tasks)
   return items
+}
+
+/** Give each Workflow card its run from the task board, joined by the call
+ *  id the CLI puts on the run's task. The card shows the run's state rather
+ *  than its tool result, which settles at once with "launched". */
+function attachWorkflows(
+  homes: ReadonlyMap<string, { tools: ClaudeTranscriptTool[]; index: number }>,
+  tasks: readonly ClaudeTaskInfo[],
+): void {
+  for (const [toolUseId, home] of homes) {
+    const tool = home.tools[home.index]
+    if (tool?.toolName !== 'Workflow') continue
+    const task = tasks.find(candidate => candidate.toolUseId === toolUseId && candidate.taskType === 'local_workflow')
+    if (task === undefined) continue
+    const workflow: ClaudeWorkflowView = {
+      phases: task.workflow?.phases ?? [],
+      agents: task.workflow?.agents ?? [],
+      status: task.status,
+      ...(task.workflowName === undefined ? {} : { name: task.workflowName }),
+      ...(task.result === undefined ? {} : { result: task.result }),
+      ...(task.usage === undefined ? {} : { usage: task.usage }),
+    }
+    const failed = task.status === 'failed' || task.status === 'killed' || task.status === 'stopped'
+    home.tools[home.index] = {
+      ...tool,
+      workflow,
+      ...(task.workflowName === undefined ? {} : { description: task.workflowName }),
+      phase: task.status === 'running' ? 'updated' : failed ? 'failed' : 'completed',
+      ...(failed ? { isError: true } : {}),
+    }
+  }
 }
 
 interface ClaudeActivityStepState extends ClaudeActivityStepMarker {

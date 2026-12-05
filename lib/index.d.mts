@@ -189,6 +189,27 @@ interface ClaudeTaskUsage {
   toolUses?: number;
   durationMs?: number;
 }
+/** One agent of a Claude Code Workflow run, from the CLI's progress list. */
+interface ClaudeWorkflowAgent {
+  readonly index: number;
+  readonly label: string;
+  readonly phaseIndex?: number;
+  /** As the CLI names it: `running`, `done`, `failed`, ... */
+  readonly state: string;
+  readonly model?: string;
+  readonly lastToolName?: string;
+  readonly tokens?: number;
+  readonly toolCalls?: number;
+}
+/** A Workflow run's phases and agents. Each CLI progress message carries the
+ *  whole list (`workflow_progress`), so a newer one replaces an older one. */
+interface ClaudeWorkflowProgress {
+  readonly phases: readonly {
+    readonly index: number;
+    readonly title: string;
+  }[];
+  readonly agents: readonly ClaudeWorkflowAgent[];
+}
 interface ClaudeTaskInfo {
   taskId: string;
   /** The tool call that dispatched the task; joins the task to its call's input. */
@@ -204,6 +225,11 @@ interface ClaudeTaskInfo {
   usage?: ClaudeTaskUsage;
   /** True while the task runs detached (background command/subagent). */
   backgrounded?: boolean;
+  /** A Workflow run (`task_type` local_workflow): its name, its latest
+   *  progress list, and its final result once settled. */
+  workflowName?: string;
+  workflow?: ClaudeWorkflowProgress;
+  result?: string;
 }
 /** Level snapshot of one session's Claude task board, REPLACE semantics. */
 interface ClaudeTasksEvent {

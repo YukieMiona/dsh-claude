@@ -653,6 +653,36 @@ describe('Claude sidecar conversation projection', () => {
       expect(cancelled?.description).toBe('Failed to ask a question')
     })
 
+    it('draws a Workflow card from its run on the task board', () => {
+      const call: ClaudeActivityEvent = { turn: 1, step: 1, ordinal: 1, kind: 'tool-call', phase: 'started', toolUseId: 'call-1', toolName: 'Workflow', title: 'Workflow', detail: JSON.stringify({ script: 'export const meta = {}' }) }
+      const launched: ClaudeActivityEvent = { turn: 1, step: 1, ordinal: 2, kind: 'tool-result', phase: 'completed', toolUseId: 'call-1', title: 'Tool completed', detail: 'Workflow launched in background.' }
+      const task = (status: ClaudeTaskInfo['status'], result?: string): ClaudeTaskInfo => ({
+        taskId: 'w1', toolUseId: 'call-1', description: 'review', status, taskType: 'local_workflow', workflowName: 'keeper-fix-rereview',
+        workflow: {
+          phases: [{ index: 1, title: 'Review' }, { index: 2, title: 'Verify' }],
+          agents: [
+            { index: 1, label: 'review:fix', phaseIndex: 1, state: 'done', model: 'claude-fable-5-2', lastToolName: 'StructuredOutput' },
+            { index: 2, label: 'verify:135', phaseIndex: 2, state: 'running', model: 'auto/claude-opus-5-5', lastToolName: 'Read' },
+          ],
+        },
+        ...(result === undefined ? {} : { result }),
+      })
+      const card = (tasks: ClaudeTaskInfo[]) => transcriptItemsForStep([call, launched], 1, 1, tasks)
+        .flatMap(item => item.kind === 'tools' ? item.tools : [])[0]!
+      const running = card([task('running')])
+      // Running, though its tool result settled at once with "launched".
+      expect(running).toMatchObject({ phase: 'updated', description: 'keeper-fix-rereview' })
+      const markup = renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, { tool: running, t: ((key: string) => key) as never }))
+      expect(markup).toMatch(/Review.*✓ review:fix · claude-fable-5-2 · StructuredOutput.*Verify.*● verify:135 · claude-opus-5-5 · Read/s)
+      expect(markup).not.toContain('Workflow launched in background.')
+      const done = card([task('completed', '{"confirmed":[]}')])
+      expect(done.phase).toBe('completed')
+      expect(renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, { tool: done, t: ((key: string) => key) as never }))).toContain('{&quot;confirmed&quot;:[]}')
+      expect(card([task('failed')])).toMatchObject({ phase: 'failed', isError: true })
+      // No run on the board (an older session): the card stays as it was.
+      expect(card([]).workflow).toBeUndefined()
+    })
+
     it('renders the answers as question and answer pairs instead of protocol JSON', () => {
       const markup = renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, {
         tool: {

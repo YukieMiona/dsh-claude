@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import {
   query as claudeQuery,
   type EffortLevel,
@@ -27,6 +28,7 @@ import {
   type ClaudeActivityInput,
   type ClaudeTaskInfo,
   type ClaudeUsage,
+  MAX_WORKFLOW_RESULT_CHARS,
 } from './events.ts'
 import { createAutoModeEscalation, createPermissionBridge } from './permission.ts'
 import { PlanFeedbackGate } from './plan-feedback.ts'
@@ -2659,6 +2661,16 @@ export class ClaudeSupervisor {
     const usage = message.usage ?? previous?.usage
     if (usage !== undefined) next.usage = usage
     if (previous?.backgrounded === true) next.backgrounded = true
+    const workflowName = message.workflowName ?? previous?.workflowName
+    if (workflowName !== undefined) next.workflowName = workflowName
+    // Each progress message carries the whole list; one without keeps the last.
+    const workflow = message.workflow ?? previous?.workflow
+    if (workflow !== undefined) next.workflow = workflow
+    if (previous?.result !== undefined) next.result = previous.result
+    if (next.status !== 'running' && next.result === undefined && next.taskType === 'local_workflow' && message.outputFile !== undefined) {
+      const result = await workflowResult(message.outputFile)
+      if (result !== undefined) next.result = result
+    }
     entry.tasks.set(taskId, next)
     const settled = next.status !== 'running'
     if (next.status !== 'running') {
@@ -3517,4 +3529,19 @@ function outputKind(blockType: string | undefined): 'thinking' | 'text' | 'tool'
 function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: (session: never, type: never, data: never) => number }).appendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
+}
+
+/** The final result of a settled Workflow run, from the output file the CLI
+ *  names in its notification: a JSON document whose `result` is the script's
+ *  return value. Undefined when the file is missing or holds no result. */
+async function workflowResult(outputFile: string): Promise<string | undefined> {
+  try {
+    const document = JSON.parse(await readFile(outputFile, 'utf8')) as { result?: unknown }
+    const value = document.result
+    if (value === undefined || value === null) return undefined
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+    return text.length > MAX_WORKFLOW_RESULT_CHARS ? `${text.slice(0, MAX_WORKFLOW_RESULT_CHARS)}\n…` : text
+  } catch {
+    return undefined
+  }
 }

@@ -361,6 +361,31 @@ describe('Claude SDK message normalization', () => {
     expect(progress).not.toHaveProperty('description')
   })
 
+  it('reads a Workflow run: its name on start, its progress list on progress and notification', () => {
+    const progressList = [
+      { type: 'workflow_phase', index: 1, title: 'Review' },
+      { type: 'workflow_phase', index: 2, title: 'Verify' },
+      { type: 'workflow_agent', index: 1, label: 'review:fix', phaseIndex: 1, phaseTitle: 'Review', agentId: 'a1', model: 'claude-fable-5-2', state: 'done', startedAt: 1, attempt: 1, lastToolName: 'StructuredOutput', promptPreview: 'long prompt', tokens: 900, toolCalls: 7 },
+      { type: 'workflow_agent', index: 2, label: 'verify:135', phaseIndex: 2, phaseTitle: 'Verify', agentId: 'a2', model: 'auto/claude-opus-5-5', state: 'running', startedAt: 2, attempt: 1, lastToolName: 'Read', promptPreview: 'long prompt' },
+    ]
+    const [started] = normalizeSdkMessage({ type: 'system', subtype: 'task_started', task_id: 'w1', tool_use_id: 'call-1', task_type: 'local_workflow', workflow_name: 'keeper-fix-rereview', description: 'review' } as never)
+    expect(started).toMatchObject({ kind: 'subagent', workflowName: 'keeper-fix-rereview', taskType: 'local_workflow' })
+    const [progress] = normalizeSdkMessage({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', workflow_progress: progressList } as never)
+    expect(progress).toMatchObject({ workflow: {
+      phases: [{ index: 1, title: 'Review' }, { index: 2, title: 'Verify' }],
+      agents: [
+        { index: 1, label: 'review:fix', phaseIndex: 1, state: 'done', model: 'claude-fable-5-2', lastToolName: 'StructuredOutput', tokens: 900, toolCalls: 7 },
+        { index: 2, label: 'verify:135', phaseIndex: 2, state: 'running', model: 'auto/claude-opus-5-5', lastToolName: 'Read' },
+      ],
+    } })
+    // The prompt preview is not kept.
+    expect(JSON.stringify((progress as { workflow?: unknown }).workflow)).not.toContain('long prompt')
+    const [notification] = normalizeSdkMessage({ type: 'system', subtype: 'task_notification', task_id: 'w1', status: 'completed', output_file: '/x', workflow_progress: progressList } as never)
+    expect((notification as { workflow?: { agents: unknown[] } }).workflow?.agents).toHaveLength(2)
+    const [plain] = normalizeSdkMessage({ type: 'system', subtype: 'task_progress', task_id: 'w1' } as never)
+    expect(plain).not.toHaveProperty('workflow')
+  })
+
   it('preserves unknown message types as bounded-normalization inputs', () => {
     expect(normalizeSdkMessage(sdk({ type: 'future_message', value: 1 }))).toEqual([{
       kind: 'unknown',

@@ -11,7 +11,8 @@ import {
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
 import { PLAN_FEEDBACK_TITLE } from '../constants.ts'
-import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool } from './conversation-sidecar.ts'
+import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
+import type { ClaudeWorkflowAgent } from '../events.ts'
 import { transcriptItemsForStep } from './conversation-sidecar.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels, type ClaudeMarkdownLabels } from './markdown-labels.tsx'
 import { useFileMentions, type FileMentionSource } from './file-mentions.ts'
@@ -98,6 +99,8 @@ const ACTIVITY_CSS = [
   '.dsh-claude-flow-body{margin:4px 0 4px 22px;color:var(--dsw-alias-label-tertiary);font-size:14px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}',
   '.dsh-claude-flow-detail{max-height:260px;overflow:auto;margin:4px 0 4px 4px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 12%, transparent));border-radius:12px;background:var(--dsw-alias-markdown-code-block);color:var(--dsw-alias-label-primary);font:var(--dsw-font-markdown-code-block-small);white-space:pre-wrap}',
   '.dsh-claude-flow-subcalls{display:flex;flex-direction:column;gap:2px;margin:4px 0 4px 22px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:22px}',
+  '.dsh-claude-workflow-phase{color:var(--dsw-alias-label-secondary);font-weight:600}',
+  '.dsh-claude-workflow-agent{padding-left:14px}',
   '.dsh-claude-compaction{display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
   '.dsh-claude-compaction::before,.dsh-claude-compaction::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 12%, transparent))}',
   '.dsh-claude-compaction-label{flex:none;white-space:nowrap}',
@@ -120,6 +123,44 @@ export function ensureActivityCss(): void {
 export function subcallLine(subcall: ClaudeSubcall, t: Translate): string {
   const detail = subcall.description ?? subcall.summary
   return `${subcallGlyph(subcall)} ${subcall.toolName ?? t('subagent')}${detail === undefined ? '' : ` · ${detail}`}`
+}
+
+/** One agent of a Workflow run: state, label, then model and last tool. */
+export function workflowAgentLine(agent: ClaudeWorkflowAgent): string {
+  const model = agent.model?.replace(/^auto\//u, '')
+  const parts = [agent.label, model, agent.lastToolName].filter((part): part is string => part !== undefined && part.length > 0)
+  return `${workflowGlyph(agent.state)} ${parts.join(' · ')}`
+}
+
+function workflowGlyph(state: string): string {
+  if (state === 'done' || state === 'completed') return '✓'
+  if (state === 'failed' || state === 'error' || state === 'killed' || state === 'cancelled') return '×'
+  return '●'
+}
+
+/** The run's phases in order, each with its agents; agents the run did not
+ *  place in a phase come last. */
+function WorkflowRun({ workflow }: { workflow: ClaudeWorkflowView }) {
+  if (workflow.phases.length === 0 && workflow.agents.length === 0) return null
+  const phases = [...workflow.phases].sort((left, right) => left.index - right.index)
+  const placed = new Set(phases.map(phase => phase.index))
+  const agents = (phaseIndex: number | undefined) => workflow.agents
+    .filter(agent => phaseIndex === undefined ? agent.phaseIndex === undefined || !placed.has(agent.phaseIndex) : agent.phaseIndex === phaseIndex)
+    .sort((left, right) => left.index - right.index)
+  const loose = agents(undefined)
+  return (
+    <div className="dsh-claude-flow-subcalls">
+      {phases.map(phase => (
+        <div key={`phase:${String(phase.index)}`}>
+          <div className="dsh-claude-workflow-phase">{phase.title}</div>
+          {agents(phase.index).map(agent => (
+            <div key={`agent:${String(agent.index)}`} className="dsh-claude-workflow-agent">{workflowAgentLine(agent)}</div>
+          ))}
+        </div>
+      ))}
+      {loose.map(agent => <div key={`agent:${String(agent.index)}`}>{workflowAgentLine(agent)}</div>)}
+    </div>
+  )
 }
 
 function subcallGlyph(subcall: ClaudeSubcall): string {
@@ -335,6 +376,15 @@ function ToolPresentation({ tool, t }: { tool: ClaudeTranscriptTool; t: Translat
     </Section>
   }
 
+  // The script goes in as input; the result replaces the "launched" text
+  // the call returned at once.
+  if (tool.workflow !== undefined) {
+    return <>
+      <TextDetail title={t('toolInput')} value={text(input?.script) ?? (typeof inputValue === 'string' ? inputValue : undefined)} />
+      <TextDetail title={outputTitle} value={tool.workflow.result} />
+    </>
+  }
+
   if (tool.diffs !== undefined) {
     return <><DiffBlock diffs={[...tool.diffs]} labels={diffBlockLabels(t)} /><TextDetail title={outputTitle} value={typeof outputValue === 'string' ? outputValue : undefined} /></>
   }
@@ -421,6 +471,7 @@ export function ClaudeTranscriptToolItem({ tool, t, onBackground }: { tool: Clau
             ))}
           </div>
         )}
+        {tool.workflow === undefined ? null : <WorkflowRun workflow={tool.workflow} />}
         <ToolPresentation tool={tool} t={t} />
       </div>
     </details>
