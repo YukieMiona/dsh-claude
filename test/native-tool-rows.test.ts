@@ -79,6 +79,17 @@ describe('native tool rows', () => {
     expect(rows.call('toolu_2', 'Bash', {})).toBe(false)
   })
 
+  it('leaves Task, Agent, AskUserQuestion and Workflow to the plugin', () => {
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    for (const name of ['Task', 'Agent', 'AskUserQuestion', 'Workflow']) {
+      expect(rows.call(`toolu_${name}`, name, {})).toBe(false)
+      expect(rows.draws(name)).toBe(false)
+    }
+    expect(session.rows).toEqual([])
+    expect(rows.draws('Bash')).toBe(true)
+  })
+
   it('maps Claude tools to the Host card names and keeps unknown names', () => {
     expect(hostToolName('Bash')).toBe('bash')
     expect(hostToolName('MultiEdit')).toBe('edit')

@@ -43,8 +43,9 @@ export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /** Claude tools the plugin keeps drawing: a Task or Agent card nests its
- *  subagent's calls, and an AskUserQuestion card shows the answers. */
-export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'AskUserQuestion'])
+ *  subagent's calls, an AskUserQuestion card shows the answers, and the Host
+ *  has no card for a Workflow (it drew a generic row with the raw script). */
+export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'AskUserQuestion', 'Workflow'])
 
 /** The Host card name for one Claude tool. */
 export function hostToolName(name: string): string {
