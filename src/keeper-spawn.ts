@@ -147,6 +147,10 @@ export function writeAdoptRecord(dir: string, record: KeeperAdoptRecord): void {
   renameSync(temporary, path)
 }
 
+export function hasAdoptRecord(dir: string): boolean {
+  return existsSync(join(dir, ADOPT_FILE))
+}
+
 export function removeAdoptRecord(dir: string): void {
   rmSync(join(dir, ADOPT_FILE), { force: true })
 }
@@ -193,6 +197,20 @@ export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly di
     if (isAdoptRecord(record)) found.push({ dir, record, startedAt: info.startedAt })
   }
   return found.sort((left, right) => left.startedAt - right.startedAt)
+}
+
+/** Line types the SDK's Query.readMessages handles itself and never yields
+ *  (claude-agent-sdk 0.3.247). A line it cannot parse is not yielded either. */
+const SDK_INTERNAL_TYPES = new Set(['control_response', 'control_request', 'control_cancel_request', 'keep_alive', 'transcript_mirror'])
+
+function sdkYields(line: string): boolean {
+  try {
+    const value: unknown = JSON.parse(line)
+    if (typeof value !== 'object' || value === null) return false
+    return !SDK_INTERNAL_TYPES.has(String((value as { type?: unknown }).type))
+  } catch {
+    return false
+  }
 }
 
 /** End a keeper the plugin never reached: its whole scope where it has one
@@ -249,6 +267,11 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
   #signalCode: NodeJS.Signals | null = null
   #stderr = ''
   readonly #exitWaiters = new Set<() => void>()
+  /** Stdout lines written but not acknowledged, in order. `yields`: the SDK
+   *  passes the line to the plugin as a message; other lines (control traffic)
+   *  it answers itself, so nothing will report them consumed. */
+  readonly #unconsumed: Array<{ readonly n: number; readonly yields: boolean }> = []
+  #ack: ((n: number) => void) | undefined
 
   constructor(started: { readonly dir: string; readonly connection: Promise<KeeperConnection> }, signal?: AbortSignal) {
     super()
@@ -275,9 +298,13 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
     // A write that fails after the exit is already reported through 'exit'.
     this.stdin.on('error', () => {})
     started.connection.then(connection => {
+      this.#ack = n => { connection.ack(n) }
+      // A line is acknowledged only once the plugin has handled its message:
+      // a Host that unloads before that leaves it for the next one to replay.
       connection.onOut((line, n) => {
         this.stdout.write(`${line}\n`)
-        connection.ack(n)
+        this.#unconsumed.push({ n, yields: sdkYields(line) })
+        this.#settle(false)
       })
       connection.onErr(line => {
         this.#stderr = `${this.#stderr}${line}\n`.slice(-STDERR_TAIL_CHARS)
@@ -293,6 +320,27 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
       if (signal.aborted) this.kill('SIGTERM')
       else signal.addEventListener('abort', () => { this.kill('SIGTERM') }, { once: true })
     }
+  }
+
+  /** Called by the supervisor after it handled one SDK message. */
+  consumed(): void {
+    this.#settle(true)
+  }
+
+  #settle(oneMessage: boolean): void {
+    if (this.#detached) return
+    let through: number | undefined
+    let take = oneMessage
+    while (this.#unconsumed.length > 0) {
+      const head = this.#unconsumed[0]!
+      if (head.yields) {
+        if (!take) break
+        take = false
+      }
+      this.#unconsumed.shift()
+      through = head.n
+    }
+    if (through !== undefined) this.#ack?.(through)
   }
 
   #finish(code: number | null, signalName: string | null): void {

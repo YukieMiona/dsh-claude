@@ -99,6 +99,8 @@ export interface ClaudeProcess extends SpawnedProcess {
   /** Resolves once the process has exited; rejects when `signal` aborts first. */
   waitForExit(signal: AbortSignal): Promise<void>
   stderrTail(): string
+  /** The SDK yielded one more stdout message and the plugin handled it. */
+  consumed?(): void
 }
 
 export class ManagedClaudeProcess extends EventEmitter implements ClaudeProcess {

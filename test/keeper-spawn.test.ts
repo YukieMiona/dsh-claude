@@ -15,6 +15,7 @@ const rl = require('node:readline').createInterface({ input: process.stdin })
 rl.on('line', line => {
   if (line === 'env') { process.stdout.write('env:' + (process.env.DSHC_PROBE ?? '') + '\\n'); return }
   if (line === 'warn') { process.stderr.write('careful\\n'); return }
+  if (line.startsWith('raw ')) { process.stdout.write(line.slice(4) + '\\n'); return }
   process.stdout.write('echo:' + line + '\\n')
 })
 rl.on('close', () => process.exit(0))
@@ -157,6 +158,32 @@ describe('Claude through a keeper', () => {
     expect(() => startKeeper({ command: process.execPath, args: [script], cwd: root, env: {}, sessionId: 's1' }, { root: shared, scope: false }))
       .toThrow(/not a private directory/)
     expect(existsSync(join(shared, 'x'))).toBe(false)
+  })
+
+  it('acknowledges a message line only once the plugin consumed it, and control lines with it', async () => {
+    const kept = start()
+    const got = nextLines(kept, 3)
+    kept.stdin.write('raw {"type":"assistant"}\n')
+    kept.stdin.write('raw {"type":"control_response"}\n')
+    kept.stdin.write('raw {"type":"result"}\n')
+    await got
+    const { attachKeeper } = await import('../src/keeper-client.ts')
+    kept.consumed()
+    // The result is not consumed: a Host that unloads now leaves it to replay.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    kept.detach()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const next = await attachKeeper(join(kept.dir, 'keeper.sock'), 5_000, kept.dir)
+    try {
+      expect(next.hello.buffered).toBe(1)
+      const replay = await new Promise<string>(resolve => { next.onOut(line => { resolve(line) }) })
+      expect(replay).toBe('{"type":"result"}')
+    } finally {
+      // Detached: afterEach cannot end it through `kept`.
+      next.kill()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      next.close()
+    }
   })
 
   it('rejects a wait that its signal aborts first', async () => {

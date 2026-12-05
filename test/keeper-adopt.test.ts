@@ -211,6 +211,58 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(second.queries[0]!.sent).toEqual([])
   })
 
+  it('shows the result Claude wrote while no Host was attached in the reattached turn', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    // The replay arrives before DSH opens the turn to draw it in.
+    second.queries[0]!.push(init)
+    second.queries[0]!.push(result('finished while DSH was down', promptUuid))
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await until(() => second.followups.length === 1)
+    const shown = await drain(await second.supervisor.runTurn({ agent: second.agent, prompt: second.followups[0]!.text, messageId: second.followups[0]!.id, model: 'default' }))
+    expect(shown.at(-1)).toMatchObject({ type: 'complete', text: 'finished while DSH was down' })
+  })
+
+  it('lets a user turn that comes before the adoption pass take the kept Claude over', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const oldUuid = first.queries[0]!.sent[0]!.uuid!
+    const dir = first.queries[0]!.process.dir
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    const userTurn = second.supervisor.runTurn({ agent: second.agent, prompt: 'and now this', model: 'default' })
+    await until(() => second.queries.length === 1)
+    expect(second.queries[0]!.process.dir).toBe(dir)
+    expect(detachedKeepers(join(root, 'keepers'))).toEqual([])
+    await until(() => second.queries[0]!.sent.length === 1)
+    const newUuid = second.queries[0]!.sent[0]!.uuid!
+    const events = drain(await userTurn)
+    second.queries[0]!.push(init)
+    second.queries[0]!.push(result('the old answer', oldUuid))
+    second.queries[0]!.push(result('the new answer', newUuid))
+    const output = await events
+    expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'the new answer' })
+    // The adoption pass that runs later finds nothing left to take.
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toHaveLength(1)
+  })
+
   it('adopts an idle Claude without opening a turn', async () => {
     const root = fixtureRoot()
     const first = harness(root)

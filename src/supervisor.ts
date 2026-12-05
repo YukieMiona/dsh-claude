@@ -57,7 +57,7 @@ import {
   type PendingWakeup,
 } from './loop-schedule.ts'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
-import { detachedKeepers, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
+import { detachedKeepers, hasAdoptRecord, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
 import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.ts'
 import type {} from '@deepseek-ai/dsh-tool-todo'
@@ -396,6 +396,10 @@ interface SupervisorEntry {
   /** A scheduler-fired turn is running that no DSH turn draws (attaching timed
    *  out or no agent was reachable). The process is busy until its result. */
   orphanScheduledTurn?: boolean
+  /** An adopted keeper replays what Claude wrote while no Host was attached.
+   *  The pump waits here until a DSH turn can show it (keeper plan, step 3). */
+  pumpHold?: Promise<void>
+  releasePump?: () => void
   /** Scheduler-fired turns that have started and not yet reported a result.
    *  Their results name no user message, which is the only way to tell them
    *  from the answer to a prompt this plugin sent. */
@@ -899,10 +903,6 @@ export class ClaudeSupervisor {
     for (const { dir, record } of detachedKeepers(root)) {
       if (this.#disposed) return
       const sessionId = record.sessionId
-      if (this.#entries.has(sessionId)) {
-        this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${sessionId} already runs a Claude Code process`)
-        continue
-      }
       let agent: Agent | undefined
       try {
         agent = await ensureAgent(sessionId)
@@ -910,24 +910,64 @@ export class ClaudeSupervisor {
         this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${error instanceof Error ? error.message : String(error)}`)
       }
       // Not this profile's session, or gone: the keeper ends at its orphan limit.
-      if (agent === undefined || this.#disposed || this.#entries.has(sessionId)) continue
-      let entry: SupervisorEntry
+      if (agent === undefined) continue
+      // Through the admission gate, as a user turn: the two must not both
+      // start a process for one session, and the process limit holds.
+      const operation = this.#admissionGate.then(() => this.#adoptKeeper(agent, dir, record))
+      this.#admissionGate = operation.then(() => undefined, () => undefined)
       try {
-        entry = await this.#createEntry(agent, record.model, record.thinkingMode as ClaudeThinkingMode | undefined, undefined, undefined, dir)
-        this.#entries.set(sessionId, entry)
-        await entry.sdkInitialization
+        await operation
       } catch (error) {
         this.#logger?.warn(`dsh-claude: keeper ${dir} for ${sessionId} could not be adopted: ${error instanceof Error ? error.message : String(error)}`)
-        continue
       }
-      removeAdoptRecord(dir)
-      this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
-      this.#notifyCapacityChange()
-      if (record.midTurn) {
-        void this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'reattached', ownedPromptUuids: record.promptUuids })
-      } else if (entry.state === 'idle') {
-        this.#armIdleTimer(entry)
-      }
+    }
+  }
+
+  /** This session's keeper that the last Host left, if keepers are on. */
+  #keptFor(sessionId: string): { readonly dir: string; readonly record: KeeperAdoptRecord } | undefined {
+    const launch = this.#config.keeper?.()
+    if (launch === undefined) return undefined
+    return detachedKeepers(launch.root).find(kept => kept.record.sessionId === sessionId)
+  }
+
+  async #adoptKeeper(agent: Agent, dir: string, record: KeeperAdoptRecord): Promise<void> {
+    const sessionId = record.sessionId
+    if (this.#disposed) return
+    // A user turn took it over, or started its own process first.
+    if (!hasAdoptRecord(dir)) return
+    if (this.#entries.has(sessionId)) {
+      this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${sessionId} already runs a Claude Code process`)
+      return
+    }
+    await this.#makeRoom()
+    const entry = await this.#createEntry(agent, record.model, record.thinkingMode as ClaudeThinkingMode | undefined, undefined, undefined, dir)
+    for (const uuid of record.promptUuids) entry.sentPrompts.add(uuid)
+    this.#entries.set(sessionId, entry)
+    try {
+      await entry.sdkInitialization
+    } catch (error) {
+      if (this.#entries.get(sessionId) === entry) this.#entries.delete(sessionId)
+      await this.#disposeEntry(entry, 'keeper adoption failed')
+      throw error
+    }
+    if (this.#disposed) {
+      // dispose() took its snapshot before this entry was added: hand the
+      // keeper on again, record included.
+      this.#entries.delete(sessionId)
+      await this.#disposeEntry(entry, PLUGIN_UNLOADED)
+      return
+    }
+    removeAdoptRecord(dir)
+    this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
+    this.#notifyCapacityChange()
+    if (record.midTurn) {
+      // Not awaited: the follow-up turn needs this gate. The pump stays held
+      // until that turn attaches, so the replay is drawn in it.
+      void this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'reattached', ownedPromptUuids: record.promptUuids })
+        .finally(() => { entry.releasePump?.() })
+    } else {
+      entry.releasePump?.()
+      if (entry.state === 'idle') this.#armIdleTimer(entry)
     }
   }
 
@@ -1409,14 +1449,25 @@ export class ClaudeSupervisor {
     if (entry === undefined) {
       await this.#makeRoom()
       await throwIfUnavailable()
+      // The last Host left this session's Claude running in a keeper and this
+      // turn came before the adoption pass: take it over here, so no second
+      // CLI resumes the same Claude session. Its old turn's result is then a
+      // late answer, shown as progress (sentPrompts).
+      const kept = this.#keptFor(sessionId)
       try {
         entry = await this.#createEntry(
           request.agent,
-          request.model ?? this.#config.defaultModel,
-          request.thinkingMode,
+          kept?.record.model ?? request.model ?? this.#config.defaultModel,
+          kept === undefined ? request.thinkingMode : kept.record.thinkingMode as ClaudeThinkingMode | undefined,
           abortDuringAdmission ? request.signal : undefined,
           cancellationSignal,
+          kept?.dir,
         )
+        if (kept !== undefined) {
+          for (const uuid of kept.record.promptUuids) entry.sentPrompts.add(uuid)
+          removeAdoptRecord(kept.dir)
+          this.#logger?.warn(`dsh-claude: a turn in ${sessionId} took over Claude Code from keeper ${kept.dir}`)
+        }
       } catch (error) {
         await throwIfUnavailable()
         throw error
@@ -1591,9 +1642,12 @@ export class ClaudeSupervisor {
       delete entry.adoption
       active.loopTurn = true
       // A turn reattached after a restart closes on the result of the prompt
-      // the earlier Host sent.
-      for (const uuid of adoption.ownedPromptUuids ?? []) active.ownedPromptUuids.add(uuid)
+      // the earlier Host sent. A user prompt that draws it instead must not:
+      // that result is then a late answer, and the prompt's own closes the turn.
+      if (request.messageId === adoption.followupId) for (const uuid of adoption.ownedPromptUuids ?? []) active.ownedPromptUuids.add(uuid)
       adoption.attach()
+      // The turn now owns what the replay answers; let the pump read it.
+      entry.releasePump?.()
       // The CLI's scheduler already started this turn; DSH only needed a turn
       // to draw it in, so there is nothing to send.
       if (request.messageId === adoption.followupId) return active.output
@@ -1601,6 +1655,7 @@ export class ClaudeSupervisor {
       // CLI queues the prompt behind it, so the scheduled turn's result lands
       // as a progress segment and the prompt's own result ends this turn.
     }
+    entry.releasePump?.()
     if (isLoopCommand(text)) {
       this.#loop(sessionId).command = text
       active.loopTurn = true
@@ -1955,6 +2010,11 @@ export class ClaudeSupervisor {
       taskSnapshotTimer: undefined,
       costReading: undefined,
     } as SupervisorEntry
+    if (attachKeeper !== undefined) {
+      let release: () => void = () => undefined
+      entry.pumpHold = new Promise<void>(resolve => { release = resolve })
+      entry.releasePump = () => { release() }
+    }
 
     const activeInteraction = async () => {
       // A scheduler-fired turn asks before DSH has attached a turn to it; wait
@@ -2058,12 +2118,16 @@ export class ClaudeSupervisor {
 
   async #pump(entry: SupervisorEntry): Promise<void> {
     try {
+      if (entry.pumpHold !== undefined) await entry.pumpHold
       for await (const sdkMessage of entry.query) {
         const chainUuid = chainEntryUuid(sdkMessage as SDKMessage)
         if (chainUuid !== undefined) entry.lastChainUuid = chainUuid
         for (const message of normalizeSdkMessage(sdkMessage as SDKMessage)) {
           await this.#handleMessage(entry, message)
         }
+        // A keeper drops a line only now: a Host that unloads mid-message
+        // leaves it for the next Host to replay.
+        entry.process?.consumed?.()
       }
       if (entry.state !== 'disposed') await this.#handleDisconnect(entry, new Error('Claude Code stream ended'))
     } catch (error) {
@@ -3337,6 +3401,7 @@ export class ClaudeSupervisor {
       }
     }
     if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer)
+    entry.releasePump?.()
     // A Host that unloads leaves a keeper's Claude running, with a record the
     // next Host adopts (keeper plan, step 3). Any other end still ends Claude.
     if (reason === PLUGIN_UNLOADED && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null) {
