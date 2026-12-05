@@ -432,6 +432,9 @@ interface KeeperLaunch {
   /** Start the keeper in its own systemd scope. Undefined: when this host can (Linux, root, systemd-run). */
   readonly scope?: boolean;
   readonly log?: (message: string) => void;
+  /** Overrides {@link KEEPER_ATTACH_TIMEOUT_MS} and {@link KEEPER_ORPHAN_MS}; for tests. */
+  readonly attachTimeoutMs?: number;
+  readonly orphanMs?: number;
 }
 //#endregion
 //#region src/host-jobs.d.ts

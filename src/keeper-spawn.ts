@@ -1,7 +1,7 @@
 import { spawn as spawnChild } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -18,6 +18,10 @@ import type { ClaudeProcess } from './spawn.ts'
 
 /** How long a new keeper has to listen and answer the hello. */
 export const KEEPER_ATTACH_TIMEOUT_MS = 10_000
+/** Nobody attached and Claude silent this long: the keeper ends Claude. Step 2
+ *  has no reattach, so a Host that died without unloading (crash, OOM, SIGKILL)
+ *  must not leave Claude running in its own scope. Step 3 raises it. */
+export const KEEPER_ORPHAN_MS = 60_000
 /** The stderr kept for the failure message, as for a Host-owned process. */
 const STDERR_TAIL_CHARS = 32 * 1024
 
@@ -30,6 +34,9 @@ export interface KeeperLaunch {
   /** Start the keeper in its own systemd scope. Undefined: when this host can (Linux, root, systemd-run). */
   readonly scope?: boolean
   readonly log?: (message: string) => void
+  /** Overrides {@link KEEPER_ATTACH_TIMEOUT_MS} and {@link KEEPER_ORPHAN_MS}; for tests. */
+  readonly attachTimeoutMs?: number
+  readonly orphanMs?: number
 }
 
 export function defaultKeeperRoot(): string {
@@ -62,14 +69,17 @@ export function processCgroup(pid: number): string | undefined {
  * keeper gets only PATH and HOME: Claude's environment travels in the spec.
  */
 export function startKeeper(
-  spec: Omit<KeeperSpec, 'sock'>,
+  spec: Omit<KeeperSpec, 'sock' | 'orphanMs'>,
   launch: KeeperLaunch = {},
 ): { readonly dir: string; readonly connection: Promise<KeeperConnection> } {
   const root = launch.root ?? defaultKeeperRoot()
   mkdirSync(root, { recursive: true, mode: 0o700 })
+  assertPrivateDir(root)
   const id = randomBytes(6).toString('hex')
   const dir = join(root, id)
-  writeKeeperSpec(dir, spec)
+  // Not recursive: the random id must be a new directory.
+  mkdirSync(dir, { mode: 0o700 })
+  writeKeeperSpec(dir, { ...spec, orphanMs: launch.orphanMs ?? KEEPER_ORPHAN_MS })
   const node = launch.node ?? process.execPath
   const entry = launch.entry ?? defaultKeeperEntry()
   const scope = launch.scope ?? canUseSystemdScope()
@@ -79,6 +89,7 @@ export function startKeeper(
   // systemd-run's own errors (no bus, a unit name in use) land here, where the
   // attach failure can quote them.
   const launchLog = openSync(join(dir, 'launch.log'), 'a', 0o600)
+  let pid: number | undefined
   try {
     const child = spawnChild(argv[0]!, argv.slice(1), {
       cwd: dir,
@@ -87,11 +98,12 @@ export function startKeeper(
       env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '/root' },
     })
     child.on('error', error => { launch.log?.(`dsh-claude: keeper ${id} did not start: ${error.message}`) })
+    pid = child.pid
     child.unref()
   } finally {
     closeSync(launchLog)
   }
-  const connection = attachKeeper(keeperSocketPath(dir, {}), KEEPER_ATTACH_TIMEOUT_MS, dir).then(
+  const connection = attachKeeper(keeperSocketPath(dir, {}), launch.attachTimeoutMs ?? KEEPER_ATTACH_TIMEOUT_MS, dir).then(
     bound => {
       const cgroup = processCgroup(bound.hello.pid)
       if (cgroup !== undefined) {
@@ -101,6 +113,8 @@ export function startKeeper(
       return bound
     },
     (error: unknown) => {
+      // A keeper that starts late already runs Claude; nothing could reach it.
+      stopUnattached(id, scope, pid, launch.log)
       const tail = errorLine(join(dir, 'launch.log'))
       throw new Error(`${error instanceof Error ? error.message : String(error)}${tail === '' ? '' : `; launch: ${tail}`}`)
     },
@@ -108,12 +122,38 @@ export function startKeeper(
   return { dir, connection }
 }
 
+/** End a keeper the plugin never reached: its whole scope where it has one
+ *  (Claude included), else the keeper itself, whose exit closes Claude's stdin. */
+function stopUnattached(id: string, scope: boolean, pid: number | undefined, log: KeeperLaunch['log']): void {
+  try {
+    if (scope) {
+      spawnChild('systemctl', ['stop', '--no-block', `dshc-keeper-${id}.scope`], { stdio: 'ignore' })
+        .on('error', error => { log?.(`dsh-claude: keeper ${id} could not be stopped: ${error.message}`) })
+        .unref()
+    } else if (pid !== undefined) {
+      process.kill(pid, 'SIGKILL')
+    }
+  } catch {
+    // Already gone.
+  }
+}
+
+/** The keeper root holds sockets and Claude's environment: it must be this
+ *  user's own directory, closed to others, and not a link. */
+function assertPrivateDir(path: string): void {
+  const stat = lstatSync(path)
+  const uid = process.getuid?.()
+  if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid) || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
+    throw new Error(`dsh-claude: keeper root ${path} is not a private directory of this user`)
+  }
+}
+
 /** The line that names the failure: Node prints a stack and its version
  *  after the error, systemd-run prints one line. */
 function errorLine(path: string): string {
   try {
     const lines = readFileSync(path, 'utf8').trim().split('\n')
-    return lines.findLast(line => /error|fail/i.test(line)) ?? lines.at(-1) ?? ''
+    return [...lines].reverse().find(line => /error|fail/i.test(line)) ?? lines.at(-1) ?? ''
   } catch {
     return ''
   }
