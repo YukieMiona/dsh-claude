@@ -3,12 +3,12 @@ import z from "@deepseek-ai/schemastery";
 import { EventEmitter } from "node:events";
 import { SubprocessRuntime } from "@deepseek-ai/dsh-subprocess";
 import { PassThrough, Writable } from "node:stream";
+import { SessionEvent } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { Agent } from "@deepseek-ai/dsh-agent";
 import { CommandDescriptor } from "@deepseek-ai/dsh-commands";
 import { ApprovalService } from "@deepseek-ai/dsh-user-approval";
 import { UserQuestionService } from "@deepseek-ai/dsh-user-questions";
-import { SessionEvent } from "@deepseek-ai/dsh-session";
 import { JobRegistry } from "@deepseek-ai/dsh-jobs";
 //#region src/command-bridge.d.ts
 /**

@@ -909,6 +909,38 @@ describe('Claude sidecar conversation projection', () => {
     ])
   })
 
+  // Live, the web client holds the marked rows back until a reload: only
+  // the records and the call rows arrive. After a reload all are there, and
+  // each block must still draw once.
+  it.each([
+    ['live, rows held back', false],
+    ['after a reload, rows present', true],
+  ])('draws prose from its plugin records: %s', async (_name, withRows) => {
+    const record = (seq: number, kind: string, text: string, toCall: number, at: number, of: number) => ({
+      type: 'plugin:dsh-claude/prose', seq, time: seq, ignorable: true, data: { turn: 1, step: 1, kind, text, toCall, at, of },
+    })
+    const row = (seq: number, content: object[], mark?: object) => ({
+      type: 'assistant/message', seq, time: seq, surfaceOp: 'append',
+      data: { turn: 1, step: 1, stream: [], message: { role: 'assistant', id: `m${seq}`, content, source: { kind: 'model', provider: 'claude', model: 'default', ...(mark === undefined ? {} : { dshClaudeProse: mark }) } } },
+    })
+    const events = [
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 2, time: 2, data: { turn: 1, step: 1 } },
+      record(3, 'reasoning', 'Need a listing.', 5, 0, 2),
+      record(4, 'text', 'Listing first.', 4, 1, 2),
+      row(5, [{ type: 'reasoning', text: 'Need a listing.' }], { at: 0, of: 2, record: true }),
+      row(6, [{ type: 'text', text: 'Listing first.' }], { at: 1, of: 2, record: true }),
+      row(7, [{ type: 'tool-call', id: 't1', name: 'bash', arguments: '{}' }]),
+      { type: 'tool/call', seq: 8, time: 8, data: { turn: 1, step: 1, callId: 't1', name: 'bash', arguments: '{}' } },
+    ].filter(event => withRows || event.type !== 'assistant/message')
+    const { chat } = await projectConversation(events as never)
+    const prose = chat.filter(node => node.kind === 'claude-prose')
+    expect(prose.map(node => [(node.data as { text: string }).text, Number(node.anchorSeq.toFixed(2))])).toEqual([
+      ['Need a listing.', 7.95],
+      ['Listing first.', 7.97],
+    ])
+  })
+
   it('publishes one marker when a Claude turn contains multiple assistant steps', async () => {
     const turnStart = { type: 'turn/start', seq: 1, time: 1, data: { turn: 2 } }
     const assistant = (seq: number, step: number, provider = 'claude') => ({
