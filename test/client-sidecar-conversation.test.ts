@@ -679,6 +679,9 @@ describe('Claude sidecar conversation projection', () => {
       expect(done.phase).toBe('completed')
       expect(renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, { tool: done, t: ((key: string) => key) as never }))).toContain('{&quot;confirmed&quot;:[]}')
       expect(card([task('failed')])).toMatchObject({ phase: 'failed', isError: true })
+      // A failed run with no result shows the CLI's reason.
+      const failed = card([{ ...task('failed'), summary: 'agent verify:135 crashed' }])
+      expect(renderToStaticMarkup(createElement(ClaudeTranscriptToolItem, { tool: failed, t: ((key: string) => key) as never }))).toContain('agent verify:135 crashed')
       // No run on the board (an older session): the card stays as it was.
       expect(card([]).workflow).toBeUndefined()
     })

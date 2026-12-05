@@ -230,3 +230,19 @@ describe('task board normalization', () => {
     expect(normalizeTasksEvent(many).tasks).toHaveLength(50)
   })
 })
+
+describe('task board cap', () => {
+  it('keeps the newest tasks and the newest Workflow runs past the cap', () => {
+    const tasks = [
+      { taskId: 'wf-old', description: 'w', status: 'completed' as const, taskType: 'local_workflow' },
+      ...Array.from({ length: 60 }, (_, index) => ({ taskId: `t${String(index)}`, description: 't', status: 'completed' as const, taskType: 'local_bash' })),
+      { taskId: 'wf-new', description: 'w', status: 'running' as const, taskType: 'local_workflow' },
+    ]
+    const kept = normalizeTasksEvent(tasks).tasks.map(task => task.taskId)
+    expect(kept).toHaveLength(50)
+    expect(kept[0]).toBe('wf-old')
+    expect(kept.at(-1)).toBe('wf-new')
+    expect(kept).toContain('t59')
+    expect(kept).not.toContain('t0')
+  })
+})

@@ -8,6 +8,7 @@ import {
   latestClaudeSessionBinding,
   latestClaudeTasks,
   normalizeActivity,
+  mergeTasksEvent,
   normalizeTasksEvent,
   redactText,
   type ClaudeActivityEvent,
@@ -540,8 +541,13 @@ export class ClaudeSidecarRepository {
   }
 
   writeTasks(sessionId: string, value: readonly ClaudeTaskInfo[]): Promise<ClaudeSidecarProjection> {
-    const normalized = normalizeTasksEvent(value)
-    return this.#update(sessionId, current => ({ ...current, tasks: normalized }), false, { kind: 'tasks', value: normalized })
+    // The board that is written depends on the stored one; the delta sent
+    // to readers is filled in once it is known.
+    const delta: { kind: 'tasks'; value: ClaudeTasksEvent } = { kind: 'tasks', value: normalizeTasksEvent(value) }
+    return this.#update(sessionId, current => {
+      delta.value = mergeTasksEvent(current.tasks, value)
+      return { ...current, tasks: delta.value }
+    }, false, delta)
   }
 
   /** Land one planned rewind: hidden ranges, surviving anchors, and the fork

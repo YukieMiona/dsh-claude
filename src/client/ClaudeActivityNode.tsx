@@ -381,7 +381,7 @@ function ToolPresentation({ tool, t }: { tool: ClaudeTranscriptTool; t: Translat
   if (tool.workflow !== undefined) {
     return <>
       <TextDetail title={t('toolInput')} value={text(input?.script) ?? (typeof inputValue === 'string' ? inputValue : undefined)} />
-      <TextDetail title={outputTitle} value={tool.workflow.result} />
+      <TextDetail title={outputTitle} value={tool.workflow.result ?? (tool.workflow.status === 'running' ? undefined : tool.workflow.summary)} />
     </>
   }
 

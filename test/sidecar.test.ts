@@ -236,6 +236,24 @@ describe('Claude sidecar repository', () => {
     expect(current.activities).toHaveLength(1)
   })
 
+  // A new Claude process starts with an empty board; the Workflow cards of
+  // an earlier process read their run from the stored one.
+  it('carries settled Workflow runs over when a new board is written, and tells readers', async () => {
+    const store = await repository()
+    const deltas: unknown[] = []
+    store.subscribe('session', delta => { deltas.push(delta) })
+    await store.writeTasks('session', [
+      { taskId: 'wf-done', description: 'review', status: 'completed', taskType: 'local_workflow', toolUseId: 'call-1', result: 'ok' },
+      { taskId: 'wf-live', description: 'audit', status: 'running', taskType: 'local_workflow', toolUseId: 'call-2' },
+      { taskId: 'bash', description: 'ls', status: 'completed', taskType: 'local_bash' },
+    ])
+    const next = await store.writeTasks('session', [{ taskId: 'agent', description: 'explore', status: 'running', taskType: 'local_agent' }])
+    // Settled run kept; a run still marked running belonged to a process that is gone.
+    expect(next.tasks?.tasks.map(task => task.taskId)).toEqual(['wf-done', 'agent'])
+    expect(next.tasks?.tasks[0]?.result).toBe('ok')
+    expect(JSON.stringify(deltas.at(-1))).toContain('"wf-done"')
+  })
+
   it('streams transcript appends to subscribers before any disk write', async () => {
     const store = await repository()
     const deltas: ClaudeSidecarDelta[] = []

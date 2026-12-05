@@ -58,6 +58,8 @@ export interface ClaudeWorkflowView extends ClaudeWorkflowProgress {
   readonly name?: string
   readonly status: ClaudeTaskStatus
   readonly result?: string
+  /** The CLI's closing line for the run: on a failure, the reason. */
+  readonly summary?: string
   readonly usage?: ClaudeTaskInfo['usage']
 }
 
@@ -750,6 +752,7 @@ function attachWorkflows(
       status: task.status,
       ...(task.workflowName === undefined ? {} : { name: task.workflowName }),
       ...(task.result === undefined ? {} : { result: task.result }),
+      ...(task.summary === undefined ? {} : { summary: task.summary }),
       ...(task.usage === undefined ? {} : { usage: task.usage }),
     }
     const failed = task.status === 'failed' || task.status === 'killed' || task.status === 'stopped'
