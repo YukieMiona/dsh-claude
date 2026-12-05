@@ -104,16 +104,6 @@ interface SavedLoop {
  *  turn a Claude session is running. That turn owns the only process that can
  *  read it into Claude at the next model step. */
 declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
-/** Which renderer draws Claude's visible output.
- *
- *  'plugin' keeps the sidecar-backed transcript this package owns (interleaved
- *  prose, grouped tool cards, activity rows). 'native' hands the same turn to
- *  DSH's own conversation renderer: thinking and prose arrive as reasoning and
- *  text blocks, and when the Host passes the load probe, root Claude tools are
- *  written as the Host's own tool rows with their announcing message
- *  (native-tool-rows.ts), so the Host draws them as its tool cards. Task,
- *  Agent and AskUserQuestion cards, and rows the Host has no card for, stay
- *  plugin-drawn. */
 type ClaudeRenderMode = 'plugin' | 'native';
 //#endregion
 //#region src/events.d.ts
@@ -496,9 +486,9 @@ type ClaudeTurnStreamEvent = {
   type: 'thinking';
   text: string;
 } |
-/** Native tool rows: all of the turn's thinking and prose, in Claude's
- *  order, sent when the turn completes. The Host draws one assistant
- *  message per step, so it shows below the tool cards. */
+/** Native tool rows: the thinking and prose after the turn's last tool
+ *  call, in Claude's order. Earlier segments went to the log as marked
+ *  rows the plugin draws between the tool cards. */
 {
   type: 'blocks';
   blocks: readonly ProseBlock[];

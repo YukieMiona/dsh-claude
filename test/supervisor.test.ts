@@ -3328,10 +3328,10 @@ describe('Claude native renderer mirroring', () => {
     ])
   })
 
-  // The Host keeps one assistant message per step and draws only the last,
-  // so prose written as a row before a tool was hidden by the answer
-  // (session 7f846501, 2026-12-05). All of it goes out as the final blocks.
-  it('sends all thinking and prose of the turn as final blocks, split at each tool', async () => {
+  // The Host keeps one assistant node per step and draws only the last
+  // message, so prose before a tool goes in as marked rows the plugin draws
+  // in place (claudeProseDefinition); the rest is the step's final blocks.
+  it('writes prose before a tool as marked rows, one per block, and the rest as final blocks', async () => {
     const transport = factory()
     const owner = fakeAgent()
     const runtime = nativeRows(transport.create)
@@ -3347,15 +3347,19 @@ describe('Claude native renderer mirroring', () => {
     query.push(result('done'))
     const events = await collect(output)
 
+    const rows = rowsOf(owner.events)
     const prose = (owner.events as Row[]).filter(event => event.type === 'assistant/message'
       && (event.data.message as { content: { type: string }[] }).content[0]?.type !== 'tool-call')
-    expect(prose).toEqual([])
+    expect(prose.map(row => (row.data.message as { content: unknown[] }).content)).toEqual([
+      [{ type: 'reasoning', text: 'Need a listing.' }],
+      [{ type: 'text', text: 'Listing first.' }],
+    ])
+    // Written in the call's batch, each with its place, right before the
+    // announcement and the call (the client anchors on that).
+    expect(prose.map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)).toEqual([{ at: 0, of: 2 }, { at: 1, of: 2 }])
+    expect(prose.map(row => row.seq)).toEqual([rows[0]!.seq - 2, rows[0]!.seq - 1])
     expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
-    expect(events).toContainEqual({ type: 'blocks', blocks: [
-      { type: 'reasoning', text: 'Need a listing.' },
-      { type: 'text', text: 'Listing first.' },
-      { type: 'text', text: 'All done.' },
-    ] })
+    expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'All done.' }] })
     await runtime.dispose()
   })
 

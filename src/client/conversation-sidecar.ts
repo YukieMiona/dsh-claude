@@ -2,7 +2,7 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage } from '../events.ts'
-import { API_RETRY_TITLE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
+import { API_RETRY_TITLE, PROSE_MARK, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
 export interface ClaudeSubcall {
@@ -85,6 +85,7 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     'claude-activity-step': ClaudeActivityStepMarker
+    'claude-prose': ClaudeProseData
   }
 }
 
@@ -771,6 +772,82 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
       data: { turn: state.turn, step: state.step },
+    }
+  },
+}
+
+/** One block of Claude's thinking or prose written before a tool call
+ *  (native tool rows, server native-tool-rows.ts `PROSE_MARK`). */
+export interface ClaudeProseData {
+  readonly kind: 'text' | 'reasoning'
+  readonly text: string
+}
+
+interface ClaudeProseState {
+  readonly anchorSeq: number
+  readonly block: ClaudeProseData
+}
+
+/** Where a prose row draws. A row written with its tool call carries its
+ *  place in that batch (`{ at, of }`): the call's seq is then known, and the
+ *  node sits just ahead of the call's card and after the Host's turn-process
+ *  control (call seq - 0.1), which the Host anchors at the first tool call. */
+function proseAnchor(seq: number, mark: unknown): number {
+  const place = mark as { at?: unknown; of?: unknown } | null
+  if (typeof place !== 'object' || place === null) return seq
+  const { at, of } = place
+  if (typeof at !== 'number' || typeof of !== 'number' || of <= 0 || at < 0 || at >= of) return seq
+  const callSeq = seq + (of - at) + 1
+  return callSeq - 0.05 + 0.04 * (at / of)
+}
+
+/** The block of a marked prose row, or undefined for any other event. */
+function proseBlockOf(event: Parameters<ConversationNodeDefinition<ClaudeProseState>['match']>[0]): ClaudeProseData | undefined {
+  if (event.type !== 'assistant/message') return undefined
+  const message = event.data.message as { source: Record<string, unknown>; content: readonly { type: string; text?: unknown }[] }
+  const mark = message.source[PROSE_MARK]
+  if ((mark !== true && (typeof mark !== 'object' || mark === null)) || !isClaudeProvider(message.source.provider as string)) return undefined
+  if ((event.data.stream as readonly unknown[] | undefined)?.length !== 0) return undefined
+  const block = message.content.length === 1 ? message.content[0] : undefined
+  if ((block?.type !== 'text' && block?.type !== 'reasoning') || typeof block.text !== 'string') return undefined
+  return { kind: block.type, text: block.text }
+}
+
+/** Claude's thinking and prose between the Host's tool cards. The Host keeps
+ *  one assistant node per step and replaces its content with each message,
+ *  so these rows are claimed (`exclusive`) and drawn in place by the plugin,
+ *  anchored at their own seq: before the tool card that follows them. */
+export const claudeProseDefinition: ConversationNodeDefinition<ClaudeProseState> = {
+  kind: 'claude-prose',
+  target: 'chat',
+  match(event) {
+    if (proseBlockOf(event) === undefined) return null
+    return { id: `prose:${event.seq}`, role: 'start', exclusive: true }
+  },
+  start(_context, match) {
+    const block = proseBlockOf(match.event)
+    if (block === undefined) throw new Error('Claude prose requires a marked assistant/message')
+    const mark = (match.event.data as { message: { source: Record<string, unknown> } }).message.source[PROSE_MARK]
+    return { anchorSeq: proseAnchor(match.event.seq, mark), block }
+  },
+  update(context) {
+    return context.state
+  },
+  buildViewNode(context): ChatConversationViewNode | null {
+    const state = context.state
+    if (state === undefined || state.block.text.trim() === '') return null
+    return {
+      key: context.key,
+      kind: 'claude-prose',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: state.anchorSeq,
+      location: context.start?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      // Prose stands outside the step runs, as a Host reply row does;
+      // thinking joins the run with the tool cards, as Host reasoning does.
+      ...(state.block.kind === 'text' ? { groupTree: 'process' as const } : {}),
+      data: state.block,
     }
   },
 }

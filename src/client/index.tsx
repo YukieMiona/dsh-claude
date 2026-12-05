@@ -15,9 +15,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import { claudeActivityStepDefinition, claudeTurnDefinition } from './conversation-sidecar.ts'
+import { claudeActivityStepDefinition, claudeProseDefinition, claudeTurnDefinition } from './conversation-sidecar.ts'
 import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeActivityTail.tsx'
-import { ClaudeActivityNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
+import { ClaudeActivityNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
 import { backgroundToolCall } from './background-task-api.ts'
 import { cachedExists, sessionFileAddress, type FileMentionSource } from './file-mentions.ts'
 import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeSettingsInjected } from './ClaudeCodeSettings.tsx'
@@ -217,6 +217,7 @@ export function apply(ctx: Context): void {
   if (uiConversation !== undefined) {
     ctx.effect(() => uiConversation.events.register(claudeTurnDefinition), 'dsh-claude: Claude turn marker')
     ctx.effect(() => uiConversation.events.register(claudeActivityStepDefinition), 'dsh-claude: Claude activity flow node')
+    ctx.effect(() => uiConversation.events.register(claudeProseDefinition), 'dsh-claude: Claude prose between tool cards')
   }
   // The transcript node is always registered. Which renderer actually draws a
   // step is decided from the step's own records, not from a Client-side copy
@@ -256,6 +257,15 @@ export function apply(ctx: Context): void {
       }
     },
   }, ClaudeActivityNode))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'claude-prose',
+    locale: namespace,
+    inject: (sessionId: string): { files?: FileMentionSource } => {
+      const files = filesFor(sessionId)
+      return files === undefined ? {} : { files }
+    },
+  }, ClaudeProseNode))
   // Host 0.1.5 has no details column: the panels are tab types of the
   // right sidebar, declared once here and opened per session below.
   const sidebarTabs = registerClaudeSidebarTabs(ctx, {

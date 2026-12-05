@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { redactText, safeDetail } from './events.ts'
+import { PROSE_MARK } from './constants.ts'
 
 /**
  * Claude Code's own tool calls written into the Host session log as the
@@ -57,6 +58,7 @@ export const NATIVE_RESULT_MAX_CHARS = 20_000
  *  would show nothing. Only very large inputs (a Write of a big file) are
  *  replaced by a short notice. */
 export const NATIVE_ARGUMENTS_MAX_CHARS = 200_000
+
 
 /** One block of Claude's prose or thinking, in the order Claude wrote it. */
 export interface ProseBlock {
@@ -118,7 +120,7 @@ export class NativeToolRows {
   }
 
   /** Announce and write one root tool call. Returns whether it was written. */
-  call(toolUseId: string, toolName: string, input: unknown): boolean {
+  call(toolUseId: string, toolName: string, input: unknown, prose: readonly ProseBlock[] = []): boolean {
     if (!this.writing || PLUGIN_DRAWN_TOOLS.has(toolName) || this.#open.has(toolUseId)) return false
     const { turn, step } = this.#cursor()
     const callId = ToolCallId(toolUseId)
@@ -128,11 +130,24 @@ export class NativeToolRows {
       content: [{ type: 'tool-call', id: callId, name, arguments: args }],
       source: this.#source,
     } as never)
+    // The prose Claude wrote before the call, one row per block, in the same
+    // batch, so the rows sit right before the call. Each carries its place
+    // (`at` of `of`): the plugin node anchors it just ahead of the call's
+    // card, after the Host's turn-process control (call seq - 0.1).
+    const blocks = prose.filter(block => block.text.trim() !== '')
+    const proseRows = blocks.map((block, at) => ['assistant/message', {
+      turn,
+      step,
+      message: createAssistantMessage({ content: [{ ...block }], source: { ...this.#source, [PROSE_MARK]: { at, of: blocks.length } } } as never),
+      stream: [],
+    }, { surfaceOp: 'append' }] as const)
     try {
-      const [, call] = this.#session.append([
+      const written = this.#session.append([
+        ...proseRows,
         ['assistant/message', { turn, step, message: announcement, stream: [] }, { surfaceOp: 'append' }],
         ['tool/call', { turn, step, callId, name, arguments: args }],
       ])
+      const call = written.at(-1)
       if (call === undefined) throw new Error('tool/call row was not written')
       this.#open.set(toolUseId, call.seq)
       this.#drawn.add(toolUseId)
@@ -151,6 +166,8 @@ export class NativeToolRows {
     if (content.length === 0) return true
     if (!this.writing) return false
     const { turn, step } = this.#cursor()
+    // Unmarked: a turn ending without its answer writes its last prose as
+    // one row, the step's last message, which the Host's own node draws.
     const message = createAssistantMessage({ content: content.map(block => ({ ...block })), source: this.#source } as never)
     try {
       this.#session.append([['assistant/message', { turn, step, message, stream: [] }, { surfaceOp: 'append' }]])
@@ -282,8 +299,7 @@ export function sampleLog(version: number): { header: unknown; rows: unknown[] }
       return push(type, JSON.parse(JSON.stringify(data)), opts)
     }),
   }, () => ({ turn: 1, step: 1 }), { provider: 'claude', model: 'probe' })
-  writer.prose([{ type: 'reasoning', text: 'Checking.' }, { type: 'text', text: 'Listing first.' }])
-  writer.call('toolu_probe_1', 'Bash', { command: 'true' })
+  writer.call('toolu_probe_1', 'Bash', { command: 'true' }, [{ type: 'reasoning', text: 'Checking.' }, { type: 'text', text: 'Listing first.' }])
   writer.result('toolu_probe_1', 'ok', false)
   writer.call('toolu_probe_2', 'Read', { file_path: '/tmp/x' })
   writer.settle('Cancelled with the turn')

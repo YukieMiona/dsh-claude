@@ -97,6 +97,10 @@ export const CLAUDE_PROMPT_REFINE_PATH = '/plugins/dsh-claude/prompts/refine'
  *  (native-tool-rows.ts), so the Host draws them as its tool cards. Task,
  *  Agent and AskUserQuestion cards, and rows the Host has no card for, stay
  *  plugin-drawn. */
+/** The `source` key that marks a native prose row the plugin draws in place,
+ *  between the Host tool cards (native-tool-rows.ts, client claudeProseDefinition). */
+export const PROSE_MARK = 'dshClaudeProse'
+
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const
 export const DEFAULT_CLAUDE_RENDER_MODE: ClaudeRenderMode = 'plugin'
