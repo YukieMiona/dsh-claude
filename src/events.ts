@@ -302,6 +302,35 @@ export interface ClaudeWorkflowProgress {
   readonly agents: readonly ClaudeWorkflowAgent[]
 }
 
+/** The mark for an agent's state, as the card and the job log show it. */
+export function workflowGlyph(state: string): string {
+  if (state === 'done' || state === 'completed') return '✓'
+  if (state === 'failed' || state === 'error' || state === 'killed' || state === 'cancelled') return '×'
+  return '●'
+}
+
+/** One log line per agent whose state is new or changed since `previous`. */
+export function workflowLogLines(previous: ClaudeWorkflowProgress | undefined, next: ClaudeWorkflowProgress): string[] {
+  const before = new Map((previous?.agents ?? []).map(agent => [agent.index, agent.state]))
+  const titles = new Map(next.phases.map(phase => [phase.index, phase.title]))
+  return next.agents
+    .filter(agent => before.get(agent.index) !== agent.state)
+    .map(agent => {
+      const phase = agent.phaseIndex === undefined ? undefined : titles.get(agent.phaseIndex)
+      const model = agent.model?.replace(/^auto\//u, '')
+      return `${workflowGlyph(agent.state)} ${phase === undefined ? '' : `${phase} / `}${agent.label}${model === undefined ? '' : ` · ${model}`}`
+    })
+}
+
+/** The job list's progress line: the newest phase with agents, and how many are done. */
+export function workflowProgressLine(progress: ClaudeWorkflowProgress): string | undefined {
+  if (progress.agents.length === 0) return undefined
+  const done = progress.agents.filter(agent => workflowGlyph(agent.state) !== '●').length
+  const newest = Math.max(...progress.agents.map(agent => agent.phaseIndex ?? -1))
+  const phase = progress.phases.find(item => item.index === newest)?.title
+  return `${phase === undefined ? '' : `${phase} · `}${String(done)}/${String(progress.agents.length)}`
+}
+
 const MAX_WORKFLOW_PHASES = 50
 const MAX_WORKFLOW_AGENTS = 300
 const MAX_WORKFLOW_LABEL_CHARS = 160

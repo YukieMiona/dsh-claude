@@ -41,6 +41,24 @@ function read(job: Started, from: number) {
 }
 
 describe('ClaudeHostJobs', () => {
+  // A Workflow run names no output file while it works; the plugin writes
+  // its job log itself, and the CLI's JSON record at the end is not read.
+  it('streams a Workflow log written before and after the job registered, and keeps it at settle', async () => {
+    const jobs = registry()
+    const mirror = new ClaudeHostJobs(() => jobs, () => undefined)
+    mirror.log('dsh-1', 'wf1', ['● Count / count:a'])
+    mirror.started('dsh-1', 'wf1', 'claude', 'review', vi.fn(async () => undefined))
+    const job = jobs.started[0]!
+    expect(read(job, 0).text).toBe('● Count / count:a\n')
+    const first = read(job, 0).nextOffset
+    mirror.log('dsh-1', 'wf1', ['✓ Count / count:a', '', '{"total":1}'])
+    expect(read(job, first).text).toBe('✓ Count / count:a\n\n{"total":1}\n')
+    const record = outputFile('wf1')
+    writeFileSync(record, '{"summary":"json record"}')
+    mirror.settled('dsh-1', 'wf1', 'completed', 'done', record)
+    expect(read(job, 0).text).not.toContain('json record')
+  })
+
   it('registers a detached task under its session and streams the output file named by the tool result', async () => {
     const jobs = registry()
     const mirror = new ClaudeHostJobs(() => jobs, () => undefined)

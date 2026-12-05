@@ -29,6 +29,8 @@ import {
   type ClaudeTaskInfo,
   type ClaudeUsage,
   MAX_WORKFLOW_RESULT_CHARS,
+  workflowLogLines,
+  workflowProgressLine,
 } from './events.ts'
 import { createAutoModeEscalation, createPermissionBridge } from './permission.ts'
 import { PlanFeedbackGate } from './plan-feedback.ts'
@@ -2671,6 +2673,10 @@ export class ClaudeSupervisor {
       const result = await workflowResult(message.outputFile)
       if (result !== undefined) next.result = result
     }
+    // The job list has no output file to read while a run works: give it a
+    // line per agent that changes state, then the result.
+    if (message.workflow !== undefined) this.#hostJobs?.log(entry.sessionId, taskId, workflowLogLines(previous?.workflow, message.workflow))
+    if (next.result !== undefined && previous?.result === undefined) this.#hostJobs?.log(entry.sessionId, taskId, ['', next.result])
     entry.tasks.set(taskId, next)
     const settled = next.status !== 'running'
     if (next.status !== 'running') {
@@ -2682,7 +2688,7 @@ export class ClaudeSupervisor {
         this.#hostJobs?.started(entry.sessionId, taskId, hostJobKind(next.taskType), hostJobLabel(next, entry.bashCommands), () => entry.query.stopTask(taskId))
       }
     } else {
-      const line = hostJobProgress(message)
+      const line = message.workflow === undefined ? hostJobProgress(message) : workflowProgressLine(message.workflow)
       if (line !== undefined) this.#hostJobs?.progress(entry.sessionId, taskId, line)
     }
     await this.#scheduleTasksSnapshot(entry, settled)

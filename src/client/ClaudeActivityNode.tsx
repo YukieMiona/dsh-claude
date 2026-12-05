@@ -12,7 +12,7 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
 import { PLAN_FEEDBACK_TITLE } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
-import type { ClaudeWorkflowAgent } from '../events.ts'
+import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
 import { transcriptItemsForStep } from './conversation-sidecar.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels, type ClaudeMarkdownLabels } from './markdown-labels.tsx'
 import { useFileMentions, type FileMentionSource } from './file-mentions.ts'
@@ -130,12 +130,6 @@ export function workflowAgentLine(agent: ClaudeWorkflowAgent): string {
   const model = agent.model?.replace(/^auto\//u, '')
   const parts = [agent.label, model, agent.lastToolName].filter((part): part is string => part !== undefined && part.length > 0)
   return `${workflowGlyph(agent.state)} ${parts.join(' · ')}`
-}
-
-function workflowGlyph(state: string): string {
-  if (state === 'done' || state === 'completed') return '✓'
-  if (state === 'failed' || state === 'error' || state === 'killed' || state === 'cancelled') return '×'
-  return '●'
 }
 
 /** The run's phases in order, each with its agents; agents the run did not
