@@ -309,12 +309,14 @@ export function workflowGlyph(state: string): string {
   return '●'
 }
 
-/** One log line per agent whose state is new or changed since `previous`. */
+/** One log line per agent that is new or whose mark changed since
+ *  `previous`. By mark, not raw state: `start` to `running` would repeat
+ *  the same line. */
 export function workflowLogLines(previous: ClaudeWorkflowProgress | undefined, next: ClaudeWorkflowProgress): string[] {
-  const before = new Map((previous?.agents ?? []).map(agent => [agent.index, agent.state]))
+  const before = new Map((previous?.agents ?? []).map(agent => [agent.index, workflowGlyph(agent.state)]))
   const titles = new Map(next.phases.map(phase => [phase.index, phase.title]))
   return next.agents
-    .filter(agent => before.get(agent.index) !== agent.state)
+    .filter(agent => before.get(agent.index) !== workflowGlyph(agent.state))
     .map(agent => {
       const phase = agent.phaseIndex === undefined ? undefined : titles.get(agent.phaseIndex)
       const model = agent.model?.replace(/^auto\//u, '')

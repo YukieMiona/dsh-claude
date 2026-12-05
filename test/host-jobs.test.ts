@@ -43,6 +43,39 @@ function read(job: Started, from: number) {
 describe('ClaudeHostJobs', () => {
   // A Workflow run names no output file while it works; the plugin writes
   // its job log itself, and the CLI's JSON record at the end is not read.
+  // Seen live 2026-12-05: task_updated (status) came before task_notification
+  // (output file), so the job closed with no output and opened empty.
+  it('waits for the notification after a bare status, and reads the file it names', async () => {
+    vi.useFakeTimers()
+    const jobs = registry()
+    const mirror = new ClaudeHostJobs(() => jobs, () => undefined)
+    mirror.started('dsh-1', 'b1', 'bash', 'sleep 45', vi.fn(async () => undefined))
+    const job = jobs.started[0]!
+    const done = vi.fn((outcome: JobOutcome) => outcome)
+    void job.hooks.done.then(done)
+    mirror.settleSoon('dsh-1', 'b1', 'killed')
+    await vi.advanceTimersByTimeAsync(HOST_JOB_SETTLE_GRACE_MS / 2)
+    expect(done).not.toHaveBeenCalled()
+    const path = outputFile('b1')
+    writeFileSync(path, '[killed]\n')
+    mirror.settled('dsh-1', 'b1', 'killed', 'stopped', path)
+    await vi.advanceTimersByTimeAsync(HOST_JOB_SETTLE_GRACE_MS)
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(read(job, 0).text).toBe('[killed]\n')
+  })
+
+  it('settles a bare status after the grace period when no notification comes', async () => {
+    vi.useFakeTimers()
+    const jobs = registry()
+    const mirror = new ClaudeHostJobs(() => jobs, () => undefined)
+    mirror.started('dsh-1', 'b2', 'bash', 'true', vi.fn(async () => undefined))
+    const done = vi.fn((outcome: JobOutcome) => outcome)
+    void jobs.started[0]!.hooks.done.then(done)
+    mirror.settleSoon('dsh-1', 'b2', 'failed', 'exit code 2')
+    await vi.advanceTimersByTimeAsync(HOST_JOB_SETTLE_GRACE_MS + 10)
+    expect(done).toHaveBeenCalledWith({ status: 'failed', detail: 'exit code: 2' })
+  })
+
   it('streams a Workflow log written before and after the job registered, and keeps it at settle', async () => {
     const jobs = registry()
     const mirror = new ClaudeHostJobs(() => jobs, () => undefined)

@@ -487,6 +487,11 @@ declare class ClaudeHostJobs {
   /** The level signal dropped the task; settle it as completed unless the
    *  notification with the real status arrives within the grace period. */
   removed(sessionId: string, taskId: string): void;
+  /** A status without the notification that follows it (`task_updated` comes
+   *  first): settle after the grace period unless the notification, which
+   *  names the output file and the result, arrives first. Settling at once
+   *  closed the job before its output was known, and it opened empty. */
+  settleSoon(sessionId: string, taskId: string, status: ClaudeHostJobStatus, summary?: string): void;
   settled(sessionId: string, taskId: string, status: ClaudeHostJobStatus, summary?: string, outputFile?: string): void;
   /** The CLI process behind these tasks is gone; nothing will report them. */
   abandon(sessionId: string): void;

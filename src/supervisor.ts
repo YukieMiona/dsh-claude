@@ -2680,7 +2680,10 @@ export class ClaudeSupervisor {
     entry.tasks.set(taskId, next)
     const settled = next.status !== 'running'
     if (next.status !== 'running') {
-      this.#hostJobs?.settled(entry.sessionId, taskId, next.status, message.summary, message.outputFile)
+      // `task_updated` brings the status a moment before the notification
+      // that names the output file (seen live 2026-12-05): wait for it.
+      if (message.outputFile === undefined) this.#hostJobs?.settleSoon(entry.sessionId, taskId, next.status, message.summary)
+      else this.#hostJobs?.settled(entry.sessionId, taskId, next.status, message.summary, message.outputFile)
     } else if (message.phase === 'started') {
       // Detached work and subagents (long-running even in the foreground) go
       // to the Host job list; a blocking Bash call stays a tool card.

@@ -258,6 +258,8 @@ describe('Workflow job lines', () => {
     expect(workflowLogLines(undefined, progress(['running']))).toEqual(['● Count / a0 · claude-haiku-5-5'])
     expect(workflowLogLines(progress(['running']), progress(['done', 'running']))).toEqual(['✓ Count / a0 · claude-haiku-5-5', '● Count / a1 · claude-haiku-5-5'])
     expect(workflowLogLines(progress(['done']), progress(['done']))).toEqual([])
+    // start -> running keeps the same mark: no repeated line.
+    expect(workflowLogLines(progress(['start']), progress(['running']))).toEqual([])
     expect(workflowProgressLine(progress(['done', 'done', 'start']))).toBe('Sum · 2/3')
   })
 })
