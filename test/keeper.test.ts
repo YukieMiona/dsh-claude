@@ -84,6 +84,7 @@ describe('keeper', () => {
     expect(await got).toEqual([['echo:a', 1], ['echo:b', 2]])
     const info = readKeeperInfo(dir)
     expect(info).toMatchObject({ sessionId: 's1', exit: null, endedBy: null })
+    expect(existsSync(join(dir, 'spec.json'))).toBe(false)
   })
 
   it('keeps Claude running across a detach and sends again what was not acknowledged', async () => {

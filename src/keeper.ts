@@ -67,7 +67,10 @@ function isKeeperSpec(value: unknown): value is KeeperSpec {
 /** The keeper body, run in the directory the plugin prepared. Exits 78 when
  *  the socket path is too long or cannot be bound. */
 export function runKeeper(dir: string): void {
-  const parsed: unknown = JSON.parse(readFileSync(join(dir, 'spec.json'), 'utf8'))
+  const specPath = join(dir, 'spec.json')
+  const parsed: unknown = JSON.parse(readFileSync(specPath, 'utf8'))
+  // The spec carries Claude's environment (gateway keys); it is read once.
+  unlinkSync(specPath)
   if (!isKeeperSpec(parsed)) throw new TypeError('spec.json is not a keeper spec')
   const spec = parsed
   const sockPath = spec.sock ?? join(dir, 'keeper.sock')

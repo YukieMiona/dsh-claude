@@ -10,6 +10,7 @@ import {
   type SubprocessHandle,
   type SubprocessRuntime,
 } from '@deepseek-ai/dsh-subprocess'
+import { KeeperClaudeProcess, startKeeper, type KeeperLaunch } from './keeper-spawn.ts'
 
 export const CLAUDE_PROCESS_GRACE_MS = 2_000
 export const CLAUDE_STDERR_TAIL_BYTES = 32 * 1024
@@ -90,7 +91,17 @@ export function hostSpawnEnv(
   return env
 }
 
-export class ManagedClaudeProcess extends EventEmitter implements SpawnedProcess {
+/** What the supervisor reads of a Claude process, whoever owns it: the Host's
+ *  subprocess runtime ({@link ManagedClaudeProcess}) or a keeper (keeper-spawn.ts). */
+export interface ClaudeProcess extends SpawnedProcess {
+  readonly exitCode: number | null
+  readonly signalCode: NodeJS.Signals | null
+  /** Resolves once the process has exited; rejects when `signal` aborts first. */
+  waitForExit(signal: AbortSignal): Promise<void>
+  stderrTail(): string
+}
+
+export class ManagedClaudeProcess extends EventEmitter implements ClaudeProcess {
   readonly stdin: Writable
   readonly stdout: Readable
   readonly handle: SubprocessHandle
@@ -137,12 +148,16 @@ export class ManagedClaudeProcess extends EventEmitter implements SpawnedProcess
     return true
   }
 
+  async waitForExit(signal: AbortSignal): Promise<void> {
+    await this.handle.waitForExit(signal)
+  }
+
   stderrTail(): string {
     return this.handle.collected.stderr?.readFrom(0).text ?? ''
   }
 }
 
-export type SpawnObserver = (process: ManagedClaudeProcess, options: SpawnOptions) => void
+export type SpawnObserver = (process: ClaudeProcess, options: SpawnOptions) => void
 
 export function createManagedClaudeSpawner(
   runtime: Pick<SubprocessRuntime, 'spawn'>,
@@ -153,14 +168,25 @@ export function createManagedClaudeSpawner(
    *  key. They are added after the scrub that keeps the Host's own secrets
    *  out of Claude Code, so a `*_TOKEN` name here still arrives. */
   trustedEnv: Readonly<Record<string, string>> = {},
+  /** Start Claude through a keeper, outside the Host's service (keeper plan,
+   *  step 2). Undefined: the Host's subprocess runtime owns it, as before. */
+  keeper?: KeeperLaunch & { readonly sessionId: string },
 ): (options: SpawnOptions) => SpawnedProcess {
   return options => {
     if (options.command !== executablePath) {
       throw new Error(`dsh-claude: SDK requested unexpected executable ${JSON.stringify(options.command)}`)
     }
+    const cwd = options.cwd ?? process.cwd()
+    const env = claudeEnv(options, probe, trustedEnv)
+    if (keeper !== undefined) {
+      const spec = { command: executablePath, args: [...options.args], cwd, env: definedEnv(env), sessionId: keeper.sessionId }
+      const kept = new KeeperClaudeProcess(startKeeper(spec, keeper), options.signal)
+      observe?.(kept, options)
+      return kept
+    }
     const handle = runtime.spawn({
       argv: [executablePath, ...options.args],
-      cwd: options.cwd ?? process.cwd(),
+      cwd,
       stdio: {
         stdin: 'pipe',
         stdout: 'pipe',
@@ -168,28 +194,38 @@ export function createManagedClaudeSpawner(
       },
       graceMs: CLAUDE_PROCESS_GRACE_MS,
       signal: options.signal,
-      // Claude Code's native Agent Teams (named in-process teammates, shared
-      // task list) are still behind this flag; the plugin renders them.
-      // The task tools (TaskCreate / TaskUpdate / TaskList / TaskGet) are off
-      // by default for every model newer than the CLI's legacy list (Opus 4.8+,
-      // Opus 5.x, Fable, Sonnet 5); they feed the Host to-do dock and the team
-      // board, so the plugin opts in. A user's own setting still wins.
-      // `hostSpawnEnv` goes last: it never overrides a caller's
-      // GIT_CONFIG_GLOBAL, and IS_SANDBOX must hold for root regardless.
-      env: appendToolPaths({
-        ...scrubClaudeSpawnEnv({
-          CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
-          CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
-          HOME: process.env.HOME || '/root',
-          USER: process.env.USER || 'root',
-          ...options.env,
-          ...hostSpawnEnv(probe, options.env),
-        }),
-        ...trustedEnv,
-      }),
+      env,
     })
     const managed = new ManagedClaudeProcess(handle)
     observe?.(managed, options)
     return managed
   }
+}
+
+function definedEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) if (value !== undefined) out[key] = value
+  return out
+}
+
+function claudeEnv(options: SpawnOptions, probe: HostSpawnProbe, trustedEnv: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+  // Claude Code's native Agent Teams (named in-process teammates, shared
+  // task list) are still behind this flag; the plugin renders them.
+  // The task tools (TaskCreate / TaskUpdate / TaskList / TaskGet) are off
+  // by default for every model newer than the CLI's legacy list (Opus 4.8+,
+  // Opus 5.x, Fable, Sonnet 5); they feed the Host to-do dock and the team
+  // board, so the plugin opts in. A user's own setting still wins.
+  // `hostSpawnEnv` goes last: it never overrides a caller's
+  // GIT_CONFIG_GLOBAL, and IS_SANDBOX must hold for root regardless.
+  return appendToolPaths({
+    ...scrubClaudeSpawnEnv({
+      CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
+      CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      HOME: process.env.HOME || '/root',
+      USER: process.env.USER || 'root',
+      ...options.env,
+      ...hostSpawnEnv(probe, options.env),
+    }),
+    ...trustedEnv,
+  })
 }

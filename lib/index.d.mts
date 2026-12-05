@@ -1,6 +1,8 @@
 import { EffortLevel, McpSdkServerConfigWithInstance, Options, Query, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import z from "@deepseek-ai/schemastery";
+import { EventEmitter } from "node:events";
 import { SubprocessRuntime } from "@deepseek-ai/dsh-subprocess";
+import { PassThrough, Writable } from "node:stream";
 import { Context } from "@deepseek-ai/cordis";
 import { Agent } from "@deepseek-ai/dsh-agent";
 import { CommandDescriptor } from "@deepseek-ai/dsh-commands";
@@ -420,6 +422,18 @@ interface NativeRowsSupport {
   readonly reason: string;
 }
 //#endregion
+//#region src/keeper-spawn.d.ts
+interface KeeperLaunch {
+  /** Where keeper directories go; one per Claude process. */
+  readonly root?: string;
+  /** `node` and the keeper entry; defaults to this Node and the keeper next to this file. */
+  readonly node?: string;
+  readonly entry?: string;
+  /** Start the keeper in its own systemd scope. Undefined: when this host can (Linux, root, systemd-run). */
+  readonly scope?: boolean;
+  readonly log?: (message: string) => void;
+}
+//#endregion
 //#region src/host-jobs.d.ts
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
@@ -475,6 +489,9 @@ interface ClaudeSupervisorConfig {
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined;
+  /** Start Claude through a keeper process outside the Host's service
+   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+  keeper?: () => KeeperLaunch | undefined;
 }
 type ClaudeTurnStreamEvent = {
   type: 'text-delta';
@@ -673,6 +690,9 @@ interface Config {
   gatewayUrl?: string;
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string;
+  /** Start each Claude process through a keeper outside the Host's service
+   *  (keeper plan, step 2). Off by default while the plan is under way. */
+  keeper?: boolean;
 }
 declare const Config: z<Config>;
 declare function mountClaudeMetadata(ctx: Context, supervisor: ClaudeSupervisor, agent: Agent, model: string, publishCommands?: (commands: readonly ClaudeCommandView[]) => void, resolveCommands?: () => ClaudeAgentCommandService | undefined,

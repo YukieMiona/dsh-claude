@@ -56,7 +56,8 @@ import {
   type LoopSchedule,
   type PendingWakeup,
 } from './loop-schedule.ts'
-import { createManagedClaudeSpawner, type ManagedClaudeProcess } from './spawn.ts'
+import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
+import type { KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
 import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.ts'
 import type {} from '@deepseek-ai/dsh-tool-todo'
@@ -124,6 +125,9 @@ export interface ClaudeSupervisorConfig {
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
+  /** Start Claude through a keeper process outside the Host's service
+   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+  keeper?: () => KeeperLaunch | undefined
 }
 
 export type ClaudeTurnStreamEvent =
@@ -364,7 +368,7 @@ interface SupervisorEntry {
   /** Official SDK initialization control request; no stdin nudge is required. */
   sdkInitialization: Promise<void>
   lifetime: AbortController
-  process: ManagedClaudeProcess | undefined
+  process: ClaudeProcess | undefined
   claudeSessionId: string | undefined
   active: ActiveTurn | undefined
   idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -573,8 +577,8 @@ function errorSummary(error: unknown): string {
  *  which is true and useless: an exit code is the CLI saying it finished, a
  *  signal is something else ending it, and `killedByPlugin` says whether that
  *  something was this plugin's own teardown. The status is captured by
- *  {@link ManagedClaudeProcess} either way — it was simply never read. */
-function exitStatus(process: ManagedClaudeProcess | undefined, reason?: string): string {
+ *  {@link ClaudeProcess} either way — it was simply never read. */
+function exitStatus(process: ClaudeProcess | undefined, reason?: string): string {
   if (process === undefined) return 'no process was running'
   const signal = process.signalCode
   const code = process.exitCode
@@ -1930,6 +1934,7 @@ export class ClaudeSupervisor {
     // A model change restarts the process (see runTurn), so the environment
     // chosen here holds for every turn this process runs.
     const extraEnv = await this.#processEnv(cliModel)
+    const keeperLaunch = this.#config.keeper?.()
     if (signalAborted(signal) || signalAborted(cancellationSignal)) throw abortFailure()
     const options: ClaudeOptions = {
       pathToClaudeCodeExecutable: this.#config.executablePath,
@@ -1967,7 +1972,7 @@ export class ClaudeSupervisor {
       abortController: lifetime,
       spawnClaudeCodeProcess: createManagedClaudeSpawner(this.#runtime, this.#config.executablePath, process => {
         entry.process = process
-      }, undefined, extraEnv),
+      }, undefined, extraEnv, keeperLaunch === undefined ? undefined : { ...keeperLaunch, sessionId: entry.sessionId }),
       ...(binding === undefined || startFresh ? {} : {
         resume: binding.claudeSessionId,
         ...(forkAt === undefined ? {} : { resumeSessionAt: forkAt }),
@@ -3203,7 +3208,7 @@ export class ClaudeSupervisor {
     // process lives costs a bounded wait rather than a wrong answer.
     const process = entry.process
     if (process !== undefined && process.exitCode === null && process.signalCode === null) {
-      await process.handle.waitForExit(AbortSignal.timeout(DISCONNECT_EXIT_WAIT_MS)).catch(() => undefined)
+      await process.waitForExit(AbortSignal.timeout(DISCONNECT_EXIT_WAIT_MS)).catch(() => undefined)
     }
     const status = exitStatus(process, entry.disposeReason)
     // Read after the wait: a crashing CLI often writes its last words on the way out.
@@ -3298,7 +3303,7 @@ export class ClaudeSupervisor {
     entry.process?.kill('SIGTERM')
     if (entry.process !== undefined) {
       try {
-        await entry.process.handle.waitForExit(AbortSignal.timeout(5_000))
+        await entry.process.waitForExit(AbortSignal.timeout(5_000))
       } catch {
         // The DSH subprocess owner still holds the tree and will finish escalation.
       }

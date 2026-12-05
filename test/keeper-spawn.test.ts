@@ -1,0 +1,152 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
+import { KeeperClaudeProcess, startKeeper } from '../src/keeper-spawn.ts'
+import { createManagedClaudeSpawner } from '../src/spawn.ts'
+
+const ENTRY = join(import.meta.dirname, '..', 'src', 'keeper.ts')
+
+/** Echoes stdin lines, reports one env variable, exits 143 on SIGTERM. */
+const FAKE_CLAUDE = `
+const rl = require('node:readline').createInterface({ input: process.stdin })
+rl.on('line', line => {
+  if (line === 'env') { process.stdout.write('env:' + (process.env.DSHC_PROBE ?? '') + '\\n'); return }
+  if (line === 'warn') { process.stderr.write('careful\\n'); return }
+  process.stdout.write('echo:' + line + '\\n')
+})
+rl.on('close', () => process.exit(0))
+process.on('SIGTERM', () => process.exit(143))
+`
+
+const roots: string[] = []
+const processes: KeeperClaudeProcess[] = []
+
+afterEach(async () => {
+  for (const kept of processes.splice(0)) {
+    kept.kill('SIGTERM')
+    await kept.waitForExit(AbortSignal.timeout(8_000)).catch(() => undefined)
+  }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function fixture(): { root: string; script: string } {
+  const root = mkdtempSync(join(tmpdir(), 'dshc-ks-'))
+  roots.push(root)
+  const script = join(root, 'fake-claude.cjs')
+  writeFileSync(script, FAKE_CLAUDE)
+  return { root, script }
+}
+
+function start(signal?: AbortSignal, entry = ENTRY): KeeperClaudeProcess {
+  const { root, script } = fixture()
+  const kept = new KeeperClaudeProcess(startKeeper(
+    { command: process.execPath, args: [script], cwd: root, env: { PATH: process.env.PATH ?? '' }, sessionId: 's1' },
+    { root, entry, scope: false },
+  ), signal)
+  processes.push(kept)
+  return kept
+}
+
+function nextLines(kept: KeeperClaudeProcess, count: number): Promise<string[]> {
+  const got: string[] = []
+  const reader = createInterface({ input: kept.stdout })
+  return new Promise(resolve => {
+    reader.on('line', line => {
+      got.push(line)
+      if (got.length === count) {
+        reader.close()
+        resolve(got)
+      }
+    })
+  })
+}
+
+describe('Claude through a keeper', () => {
+  it('takes stdin written before the keeper answers and reads stdout in order', async () => {
+    const kept = start()
+    const got = nextLines(kept, 2)
+    kept.stdin.write('one\n')
+    kept.stdin.write('two\n')
+    expect(await got).toEqual(['echo:one', 'echo:two'])
+    expect(kept.exitCode).toBeNull()
+  })
+
+  it('ends Claude on kill and reports the exit to waiters and listeners', async () => {
+    const kept = start()
+    const ready = nextLines(kept, 1)
+    kept.stdin.write('ready\n')
+    await ready
+    const exited = new Promise<[number | null, NodeJS.Signals | null]>(resolve => { kept.once('exit', (code, signal) => { resolve([code, signal]) }) })
+    expect(kept.kill('SIGTERM')).toBe(true)
+    await kept.waitForExit(AbortSignal.timeout(8_000))
+    expect(await exited).toEqual([143, null])
+    expect(kept.killed).toBe(true)
+    expect(kept.kill('SIGTERM')).toBe(false)
+  })
+
+  it('ends Claude when the SDK closes stdin', async () => {
+    const kept = start()
+    const ready = nextLines(kept, 1)
+    kept.stdin.write('ready\n')
+    await ready
+    kept.stdin.end()
+    await kept.waitForExit(AbortSignal.timeout(8_000))
+    expect(kept.exitCode).toBe(143)
+  })
+
+  it('ends Claude when the spawn signal aborts', async () => {
+    const abort = new AbortController()
+    const kept = start(abort.signal)
+    const ready = nextLines(kept, 1)
+    kept.stdin.write('ready\n')
+    await ready
+    abort.abort()
+    await kept.waitForExit(AbortSignal.timeout(8_000))
+    expect(kept.exitCode).toBe(143)
+  })
+
+  it('keeps the stderr tail for the failure message', async () => {
+    const kept = start()
+    const ready = nextLines(kept, 1)
+    kept.stdin.write('warn\n')
+    kept.stdin.write('ready\n')
+    await ready
+    expect(kept.stderrTail()).toBe('careful\n')
+  })
+
+  it('reports a keeper that never answers as an error and an exit', async () => {
+    const { root } = fixture()
+    const missing = join(root, 'no-keeper.mjs')
+    const kept = start(undefined, missing)
+    const errored = new Promise<Error>(resolve => { kept.once('error', resolve) })
+    await kept.waitForExit(AbortSignal.timeout(15_000))
+    expect(kept.exitCode).toBe(-1)
+    expect((await errored).message).toMatch(/keeper did not answer.*launch: .*no-keeper\.mjs/s)
+  }, 20_000)
+
+  it('rejects a wait that its signal aborts first', async () => {
+    const kept = start()
+    await expect(kept.waitForExit(AbortSignal.timeout(50))).rejects.toThrow()
+  })
+
+  it('is what the spawner returns when a keeper is configured, with the Claude environment in the spec', async () => {
+    const { root, script } = fixture()
+    const spawner = createManagedClaudeSpawner(
+      { spawn: () => { throw new Error('the Host runtime must not be used') } },
+      process.execPath,
+      undefined,
+      { exists: () => false, uid: 1000 },
+      { DSHC_PROBE: 'trusted' },
+      { root, entry: ENTRY, scope: false, sessionId: 's1' },
+    )
+    const kept = spawner({ command: process.execPath, args: [script], cwd: root, env: { PATH: process.env.PATH ?? '' }, signal: new AbortController().signal } as SpawnOptions)
+    expect(kept).toBeInstanceOf(KeeperClaudeProcess)
+    processes.push(kept as KeeperClaudeProcess)
+    const got = nextLines(kept as KeeperClaudeProcess, 1)
+    kept.stdin.write('env\n')
+    expect(await got).toEqual(['env:trusted'])
+  })
+})
