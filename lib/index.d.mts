@@ -479,6 +479,9 @@ declare class ClaudeHostJobs {
   /** Register one detached task; `stop` relays the Host's kill to the CLI. */
   started(sessionId: string, taskId: string, kind: ClaudeHostJobKind, label: string, stop: () => Promise<void>): void;
   progress(sessionId: string, taskId: string, line: string): void;
+  /** Append lines to a job's own log (a Workflow run has no output file
+   *  while it runs). Kept until the job registers if it has not yet. */
+  log(sessionId: string, taskId: string, lines: readonly string[]): void;
   /** Lift `<taskId>.output` paths out of a tool result. */
   noteOutput(sessionId: string, output: unknown): void;
   /** The level signal dropped the task; settle it as completed unless the

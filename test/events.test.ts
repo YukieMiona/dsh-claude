@@ -6,6 +6,8 @@ import {
   normalizeActivity,
   normalizeTasksEvent,
   redactText,
+  workflowLogLines,
+  workflowProgressLine,
   redactValue,
   safeDetail,
 } from '../src/events.ts'
@@ -244,5 +246,18 @@ describe('task board cap', () => {
     expect(kept.at(-1)).toBe('wf-new')
     expect(kept).toContain('t59')
     expect(kept).not.toContain('t0')
+  })
+})
+
+describe('Workflow job lines', () => {
+  const progress = (states: string[]) => ({
+    phases: [{ index: 1, title: 'Count' }, { index: 2, title: 'Sum' }],
+    agents: states.map((state, index) => ({ index, label: `a${String(index)}`, phaseIndex: index < 2 ? 1 : 2, state, model: 'auto/claude-haiku-5-5' })),
+  })
+  it('logs only agents that are new or changed, and counts the done ones', () => {
+    expect(workflowLogLines(undefined, progress(['running']))).toEqual(['● Count / a0 · claude-haiku-5-5'])
+    expect(workflowLogLines(progress(['running']), progress(['done', 'running']))).toEqual(['✓ Count / a0 · claude-haiku-5-5', '● Count / a1 · claude-haiku-5-5'])
+    expect(workflowLogLines(progress(['done']), progress(['done']))).toEqual([])
+    expect(workflowProgressLine(progress(['done', 'done', 'start']))).toBe('Sum · 2/3')
   })
 })

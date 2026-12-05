@@ -60,6 +60,9 @@ interface MirroredJob {
   settle: (outcome: JobOutcome) => void
   stop: () => Promise<void>
   path?: string
+  /** A job whose output this plugin writes itself (a Workflow run's agent
+   *  log): read from here instead of a file. */
+  log?: string
   readonly decoder: StringDecoder
   removal?: ReturnType<typeof setTimeout>
 }
@@ -71,6 +74,9 @@ function keyOf(sessionId: string, taskId: string): string {
 }
 
 function readOutput(job: MirroredJob, from: number): JobSourceRead {
+  // A logged job keeps its log, even once it settles with an output file:
+  // a Workflow run's file is the CLI's JSON record, not a stream.
+  if (job.log !== undefined) return { text: job.log.slice(from), nextOffset: job.log.length, lossy: false }
   const none: JobSourceRead = { text: '', nextOffset: from, lossy: false }
   if (job.path === undefined) return none
   let fd: number
@@ -110,6 +116,8 @@ export class ClaudeHostJobs {
   readonly #jobs = new Map<string, MirroredJob>()
   /** Output paths seen in tool results before the task itself registered. */
   readonly #paths = new Map<string, string>()
+  /** Log lines written before the task itself registered. */
+  readonly #logs = new Map<string, string>()
   #warned = false
 
   constructor(registry: () => Pick<JobRegistry, 'start'> | undefined, warn: (message: string) => void) {
@@ -128,6 +136,11 @@ export class ClaudeHostJobs {
     if (path !== undefined) {
       this.#paths.delete(key)
       job.path = path
+    }
+    const log = this.#logs.get(key)
+    if (log !== undefined) {
+      this.#logs.delete(key)
+      job.log = log
     }
     try {
       registry.start({
@@ -161,6 +174,17 @@ export class ClaudeHostJobs {
     this.#jobs.get(keyOf(sessionId, taskId))?.handle.updateProgress(line)
   }
 
+  /** Append lines to a job's own log (a Workflow run has no output file
+   *  while it runs). Kept until the job registers if it has not yet. */
+  log(sessionId: string, taskId: string, lines: readonly string[]): void {
+    if (lines.length === 0) return
+    const key = keyOf(sessionId, taskId)
+    const text = lines.map(line => `${line}\n`).join('')
+    const job = this.#jobs.get(key)
+    if (job !== undefined) job.log = `${job.log ?? ''}${text}`
+    else this.#logs.set(key, `${this.#logs.get(key) ?? ''}${text}`)
+  }
+
   /** Lift `<taskId>.output` paths out of a tool result. */
   noteOutput(sessionId: string, output: unknown): void {
     for (const text of strings(output)) {
@@ -187,6 +211,7 @@ export class ClaudeHostJobs {
     const key = keyOf(sessionId, taskId)
     const job = this.#jobs.get(key)
     this.#paths.delete(key)
+    this.#logs.delete(key)
     if (job === undefined) return
     this.#jobs.delete(key)
     if (job.removal !== undefined) clearTimeout(job.removal)
@@ -206,6 +231,9 @@ export class ClaudeHostJobs {
     }
     for (const key of [...this.#paths.keys()]) {
       if (key.startsWith(prefix)) this.#paths.delete(key)
+    }
+    for (const key of [...this.#logs.keys()]) {
+      if (key.startsWith(prefix)) this.#logs.delete(key)
     }
   }
 }
