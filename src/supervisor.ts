@@ -1446,6 +1446,7 @@ export class ClaudeSupervisor {
       await throwIfUnavailable()
       entry = undefined
     }
+    let tookOverMidTurn = false
     if (entry === undefined) {
       await this.#makeRoom()
       await throwIfUnavailable()
@@ -1454,6 +1455,10 @@ export class ClaudeSupervisor {
       // CLI resumes the same Claude session. Its old turn's result is then a
       // late answer, shown as progress (sentPrompts).
       const kept = this.#keptFor(sessionId)
+      // A turn the kept Claude is still running must not be ended by a model
+      // or effort change; that change waits for the next turn, as it does
+      // for a turn the adoption pass reattached.
+      tookOverMidTurn = kept?.record.midTurn === true
       try {
         entry = await this.#createEntry(
           request.agent,
@@ -1508,7 +1513,7 @@ export class ClaudeSupervisor {
     // would be spent on a process that is about to be torn down.
     // A turn Claude Code's scheduler already started runs on this process as
     // it is; a model or effort change requested now waits for the next turn.
-    const adopting = entry.adoption !== undefined
+    const adopting = entry.adoption !== undefined || tookOverMidTurn
     const switchedLive = !adopting && mode !== entry.thinkingMode && mode !== undefined && effort !== undefined && model === entry.model
       ? await this.#switchEffort(entry, mode, effort)
       : false

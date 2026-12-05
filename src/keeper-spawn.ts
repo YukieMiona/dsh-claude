@@ -203,14 +203,37 @@ export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly di
  *  (claude-agent-sdk 0.3.247). A line it cannot parse is not yielded either. */
 const SDK_INTERNAL_TYPES = new Set(['control_response', 'control_request', 'control_cancel_request', 'keep_alive', 'transcript_mirror'])
 
-function sdkYields(line: string): boolean {
+/** What a stdout line means for acknowledging it: whether the SDK yields
+ *  it as a message, the id of a control request it must answer, or the id
+ *  of a request Claude cancelled. */
+function lineKind(line: string): { yields: boolean; awaits?: string; cancels?: string } {
+  let value: unknown
   try {
-    const value: unknown = JSON.parse(line)
-    if (typeof value !== 'object' || value === null) return false
-    return !SDK_INTERNAL_TYPES.has(String((value as { type?: unknown }).type))
+    value = JSON.parse(line)
   } catch {
-    return false
+    return { yields: false }
   }
+  if (typeof value !== 'object' || value === null) return { yields: false }
+  const record = value as { type?: unknown; request_id?: unknown }
+  const id = typeof record.request_id === 'string' ? record.request_id : undefined
+  if (record.type === 'control_request' && id !== undefined) return { yields: false, awaits: id }
+  if (record.type === 'control_cancel_request' && id !== undefined) return { yields: false, cancels: id }
+  return { yields: !SDK_INTERNAL_TYPES.has(String(record.type)) }
+}
+
+/** The request ids of the control responses in what the SDK wrote to stdin. */
+function answeredRequestIds(text: string): string[] {
+  const ids: string[] = []
+  for (const line of text.split('\n')) {
+    if (!line.includes('control_response')) continue
+    try {
+      const value = JSON.parse(line) as { type?: unknown; response?: { request_id?: unknown } }
+      if (value.type === 'control_response' && typeof value.response?.request_id === 'string') ids.push(value.response.request_id)
+    } catch {
+      // Not a whole JSON line: nothing to learn from it.
+    }
+  }
+  return ids
 }
 
 /** End a keeper the plugin never reached: its whole scope where it has one
@@ -270,7 +293,9 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
   /** Stdout lines written but not acknowledged, in order. `yields`: the SDK
    *  passes the line to the plugin as a message; other lines (control traffic)
    *  it answers itself, so nothing will report them consumed. */
-  readonly #unconsumed: Array<{ readonly n: number; readonly yields: boolean }> = []
+  readonly #unconsumed: Array<{ readonly n: number; readonly yields: boolean; readonly awaits?: string }> = []
+  /** Control requests from Claude the SDK has answered (or Claude cancelled). */
+  readonly #answered = new Set<string>()
   #ack: ((n: number) => void) | undefined
 
   constructor(started: { readonly dir: string; readonly connection: Promise<KeeperConnection> }, signal?: AbortSignal) {
@@ -281,10 +306,13 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
     this.stdin = new Writable({
       write: (chunk: Buffer | string, _encoding, done) => {
         this.#connection.then(connection => {
-          if (!connection.write(chunk.toString())) {
+          const text = chunk.toString()
+          if (!connection.write(text)) {
             done(new Error('dsh-claude: the keeper connection is closed'))
             return
           }
+          for (const id of answeredRequestIds(text)) this.#answered.add(id)
+          this.#settle(false)
           done()
         }, (error: unknown) => { done(error instanceof Error ? error : new Error(String(error))) })
       },
@@ -303,7 +331,9 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
       // a Host that unloads before that leaves it for the next one to replay.
       connection.onOut((line, n) => {
         this.stdout.write(`${line}\n`)
-        this.#unconsumed.push({ n, yields: sdkYields(line) })
+        const kind = lineKind(line)
+        if (kind.cancels !== undefined) this.#answered.add(kind.cancels)
+        this.#unconsumed.push({ n, yields: kind.yields, ...(kind.awaits === undefined ? {} : { awaits: kind.awaits }) })
         this.#settle(false)
       })
       connection.onErr(line => {
@@ -336,6 +366,12 @@ export class KeeperClaudeProcess extends EventEmitter implements ClaudeProcess {
       if (head.yields) {
         if (!take) break
         take = false
+      }
+      // A permission prompt or tool call from Claude still waiting for its
+      // answer: kept, so the next Host gets it again if this one unloads.
+      if (head.awaits !== undefined) {
+        if (!this.#answered.has(head.awaits)) break
+        this.#answered.delete(head.awaits)
       }
       this.#unconsumed.shift()
       through = head.n
