@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
-import { KEEPER_ORPHAN_MS, KeeperClaudeProcess, pruneKeeperDirs, startKeeper } from '../src/keeper-spawn.ts'
+import { KEEPER_ORPHAN_MS, KeeperClaudeProcess, keeperSupported, pruneKeeperDirs, startKeeper } from '../src/keeper-spawn.ts'
 import { dirname } from 'node:path'
 import { createManagedClaudeSpawner } from '../src/spawn.ts'
 
@@ -236,6 +236,22 @@ describe('Claude through a keeper', () => {
     expect(pruneKeeperDirs(keepers, Date.now() + 11 * 60_000)).toBe(1)
     expect(existsSync(unrecorded)).toBe(false)
     expect(existsSync(live.dir)).toBe(true)
+  })
+
+  it('runs keepers only outside Windows and Electron', () => {
+    expect(keeperSupported('linux', undefined)).toBe(true)
+    expect(keeperSupported('darwin', undefined)).toBe(true)
+    expect(keeperSupported('win32', undefined)).toBe(false)
+    expect(keeperSupported('darwin', '39.0.0')).toBe(false)
+  })
+
+  it('prunes nothing under a root others can write to', () => {
+    const { root } = fixture()
+    const shared = join(root, 'shared')
+    mkdirSync(join(shared, 'old'), { recursive: true })
+    chmodSync(shared, 0o777)
+    expect(pruneKeeperDirs(shared, Date.now() + 60 * 60_000)).toBe(0)
+    expect(existsSync(join(shared, 'old'))).toBe(true)
   })
 
   it('rejects a wait that its signal aborts first', async () => {

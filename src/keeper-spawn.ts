@@ -49,6 +49,14 @@ export function defaultKeeperEntry(): string {
   return existsSync(built) ? built : fileURLToPath(new URL('./keeper.ts', import.meta.url))
 }
 
+/** Whether a keeper can run here. It is started as `node keeper.mjs`, which
+ *  inside an Electron Host (the Windows and macOS desktop apps) starts the app
+ *  again instead, and it listens on a unix socket path, which Windows does not
+ *  bind. Undefined `versions.electron` and a non-Windows platform: yes. */
+export function keeperSupported(platform: NodeJS.Platform = process.platform, electron: string | undefined = process.versions.electron): boolean {
+  return platform !== 'win32' && electron === undefined
+}
+
 /** System-level scopes need root and systemd. Without them the keeper still
  *  works, but stays in the Host's cgroup, so a Host restart ends it. */
 export function canUseSystemdScope(): boolean {
@@ -250,6 +258,9 @@ const UNSTARTED_KEEPER_MS = 10 * 60_000
 export function pruneKeeperDirs(root = defaultKeeperRoot(), now = Date.now()): number {
   let names: string[]
   try {
+    // The same check as a start: never delete under a root another user
+    // made or can write to, or one that is a link.
+    assertPrivateDir(root)
     names = readdirSync(root)
   } catch {
     return 0

@@ -18,7 +18,7 @@ import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES,
 import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
-import { pruneKeeperDirs } from './keeper-spawn.ts'
+import { keeperSupported, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
 import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
@@ -304,9 +304,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     nativeToolRowsSupport = support
     if (!support.ok) ctx.logger.warn(`dsh-claude: Claude tools stay plugin-drawn under the native renderer: ${support.reason}`)
   })
+  // On by default where a keeper can run; never where it cannot, whatever the
+  // setting says (a Desktop Host would fail every Claude start).
+  const keeperOn = config.keeper !== false && keeperSupported()
+  if (config.keeper === true && !keeperSupported()) ctx.logger.warn('dsh-claude: keeper is not supported in this Host (Windows or Electron); Claude runs under the Host')
   const supervisorConfig = {
     nativeToolRows: () => nativeToolRowsSupport,
-    ...(config.keeper !== false ? { keeper: () => ({ log: (message: string) => { ctx.logger.info(message) } }) } : {}),
+    ...(keeperOn ? { keeper: () => ({ log: (message: string) => { ctx.logger.info(message) } }) } : {}),
     executablePath: '',
     defaultModel: config.model ?? 'default',
     ...(config.foregroundBashBackgroundMs === undefined ? {} : { foregroundBashBackgroundMs: config.foregroundBashBackgroundMs }),
@@ -704,7 +708,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }, 'dsh-claude: restore /loop schedules')
   // After a restart, take back the Claude processes the last run left in
   // keepers (keeper plan, step 3), once the Host has loaded its sessions.
-  if (config.keeper !== false) {
+  if (keeperOn) {
     const pruneKeepers = (): void => {
       try {
         const removed = pruneKeeperDirs()
