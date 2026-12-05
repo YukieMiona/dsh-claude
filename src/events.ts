@@ -406,9 +406,34 @@ function normalizeTaskUsage(input: ClaudeTaskUsage | undefined): ClaudeTaskUsage
   return Object.keys(usage).length === 0 ? undefined : usage
 }
 
+/** Workflow runs kept on the board apart from other tasks: their cards read
+ *  the run from here, and a long session's other tasks must not push it out. */
+const MAX_WORKFLOWS_PER_SNAPSHOT = 20
+
+/** The tasks a snapshot keeps, in their order: the newest Workflow runs, then
+ *  the newest other tasks up to the cap. */
+function keptTasks(tasks: readonly ClaudeTaskInfo[]): readonly ClaudeTaskInfo[] {
+  if (tasks.length <= MAX_TASKS_PER_SNAPSHOT) return tasks
+  const indexed = tasks.map((task, index) => ({ task, index }))
+  const workflows = indexed.filter(item => item.task.taskType === 'local_workflow').slice(-MAX_WORKFLOWS_PER_SNAPSHOT)
+  const others = indexed.filter(item => item.task.taskType !== 'local_workflow').slice(-(MAX_TASKS_PER_SNAPSHOT - workflows.length))
+  return [...workflows, ...others].sort((left, right) => left.index - right.index).map(item => item.task)
+}
+
+/** The board a new snapshot writes over `previous`. A Claude process starts
+ *  with an empty board, so the settled Workflow runs of an earlier process
+ *  are carried over: their cards read the run from here. */
+export function mergeTasksEvent(previous: ClaudeTasksEvent | undefined, tasks: readonly ClaudeTaskInfo[]): ClaudeTasksEvent {
+  const current = new Set(tasks.map(task => task.taskId))
+  // Only settled runs: a run still marked running belonged to a process that
+  // is gone, or to a kept one whose next progress message brings it back.
+  const carried = (previous?.tasks ?? []).filter(task => task.taskType === 'local_workflow' && task.status !== 'running' && !current.has(task.taskId))
+  return normalizeTasksEvent([...carried, ...tasks])
+}
+
 export function normalizeTasksEvent(tasks: readonly ClaudeTaskInfo[]): ClaudeTasksEvent {
   return {
-    tasks: tasks.slice(0, MAX_TASKS_PER_SNAPSHOT).map(task => {
+    tasks: keptTasks(tasks).map(task => {
       const usage = normalizeTaskUsage(task.usage)
       const workflow = task.workflow === undefined ? undefined : workflowProgressOf(task.workflow)
       return {
