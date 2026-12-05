@@ -3501,7 +3501,8 @@ describe('Claude native renderer mirroring', () => {
     const query = transport.queries[0]!
     query.push(init())
     query.push(toolCallMessage)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    // Wait for the call row itself: a fixed 20 ms was too short under load.
+    await vi.waitFor(() => { expect(rowsOf(owner.events).map(row => row.type)).toContain('tool/call') })
     let rowsAtEnd: Row[] | undefined
     const drained = (async () => {
       try {
@@ -3530,7 +3531,8 @@ describe('Claude native renderer mirroring', () => {
     const query = transport.queries[0]!
     query.push(init())
     query.push(toolCallMessage)
-    await new Promise(resolve => setTimeout(resolve, 20))
+    // Wait for the call row itself: a fixed 20 ms was too short under load.
+    await vi.waitFor(() => { expect(rowsOf(owner.events).map(row => row.type)).toContain('tool/call') })
     const drained = (async () => {
       try {
         for await (const _event of output) { /* drain */ }
