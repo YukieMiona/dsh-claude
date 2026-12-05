@@ -91,10 +91,12 @@ export const CLAUDE_PROMPT_REFINE_PATH = '/plugins/dsh-claude/prompts/refine'
  *
  *  'plugin' keeps the sidecar-backed transcript this package owns (interleaved
  *  prose, grouped tool cards, activity rows). 'native' hands the same turn to
- *  DSH's own conversation renderer: prose streams as ordinary assistant text
- *  blocks, thinking as reasoning blocks, and root Claude tools are mirrored
- *  into the durable `tool/call`/`tool/result` channel so the Host's tool
- *  presentation pipeline draws them exactly like DSH-executed calls. */
+ *  DSH's own conversation renderer: thinking and prose arrive as reasoning and
+ *  text blocks, and when the Host passes the load probe, root Claude tools are
+ *  written as the Host's own tool rows with their announcing message
+ *  (native-tool-rows.ts), so the Host draws them as its tool cards. Task,
+ *  Agent and AskUserQuestion cards, and rows the Host has no card for, stay
+ *  plugin-drawn. */
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const
 export const DEFAULT_CLAUDE_RENDER_MODE: ClaudeRenderMode = 'plugin'

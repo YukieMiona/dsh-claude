@@ -900,6 +900,10 @@ describe('Claude sidecar conversation projection', () => {
     // A gateway upstream has a provider route of its own; it is still Claude Code.
     expect(claudeTurnDefinition.match(assistant(3, 1, 'claude:opencode-go') as never)).toEqual({ id: '2', role: 'update' })
     expect(claudeActivityStepDefinition.match(assistant(3, 1, 'claude:opencode-go') as never)).toEqual({ id: '2:1', role: 'update' })
+    // Native tool rows (an announcement or the prose before a tool) carry an
+    // empty stream and must not move the plugin group's anchor.
+    const row = assistant(3, 1)
+    expect(claudeActivityStepDefinition.match({ ...row, data: { ...row.data, stream: [] } } as never)).toBeNull()
     expect(claudeTurnDefinition.match(assistant(3, 1, 'claudette') as never)).toBeNull()
     expect(projection.timeline.turns.get(2)?.data.get('claudeCode')).toEqual({ turn: 2 })
     expect(projection.chat.map(node => [node.kind, node.data])).toEqual([

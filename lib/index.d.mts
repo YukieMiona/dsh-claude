@@ -108,10 +108,12 @@ declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
  *
  *  'plugin' keeps the sidecar-backed transcript this package owns (interleaved
  *  prose, grouped tool cards, activity rows). 'native' hands the same turn to
- *  DSH's own conversation renderer: prose streams as ordinary assistant text
- *  blocks, thinking as reasoning blocks, and root Claude tools are mirrored
- *  into the durable `tool/call`/`tool/result` channel so the Host's tool
- *  presentation pipeline draws them exactly like DSH-executed calls. */
+ *  DSH's own conversation renderer: thinking and prose arrive as reasoning and
+ *  text blocks, and when the Host passes the load probe, root Claude tools are
+ *  written as the Host's own tool rows with their announcing message
+ *  (native-tool-rows.ts), so the Host draws them as its tool cards. Task,
+ *  Agent and AskUserQuestion cards, and rows the Host has no card for, stay
+ *  plugin-drawn. */
 type ClaudeRenderMode = 'plugin' | 'native';
 //#endregion
 //#region src/events.d.ts
@@ -416,6 +418,18 @@ declare class ClaudeSidecarRepository {
   importLegacy(sessionId: string, events: readonly SessionEvent[]): Promise<ClaudeSidecarProjection>;
 }
 //#endregion
+//#region src/native-tool-rows.d.ts
+/** One block of Claude's prose or thinking, in the order Claude wrote it. */
+interface ProseBlock {
+  readonly type: 'text' | 'reasoning';
+  readonly text: string;
+}
+/** What the probe found. `ok: false` keeps the plugin drawing the tools. */
+interface NativeRowsSupport {
+  readonly ok: boolean;
+  readonly reason: string;
+}
+//#endregion
 //#region src/host-jobs.d.ts
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
@@ -468,6 +482,9 @@ interface ClaudeSupervisorConfig {
   renderMode?: ClaudeRenderMode;
   /** After this long a blocking Bash call is moved to the background; 0 disables it. */
   foregroundBashBackgroundMs?: number;
+  /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
+   *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
+  nativeToolRows?: () => NativeRowsSupport | undefined;
 }
 type ClaudeTurnStreamEvent = {
   type: 'text-delta';
@@ -478,6 +495,12 @@ type ClaudeTurnStreamEvent = {
 {
   type: 'thinking';
   text: string;
+} |
+/** Native tool rows: the turn's last thinking and prose, in Claude's order.
+ *  Earlier segments went to the log as rows at each tool call. */
+{
+  type: 'blocks';
+  blocks: readonly ProseBlock[];
 } |
 /** Claude started its first output of the turn (a thinking, text or tool
  *  block of the main thread), sent once per turn so the Host can see

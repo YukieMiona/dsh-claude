@@ -734,6 +734,10 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
     if (event.type === 'step/start') return { id: `${event.data.turn}:${event.data.step}`, role: 'start' }
     if (event.type === 'step/end') return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
     if (event.type !== 'assistant/message' || !isClaudeProvider(event.data.message.source.provider)) return null
+    // Rows dsh-claude writes itself (native tool rows: a call announcement or
+    // the prose before a tool) carry no stream. Only the Host's own step
+    // message anchors the group, or each row would move it.
+    if ((event.data.stream as readonly unknown[] | undefined)?.length === 0) return null
     return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
   },
   start(_context, match) {

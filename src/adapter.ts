@@ -474,6 +474,18 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           if (native) text += event.text
           continue
         }
+        if (event.type === 'blocks') {
+          // Native tool rows: the final thinking and prose, already in
+          // Claude's order (earlier segments went to the log as rows).
+          yield* flushText()
+          for (const block of event.blocks) {
+            if (block.text.trim() === '') continue
+            yield* startBlock(block.type)
+            yield { type: 'block-end', index: blockIndex, block: { type: block.type, text: block.text } }
+            blockIndex += 1
+          }
+          continue
+        }
         if (event.type === 'answer') {
           // Plugin renderer: only the closing prose reaches the Host, as the
           // answer its fold keeps visible; the process stays plugin-drawn.
