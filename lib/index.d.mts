@@ -593,6 +593,10 @@ declare class ClaudeSupervisor {
     hostJobs?: ClaudeHostJobs;
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined;
+    /** Whether the Host itself is shutting down or unloading this plugin.
+     *  The Host aborts running turns before it unloads plugins, so this is
+     *  what tells that abort from a user's stop. */
+    hostStopping?: () => boolean;
     /** Write a session's schedule to disk so a restart can start it again. */
     saveLoop?: (sessionId: string, loop: SavedLoop | undefined) => void;
     /** When an exhausted subscription window starts again (epoch ms), from a
@@ -706,6 +710,11 @@ declare function mountClaudeMetadata(ctx: Context, supervisor: ClaudeSupervisor,
 /** The plan windows from a configured gateway; undefined asks the session's CLI. */
 readQuotas?: (fetchedAt: number) => Promise<PlanUsageReport | undefined>): (() => Promise<void>) | undefined;
 declare function apply(ctx: Context, config: Config): Promise<void>;
+/** Whether the Host is stopping or unloading this plugin: a stop signal came,
+ *  or this plugin's fiber or an ancestor (the root, at shutdown) is being
+ *  disposed (cordis: `uid` null, or state 5, unloading). An agent that is
+ *  disposed while all of them stay up is not a stop. */
+declare function hostStopping(ctx: Context): boolean;
 //#endregion
-export { CLAUDE_STEERING_SERVICE, type ClaudeSteeringOutcome, type ClaudeSteeringService, Config, apply, inject, mountClaudeMetadata, name };
+export { CLAUDE_STEERING_SERVICE, type ClaudeSteeringOutcome, type ClaudeSteeringService, Config, apply, hostStopping, inject, mountClaudeMetadata, name };
 //# sourceMappingURL=index.d.mts.map

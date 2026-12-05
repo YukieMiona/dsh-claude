@@ -349,6 +349,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     userQuestions: ctx.userQuestions,
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
+    hostStopping: () => hostStopping(ctx),
     saveLoop: (sessionId, loop) => { loops.save(sessionId, loop) },
     limitResetAt: async () => gateway === undefined ? undefined : claudeLimitResetAt(await readMagpieQuotas(gateway.url, Date.now()), Date.now()),
     processEnv: gatewayEnv,
@@ -956,3 +957,29 @@ async function ensureAgent(ctx: Context, sessionId: string): Promise<Agent | und
   return resume
 }
 
+/** A cordis fiber, as far as this check reads it. */
+interface FiberView {
+  readonly uid: number | null
+  readonly state: number
+  readonly parent: { readonly fiber: FiberView }
+}
+
+/** Set on the first SIGTERM or SIGINT, the Host's own stop signals. */
+let stopSignalled = false
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { stopSignalled = true })
+
+/** Whether the Host is stopping or unloading this plugin: a stop signal came,
+ *  or this plugin's fiber or an ancestor (the root, at shutdown) is being
+ *  disposed (cordis: `uid` null, or state 5, unloading). An agent that is
+ *  disposed while all of them stay up is not a stop. */
+export function hostStopping(ctx: Context): boolean {
+  if (stopSignalled) return true
+  let fiber = (ctx as unknown as { fiber?: FiberView }).fiber
+  for (let depth = 0; fiber !== undefined && depth < 64; depth++) {
+    if (fiber.uid === null || fiber.state === 5) return true
+    const parent: FiberView | undefined = fiber.parent?.fiber
+    if (parent === undefined || parent === fiber) return false
+    fiber = parent
+  }
+  return false
+}

@@ -70,7 +70,7 @@ afterEach(async () => {
   }
 })
 
-function harness(root: string) {
+function harness(root: string, hostStopping = false) {
   const script = join(root, 'fake-claude.cjs')
   writeFileSync(script, FAKE_CLAUDE)
   const queries: FakeQuery[] = []
@@ -104,6 +104,7 @@ function harness(root: string) {
     queryFactory: create,
     sidecar: new ClaudeSidecarRepository({ root: join(root, 'sidecar') }),
     resolveAgent: id => (id === 'kept-session' ? agent : undefined),
+    hostStopping: () => hostStopping,
     logger: { warn: message => { warnings.push(message) } },
   })
   supervisors.push(supervisor)
@@ -282,6 +283,49 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(second.queries[0]!.process.dir).toBe(dir)
     expect(second.queries[0]!.process.killed).toBe(false)
     expect(readKeeperInfo(dir)).toMatchObject({ exit: null })
+  })
+
+  // The Host's real order at a restart: it aborts the running turn first
+  // (dsh-agent-loop teardown, reason { kind: 'disposed' }), then unloads the
+  // plugin. Seen live 2026-12-05: the abort was read as a user stop and the
+  // kept Claude was killed before dispose() could detach it.
+  it.each([
+    ['a Host stop', { kind: 'disposed' }, true, true],
+    ['a subagent whose parent goes with the Host', { kind: 'parent' }, true, true],
+    ['a user stop', { kind: 'user' }, true, false],
+    ['an agent disposed while the Host stays up', { kind: 'disposed' }, false, false],
+  ] as const)('on the turn abort of %s, keeps Claude only when the Host stops', async (_name, reason, stopping, keeps) => {
+    const root = fixtureRoot()
+    const first = harness(root, stopping)
+    const abort = new AbortController()
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default', signal: abort.signal })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    const kept = first.queries[0]!.process
+    const ready = until(() => readKeeperInfo(kept.dir)?.claudePid !== undefined)
+    await ready
+    abort.abort(reason)
+    await drain(await turn).catch(() => undefined)
+    // Ended means an exit code, or a signal when SIGTERM came before the
+    // stand-in set its handler.
+    await until(() => kept.detached || kept.exitCode !== null || kept.signalCode !== null)
+    if (keeps) {
+      expect(kept.detached).toBe(true)
+      await first.supervisor.dispose()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      const left = detachedKeepers(join(root, 'keepers'))
+      expect(left).toHaveLength(1)
+      expect(left[0]!.record).toMatchObject({ midTurn: true })
+      expect(left[0]!.record.promptUuids).toContain(promptUuid)
+      expect(readKeeperInfo(kept.dir)).toMatchObject({ exit: null })
+      expect(first.queries[0]!.interrupt).not.toHaveBeenCalled()
+    } else {
+      await kept.waitForExit(AbortSignal.timeout(8_000))
+      expect(kept.detached).toBe(false)
+      expect(detachedKeepers(join(root, 'keepers'))).toEqual([])
+    }
   })
 
   it('adopts an idle Claude without opening a turn', async () => {
