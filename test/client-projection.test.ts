@@ -408,6 +408,32 @@ describe('Claude client sidecar projection', () => {
     store.dispose()
   })
 
+  it('does not reveal natively drawn text frame by frame: DSH draws it, so it lands at once', async () => {
+    vi.useFakeTimers()
+    const stream = carrier()
+    const { store } = projectionStore([stream])
+    const source = store.source('session')
+    const listener = vi.fn()
+    const unsubscribe = source.subscribe(listener)
+    await flush()
+    stream.push('session', { ...valid, type: 'snapshot', activities: [] })
+    await flush()
+    await vi.advanceTimersByTimeAsync(FRAME_MS)
+    stream.push('session', { type: 'text', turn: 1, step: 1, ordinal: 0, text: 'Hel', renderer: 'native' })
+    stream.push('session', { type: 'text', turn: 1, step: 1, ordinal: 0, append: 'lo world, said at once', renderer: 'native' })
+    await flush()
+    listener.mockClear()
+    await vi.advanceTimersByTimeAsync(FRAME_MS)
+    expect(selectStepActivities(source.getSnapshot(), 1, 1)[0]?.text).toBe('Hello world, said at once')
+    // No frame loop keeps publishing afterwards.
+    const calls = listener.mock.calls.length
+    await vi.advanceTimersByTimeAsync(20 * FRAME_MS)
+    expect(listener.mock.calls.length).toBe(calls)
+    unsubscribe()
+    stream.close()
+    store.dispose()
+  })
+
   it('stamps a settled text segment as the answer from a later full-text line', async () => {
     vi.useFakeTimers()
     const stream = carrier()
