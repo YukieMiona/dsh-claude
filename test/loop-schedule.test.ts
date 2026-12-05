@@ -265,6 +265,67 @@ describe('Claude Code /loop under the supervisor', () => {
     await h.supervisor.dispose()
   })
 
+  // Measured on CLI 2.1.337: a background task that ends after the turn
+  // makes the CLI start a reaction turn with no command_lifecycle frame, only
+  // a fresh init, and a result naming no prompt.
+  it('draws the reaction to a background task that ended after the turn', async () => {
+    const h = harness()
+    const first = await h.supervisor.runTurn({ agent: h.agent, prompt: 'start it in the background', model: 'default' })
+    const query = h.queries[0]!
+    query.push(init())
+    query.push(result('started', { user_message_uuid: query.sent[0]?.uuid }))
+    await drain(first)
+
+    query.push({ type: 'system', subtype: 'task_notification', task_id: 'b1', status: 'completed', summary: 'done', session_id: 'claude-1' } as unknown as SDKMessage)
+    query.push(init())
+    query.push(assistant('The background task finished.'))
+    query.push(result('The background task finished.'))
+    await vi.waitFor(() => { expect(h.followups).toHaveLength(1) })
+    expect(h.followups[0]!.text).toMatch(/background task finished after the last turn/u)
+    const events = await drain(await h.answer(h.followups[0]!))
+    expect(events).toContainEqual({ type: 'complete', text: 'The background task finished.' })
+    expect(query.sentText).toEqual(['start it in the background'])
+    await h.supervisor.dispose()
+  })
+
+  it('ends the owner\'s turn when Claude folds its prompt into the task reaction', async () => {
+    const h = harness()
+    const first = await h.supervisor.runTurn({ agent: h.agent, prompt: 'start it in the background', model: 'default' })
+    const query = h.queries[0]!
+    query.push(init())
+    query.push(result('started', { user_message_uuid: query.sent[0]?.uuid }))
+    await drain(first)
+
+    query.push(init())
+    query.push(assistant('The background task finished.'))
+    await vi.waitFor(() => { expect(h.followups).toHaveLength(1) })
+    // The owner types while Claude reacts; the prompt takes the reaction over.
+    const owner = await h.supervisor.runTurn({ agent: h.agent, prompt: 'and now this', model: 'default' })
+    await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
+    // One result answers both and names no prompt, as the reaction has none.
+    // Before: shown as progress, and the owner's turn never ended.
+    query.push(result('The background task finished.', { user_message_uuids: [query.sent[1]!.uuid] }))
+    expect((await drain(owner)).at(-1)).toEqual({ type: 'complete', text: 'The background task finished.' })
+    expect(h.supervisor.snapshots()[0]!.state).toBe('idle')
+    await h.supervisor.dispose()
+  })
+
+  it('opens no turn for the init of its own next prompt', async () => {
+    const h = harness()
+    const first = await h.supervisor.runTurn({ agent: h.agent, prompt: 'one', model: 'default' })
+    const query = h.queries[0]!
+    query.push(init())
+    query.push(result('1', { user_message_uuid: query.sent[0]?.uuid }))
+    await drain(first)
+    const second = await h.supervisor.runTurn({ agent: h.agent, prompt: 'two', model: 'default' })
+    await vi.waitFor(() => { expect(query.sent).toHaveLength(2) })
+    query.push(init())
+    query.push(result('2', { user_message_uuid: query.sent[1]?.uuid }))
+    expect(await drain(second)).toContainEqual({ type: 'complete', text: '2' })
+    expect(h.followups).toEqual([])
+    await h.supervisor.dispose()
+  })
+
   it('leaves the start of its own prompt alone', async () => {
     const h = harness()
     const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: 'hello', model: 'default' })

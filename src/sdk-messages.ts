@@ -116,8 +116,10 @@ export type NormalizedSdkMessage =
     commandUuid: string
     /** `foreign`: a turn the CLI started for a reason its start frame does not
      *  name, such as a message from another Claude session (see command-started).
-     *  `reattached`: a turn that ran on across a Host restart, in a keeper. */
-    source: 'loop_wakeup' | 'schedule_wakeup' | 'foreign' | 'reattached'
+     *  `reattached`: a turn that ran on across a Host restart, in a keeper.
+     *  `task-reaction`: Claude reacting to a background task that ended while
+     *  no turn was open; the CLI announces such a turn with no lifecycle frame. */
+    source: 'loop_wakeup' | 'schedule_wakeup' | 'foreign' | 'reattached' | 'task-reaction'
     /** Prompt ids the adopted DSH turn may close on (`reattached`). */
     ownedPromptUuids?: readonly string[]
     scheduledFor?: number
