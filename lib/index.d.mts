@@ -1,8 +1,8 @@
 import { EffortLevel, McpSdkServerConfigWithInstance, Options, Query, SDKUserMessage, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import z from "@deepseek-ai/schemastery";
 import { EventEmitter } from "node:events";
-import { SubprocessRuntime } from "@deepseek-ai/dsh-subprocess";
 import { PassThrough, Writable } from "node:stream";
+import { SubprocessRuntime } from "@deepseek-ai/dsh-subprocess";
 import { SessionEvent } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { Agent } from "@deepseek-ai/dsh-agent";
@@ -735,8 +735,9 @@ interface Config {
   gatewayUrl?: string;
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string;
-  /** Start each Claude process through a keeper outside the Host's service
-   *  (keeper plan, step 2). Off by default while the plan is under way. */
+  /** Start each Claude process through a keeper outside the Host's service,
+   *  so a Host restart leaves a running turn running. On by default (the
+   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
   keeper?: boolean;
 }
 declare const Config: z<Config>;

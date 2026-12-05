@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
-import { KEEPER_ORPHAN_MS, KeeperClaudeProcess, startKeeper } from '../src/keeper-spawn.ts'
+import { KEEPER_ORPHAN_MS, KeeperClaudeProcess, pruneKeeperDirs, startKeeper } from '../src/keeper-spawn.ts'
+import { dirname } from 'node:path'
 import { createManagedClaudeSpawner } from '../src/spawn.ts'
 
 const ENTRY = join(import.meta.dirname, '..', 'src', 'keeper.ts')
@@ -212,6 +213,29 @@ describe('Claude through a keeper', () => {
     await new Promise(resolve => setTimeout(resolve, 100))
     // Kept: r2 and the echo line after it. r1 went with its answer.
     expect(await buffered()).toBe(2)
+  })
+
+  it('prunes the directories of keepers that exited and keeps live and starting ones', async () => {
+    const live = start()
+    const ready = nextLines(live, 1)
+    live.stdin.write('ready\n')
+    await ready
+    const keepers = dirname(live.dir)
+    // A keeper whose pid is gone, and a directory with no record yet.
+    const exited = join(keepers, 'exited')
+    mkdirSync(exited)
+    writeFileSync(join(exited, 'keeper.json'), JSON.stringify({ pid: 2 ** 22 + 7, claudePid: 1, sessionId: 's', startedAt: 1, exit: { code: 0, signal: null }, endedBy: 'child' }))
+    const unrecorded = join(keepers, 'unrecorded')
+    mkdirSync(unrecorded)
+    // Now: the record-less one may still be starting, so it stays.
+    expect(pruneKeeperDirs(keepers)).toBe(1)
+    expect(existsSync(exited)).toBe(false)
+    expect(existsSync(unrecorded)).toBe(true)
+    expect(existsSync(live.dir)).toBe(true)
+    // Eleven minutes on, it is a start that failed.
+    expect(pruneKeeperDirs(keepers, Date.now() + 11 * 60_000)).toBe(1)
+    expect(existsSync(unrecorded)).toBe(false)
+    expect(existsSync(live.dir)).toBe(true)
   })
 
   it('rejects a wait that its signal aborts first', async () => {
