@@ -56,7 +56,9 @@ import {
   type LoopSchedule,
   type PendingWakeup,
 } from './loop-schedule.ts'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+// A namespace import: a Host whose dsh-session predates plugin records
+// (before 0.2.1) must still load the plugin; its rows then draw themselves.
+import * as dshSession from '@deepseek-ai/dsh-session'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
 import { detachedKeepers, hasAdoptRecord, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
@@ -1605,7 +1607,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
-        (type, data) => appendPluginRecord(request.agent.session as never, type as never, data as never) as number,
+        proseRecordWriter(request.agent.session),
       )
     }
     entry.active = active
@@ -3509,4 +3511,10 @@ function outputKind(blockType: string | undefined): 'thinking' | 'text' | 'tool'
   if (blockType === 'thinking' || blockType === 'redacted_thinking') return 'thinking'
   if (blockType === 'text' || blockType === undefined) return 'text'
   return 'tool'
+}
+
+/** Writes prose records into `session`, or undefined on a Host without them. */
+function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
+  const append = (dshSession as { appendPluginRecord?: (session: never, type: never, data: never) => number }).appendPluginRecord
+  return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
 }
