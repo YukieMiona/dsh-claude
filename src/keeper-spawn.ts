@@ -1,4 +1,4 @@
-import { spawn as spawnChild } from 'node:child_process'
+import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs'
@@ -89,16 +89,15 @@ export function startKeeper(
   // systemd-run's own errors (no bus, a unit name in use) land here, where the
   // attach failure can quote them.
   const launchLog = openSync(join(dir, 'launch.log'), 'a', 0o600)
-  let pid: number | undefined
+  let child: ChildProcess | undefined
   try {
-    const child = spawnChild(argv[0]!, argv.slice(1), {
+    child = spawnChild(argv[0]!, argv.slice(1), {
       cwd: dir,
       detached: true,
       stdio: ['ignore', launchLog, launchLog],
       env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: process.env.HOME ?? '/root' },
     })
     child.on('error', error => { launch.log?.(`dsh-claude: keeper ${id} did not start: ${error.message}`) })
-    pid = child.pid
     child.unref()
   } finally {
     closeSync(launchLog)
@@ -114,7 +113,7 @@ export function startKeeper(
     },
     (error: unknown) => {
       // A keeper that starts late already runs Claude; nothing could reach it.
-      stopUnattached(id, scope, pid, launch.log)
+      stopUnattached(id, scope, child, launch.log)
       const tail = errorLine(join(dir, 'launch.log'))
       throw new Error(`${error instanceof Error ? error.message : String(error)}${tail === '' ? '' : `; launch: ${tail}`}`)
     },
@@ -124,14 +123,16 @@ export function startKeeper(
 
 /** End a keeper the plugin never reached: its whole scope where it has one
  *  (Claude included), else the keeper itself, whose exit closes Claude's stdin. */
-function stopUnattached(id: string, scope: boolean, pid: number | undefined, log: KeeperLaunch['log']): void {
+function stopUnattached(id: string, scope: boolean, child: ChildProcess | undefined, log: KeeperLaunch['log']): void {
   try {
     if (scope) {
       spawnChild('systemctl', ['stop', '--no-block', `dshc-keeper-${id}.scope`], { stdio: 'ignore' })
         .on('error', error => { log?.(`dsh-claude: keeper ${id} could not be stopped: ${error.message}`) })
         .unref()
-    } else if (pid !== undefined) {
-      process.kill(pid, 'SIGKILL')
+    } else {
+      // Through the ChildProcess, not its pid: it sends nothing once the
+      // keeper has exited and its pid may belong to another process.
+      child?.kill('SIGKILL')
     }
   } catch {
     // Already gone.
