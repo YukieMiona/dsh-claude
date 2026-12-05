@@ -804,7 +804,7 @@ function proseAnchor(seq: number, mark: unknown): number {
 /** The block of a marked prose row, or undefined for any other event. */
 function proseBlockOf(event: Parameters<ConversationNodeDefinition<ClaudeProseState>['match']>[0]): ClaudeProseData | undefined {
   if (event.type !== 'assistant/message') return undefined
-  const message = event.data.message as { source: Record<string, unknown>; content: readonly { type: string; text?: unknown }[] }
+  const message = event.data.message as unknown as { source: Record<string, unknown>; content: readonly { type: string; text?: unknown }[] }
   const mark = message.source[PROSE_MARK]
   if ((mark !== true && (typeof mark !== 'object' || mark === null)) || !isClaudeProvider(message.source.provider as string)) return undefined
   if ((event.data.stream as readonly unknown[] | undefined)?.length !== 0) return undefined
