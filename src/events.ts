@@ -282,6 +282,89 @@ export interface ClaudeTaskUsage {
   durationMs?: number
 }
 
+/** One agent of a Claude Code Workflow run, from the CLI's progress list. */
+export interface ClaudeWorkflowAgent {
+  readonly index: number
+  readonly label: string
+  readonly phaseIndex?: number
+  /** As the CLI names it: `running`, `done`, `failed`, ... */
+  readonly state: string
+  readonly model?: string
+  readonly lastToolName?: string
+  readonly tokens?: number
+  readonly toolCalls?: number
+}
+
+/** A Workflow run's phases and agents. Each CLI progress message carries the
+ *  whole list (`workflow_progress`), so a newer one replaces an older one. */
+export interface ClaudeWorkflowProgress {
+  readonly phases: readonly { readonly index: number; readonly title: string }[]
+  readonly agents: readonly ClaudeWorkflowAgent[]
+}
+
+const MAX_WORKFLOW_PHASES = 50
+const MAX_WORKFLOW_AGENTS = 300
+const MAX_WORKFLOW_LABEL_CHARS = 160
+/** The final result a settled Workflow card shows, cut to this length. */
+export const MAX_WORKFLOW_RESULT_CHARS = 20_000
+
+function finiteCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+}
+
+function shortText(value: unknown, max: number): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? redactText(value, max) : undefined
+}
+
+/** A progress list as this plugin stores it (`{ phases, agents }`), back in
+ *  the CLI's list form, so a stored board is checked by the same reader. */
+function storedWorkflowList(value: unknown): unknown[] | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const { phases, agents } = value as { phases?: unknown; agents?: unknown }
+  if (!Array.isArray(phases) || !Array.isArray(agents)) return undefined
+  return [
+    ...phases.map(phase => ({ type: 'workflow_phase', ...(phase as object) })),
+    ...agents.map(agent => ({ type: 'workflow_agent', ...(agent as object) })),
+  ]
+}
+
+/** Read the CLI's `workflow_progress` list (not in the SDK's types, so read
+ *  defensively). Undefined when it is absent or has nothing usable. */
+export function workflowProgressOf(value: unknown): ClaudeWorkflowProgress | undefined {
+  const list = Array.isArray(value) ? value : storedWorkflowList(value)
+  if (list === undefined) return undefined
+  const phases: { index: number; title: string }[] = []
+  const agents: ClaudeWorkflowAgent[] = []
+  for (const item of list) {
+    if (item === null || typeof item !== 'object') continue
+    const entry = item as Record<string, unknown>
+    const index = finiteCount(entry.index)
+    if (index === undefined) continue
+    if (entry.type === 'workflow_phase' && phases.length < MAX_WORKFLOW_PHASES) {
+      const title = shortText(entry.title, MAX_WORKFLOW_LABEL_CHARS)
+      if (title !== undefined) phases.push({ index, title })
+    } else if (entry.type === 'workflow_agent' && agents.length < MAX_WORKFLOW_AGENTS) {
+      const phaseIndex = finiteCount(entry.phaseIndex)
+      const model = shortText(entry.model, 64)
+      const lastToolName = shortText(entry.lastToolName, 64)
+      const tokens = finiteCount(entry.tokens)
+      const toolCalls = finiteCount(entry.toolCalls)
+      agents.push({
+        index,
+        label: shortText(entry.label, MAX_WORKFLOW_LABEL_CHARS) ?? `agent ${String(index)}`,
+        state: shortText(entry.state, 32) ?? 'running',
+        ...(phaseIndex === undefined ? {} : { phaseIndex }),
+        ...(model === undefined ? {} : { model }),
+        ...(lastToolName === undefined ? {} : { lastToolName }),
+        ...(tokens === undefined ? {} : { tokens }),
+        ...(toolCalls === undefined ? {} : { toolCalls }),
+      })
+    }
+  }
+  if (phases.length === 0 && agents.length === 0) return undefined
+  return { phases, agents }
+}
+
 export interface ClaudeTaskInfo {
   taskId: string
   /** The tool call that dispatched the task; joins the task to its call's input. */
@@ -297,6 +380,11 @@ export interface ClaudeTaskInfo {
   usage?: ClaudeTaskUsage
   /** True while the task runs detached (background command/subagent). */
   backgrounded?: boolean
+  /** A Workflow run (`task_type` local_workflow): its name, its latest
+   *  progress list, and its final result once settled. */
+  workflowName?: string
+  workflow?: ClaudeWorkflowProgress
+  result?: string
 }
 
 /** Level snapshot of one session's Claude task board, REPLACE semantics. */
@@ -322,6 +410,7 @@ export function normalizeTasksEvent(tasks: readonly ClaudeTaskInfo[]): ClaudeTas
   return {
     tasks: tasks.slice(0, MAX_TASKS_PER_SNAPSHOT).map(task => {
       const usage = normalizeTaskUsage(task.usage)
+      const workflow = task.workflow === undefined ? undefined : workflowProgressOf(task.workflow)
       return {
         taskId: redactText(String(task.taskId), 128),
         ...(task.toolUseId === undefined ? {} : { toolUseId: redactText(String(task.toolUseId), 128) }),
@@ -334,6 +423,9 @@ export function normalizeTasksEvent(tasks: readonly ClaudeTaskInfo[]): ClaudeTas
         ...(task.summary === undefined ? {} : { summary: redactText(task.summary, MAX_TASK_TEXT_CHARS) }),
         ...(usage === undefined ? {} : { usage }),
         ...(task.backgrounded === true ? { backgrounded: true } : {}),
+        ...(task.workflowName === undefined ? {} : { workflowName: redactText(task.workflowName, MAX_WORKFLOW_LABEL_CHARS) }),
+        ...(workflow === undefined ? {} : { workflow }),
+        ...(task.result === undefined ? {} : { result: redactText(task.result, MAX_WORKFLOW_RESULT_CHARS) }),
       }
     }),
   }

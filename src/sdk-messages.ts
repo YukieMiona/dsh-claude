@@ -1,5 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
-import type { ClaudeUsage } from './events.ts'
+import { workflowProgressOf, type ClaudeUsage, type ClaudeWorkflowProgress } from './events.ts'
 import { API_RETRY_TITLE, CLAUDE_PROGRESS_SUBTYPES, CLAUDE_UNKNOWN_MESSAGE_PREFIX, claudeStatusTitle } from './constants.ts'
 
 export type NormalizedSdkMessage =
@@ -59,6 +59,10 @@ export type NormalizedSdkMessage =
     backgrounded?: boolean
     /** Where the CLI wrote the settled task's output (task_notification). */
     outputFile?: string
+    /** task_started of a Workflow run. */
+    workflowName?: string
+    /** A Workflow run's whole progress list (task_progress, task_notification). */
+    workflow?: ClaudeWorkflowProgress
   }
   | {
     /** Level signal: full live background-task set (REPLACE semantics). */
@@ -301,9 +305,11 @@ function normalizeSystem(message: Record<string, unknown>): NormalizedSdkMessage
     const subagentType = string(message.subagent_type)
     const taskType = string(message.task_type)
     const taskToolUseId = string(message.tool_use_id)
+    const workflowName = string(message.workflow_name)
     return [{
       kind: 'subagent',
       title: description ?? taskId ?? 'Claude subagent started',
+      ...(workflowName === undefined ? {} : { workflowName }),
       phase: 'started',
       detail: message,
       ...(taskId === undefined ? {} : { taskId }),
@@ -324,10 +330,12 @@ function normalizeSystem(message: Record<string, unknown>): NormalizedSdkMessage
     const subagentType = string(message.subagent_type)
     const lastToolName = string(message.last_tool_name)
     const usage = taskUsageOf(record(message.usage))
+    const workflow = workflowProgressOf(message.workflow_progress)
     return [{
       kind: 'subagent',
       title: summary ?? description ?? 'Claude subagent update',
       phase: 'updated',
+      ...(workflow === undefined ? {} : { workflow }),
       detail: message,
       ...(taskId === undefined ? {} : { taskId }),
       ...(taskToolUseId === undefined ? {} : { toolUseId: taskToolUseId }),
@@ -378,7 +386,9 @@ function normalizeSystem(message: Record<string, unknown>): NormalizedSdkMessage
     const taskStatus = failed ? 'failed' as const : stopped ? 'stopped' as const : 'completed' as const
     const usage = taskUsageOf(record(message.usage))
     const outputFile = string(message.output_file)
+    const workflow = workflowProgressOf(message.workflow_progress)
     return [{
+      ...(workflow === undefined ? {} : { workflow }),
       kind: 'subagent',
       title: summary ?? taskId ?? 'Claude subagent finished',
       phase: failed || stopped ? 'failed' : 'completed',

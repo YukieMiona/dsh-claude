@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { rm } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -2278,6 +2278,36 @@ describe('Claude supervisor', () => {
     controller.abort()
     await expect(runtime.runTurn({ agent: owner.agent, prompt: 'must not run', signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
     expect(transport.queries).toHaveLength(0)
+    await runtime.dispose()
+  })
+
+  it('keeps a Workflow run on the task board and reads its result when it settles', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'run the review' })
+    const query = transport.queries[0]!
+    const outputFile = join(tmpdir(), `dsh-claude-wf-${randomUUID()}.output`)
+    await writeFile(outputFile, JSON.stringify({ summary: 'done', result: { confirmed: [], refuted: [1] } }))
+    query.push(init())
+    query.push({ type: 'system', subtype: 'task_started', task_id: 'w1', tool_use_id: 'call-1', task_type: 'local_workflow', workflow_name: 'keeper-fix-rereview', description: 'review', session_id: 'claude-session-1' } as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', workflow_progress: [
+      { type: 'workflow_phase', index: 1, title: 'Review' },
+      { type: 'workflow_phase', index: 2, title: 'Verify' },
+      { type: 'workflow_agent', index: 1, label: 'review:fix', phaseIndex: 1, phaseTitle: 'Review', agentId: 'a1', model: 'claude-fable-5-2', state: 'done', startedAt: 1, attempt: 1, lastToolName: 'StructuredOutput', promptPreview: 'long prompt', tokens: 900, toolCalls: 7 },
+      { type: 'workflow_agent', index: 2, label: 'verify:135', phaseIndex: 2, phaseTitle: 'Verify', agentId: 'a2', model: 'auto/claude-opus-5-5', state: 'running', startedAt: 2, attempt: 1, lastToolName: 'Read', promptPreview: 'long prompt' },
+    ], session_id: 'claude-session-1' } as unknown as SDKMessage)
+    // A later progress message without the list keeps the last one.
+    query.push({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_notification', task_id: 'w1', tool_use_id: 'call-1', status: 'completed', summary: 'done', output_file: outputFile, session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push(result('done'))
+    await collect(output)
+    await vi.waitFor(async () => expect((await projection(runtime)).tasks?.tasks[0]?.result).toBeDefined())
+    const task = (await projection(runtime)).tasks!.tasks[0]!
+    expect(task).toMatchObject({ toolUseId: 'call-1', workflowName: 'keeper-fix-rereview', status: 'completed' })
+    expect(task.workflow?.agents.map(agent => agent.label)).toEqual(['review:fix', 'verify:135'])
+    expect(JSON.parse(task.result!)).toEqual({ confirmed: [], refuted: [1] })
+    await rm(outputFile, { force: true })
     await runtime.dispose()
   })
 
