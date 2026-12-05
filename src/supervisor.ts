@@ -56,6 +56,7 @@ import {
   type LoopSchedule,
   type PendingWakeup,
 } from './loop-schedule.ts'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
 import { detachedKeepers, hasAdoptRecord, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
@@ -1604,6 +1605,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
+        (type, data) => appendPluginRecord(request.agent.session as never, type as never, data as never) as number,
       )
     }
     entry.active = active

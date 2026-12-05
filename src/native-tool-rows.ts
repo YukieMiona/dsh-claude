@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { redactText, safeDetail } from './events.ts'
-import { PROSE_MARK } from './constants.ts'
+import { PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
 
 /**
  * Claude Code's own tool calls written into the Host session log as the
@@ -72,6 +72,28 @@ export interface NativeRowSession {
   append(inputs: readonly (readonly unknown[])[]): readonly { readonly seq: number }[]
 }
 
+/** The plugin record that carries one prose block for the live page. The
+ *  web client holds back every `assistant/message` row written during a
+ *  step's stream and releases only the Host's own final one at its end
+ *  (dsh-api-session-controller client, assistant-stream.ts), so the marked
+ *  rows showed only after a reload. Plugin records are not held. */
+export { PROSE_RECORD_TYPE }
+
+export interface ProseRecordData {
+  readonly turn: number
+  readonly step: number
+  readonly kind: 'text' | 'reasoning'
+  readonly text: string
+  /** The call row is this many seqs after the record; `at` of `of` is the
+   *  block's place among the blocks before that call. */
+  readonly toCall: number
+  readonly at: number
+  readonly of: number
+}
+
+/** Writes one plugin record and returns its seq (`appendPluginRecord`). */
+export type ProseRecordWriter = (type: string, data: ProseRecordData) => number
+
 export interface NativeRowCursor {
   readonly turn: number
   readonly step: number
@@ -90,11 +112,34 @@ export class NativeToolRows {
   /** Set by `settle`: the Host closes the step once the turn output ends, so
    *  nothing may be written after it (a late row breaks the next load). */
   #closed = false
+  /** Cleared after a record write fails: rows then draw themselves again. */
+  #record: ProseRecordWriter | undefined
 
-  constructor(session: NativeRowSession, cursor: () => NativeRowCursor, source: { provider: string; model: string }) {
+  constructor(session: NativeRowSession, cursor: () => NativeRowCursor, source: { provider: string; model: string }, record?: ProseRecordWriter) {
     this.#session = session
     this.#cursor = cursor
     this.#source = source
+    this.#record = record
+  }
+
+  /** Write one record per block of the next batch, just before it. The
+   *  batch follows in the same tick: the blocks' rows, the announcement,
+   *  then the call, so each record knows how far after it the call sits.
+   *  Returns whether all were written; on a failure the rows draw themselves. */
+  #writeRecords(blocks: readonly ProseBlock[], turn: number, step: number): boolean {
+    const record = this.#record
+    if (record === undefined || blocks.length === 0) return false
+    try {
+      for (const [at, block] of blocks.entries()) {
+        // Records left after this one, then the rows, the announcement, the call.
+        const toCall = (blocks.length - at) + blocks.length + 1
+        record(PROSE_RECORD_TYPE, { turn, step, kind: block.type, text: block.text, toCall, at, of: blocks.length })
+      }
+      return true
+    } catch {
+      this.#record = undefined
+      return false
+    }
   }
 
   /** False after a write failed: the turn then writes no more rows, and the
@@ -136,10 +181,13 @@ export class NativeToolRows {
     // (`at` of `of`): the plugin node anchors it just ahead of the call's
     // card, after the Host's turn-process control (call seq - 0.1).
     const blocks = prose.filter(block => block.text.trim() !== '')
+    // The record draws the block; the row stays for the model and the
+    // loader, and on a reload it is claimed but not drawn again.
+    const recorded = this.#writeRecords(blocks, turn, step)
     const proseRows = blocks.map((block, at) => ['assistant/message', {
       turn,
       step,
-      message: createAssistantMessage({ content: [{ ...block }], source: { ...this.#source, [PROSE_MARK]: { at, of: blocks.length } } } as never),
+      message: createAssistantMessage({ content: [{ ...block }], source: { ...this.#source, [PROSE_MARK]: { at, of: blocks.length, ...(recorded ? { record: true } : {}) } } } as never),
       stream: [],
     }, { surfaceOp: 'append' }] as const)
     try {

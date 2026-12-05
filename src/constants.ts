@@ -100,6 +100,9 @@ export const CLAUDE_PROMPT_REFINE_PATH = '/plugins/dsh-claude/prompts/refine'
 /** The `source` key that marks a native prose row the plugin draws in place,
  *  between the Host tool cards (native-tool-rows.ts, client claudeProseDefinition). */
 export const PROSE_MARK = 'dshClaudeProse'
+/** The plugin record that carries one prose block, drawn live: the web
+ *  client holds back the marked assistant rows until a reload. */
+export const PROSE_RECORD_TYPE = 'plugin:dsh-claude/prose'
 
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const

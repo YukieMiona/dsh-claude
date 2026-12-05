@@ -79,6 +79,40 @@ describe('native tool rows', () => {
     expect(rows.call('toolu_2', 'Bash', {})).toBe(false)
   })
 
+  // The web client holds the marked rows back until a reload; a plugin
+  // record per block, written just before the batch, draws them live.
+  it('writes a prose record per block just before the batch, pointing at the call', () => {
+    const session = recordingSession()
+    const records: Array<{ type: string; data: Record<string, unknown>; seq: number }> = []
+    const writer = (type: string, data: object) => {
+      const [written] = session.append([['plugin:record', data]])
+      records.push({ type, data: data as Record<string, unknown>, seq: written!.seq })
+      return written!.seq
+    }
+    const rows = new NativeToolRows(session, cursor, source, writer)
+    rows.call('toolu_1', 'Bash', { command: 'ls' }, [{ type: 'reasoning', text: 'Need a listing.' }, { type: 'text', text: 'Listing first.' }])
+    const call = session.rows.find(row => row.type === 'tool/call')!
+    expect(records.map(record => record.type)).toEqual(['plugin:dsh-claude/prose', 'plugin:dsh-claude/prose'])
+    expect(records.map(record => record.seq + (record.data.toCall as number))).toEqual([call.seq, call.seq])
+    expect(records.map(record => [record.data.kind, record.data.text, record.data.at, record.data.of])).toEqual([['reasoning', 'Need a listing.', 0, 2], ['text', 'Listing first.', 1, 2]])
+    const marks = session.rows.filter(row => row.type === 'assistant/message')
+      .map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)
+    expect(marks).toEqual([{ at: 0, of: 2, record: true }, { at: 1, of: 2, record: true }, undefined])
+  })
+
+  it('lets the rows draw themselves once a record is refused', () => {
+    const session = recordingSession()
+    let calls = 0
+    const rows = new NativeToolRows(session, cursor, source, () => { calls += 1; throw new Error('not a store session') })
+    rows.call('toolu_1', 'Bash', {}, [{ type: 'text', text: 'one' }])
+    rows.call('toolu_2', 'Bash', {}, [{ type: 'text', text: 'two' }])
+    expect(calls).toBe(1)
+    const marks = session.rows.filter(row => row.type === 'assistant/message' && (row.data.message as { content: { type: string }[] }).content[0]?.type === 'text')
+      .map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)
+    expect(marks).toEqual([{ at: 0, of: 1 }, { at: 0, of: 1 }])
+    expect(rows.writing).toBe(true)
+  })
+
   it('leaves Task, Agent, AskUserQuestion and Workflow to the plugin', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
@@ -135,6 +169,30 @@ describe('native tool rows', () => {
         loader!.assertRelationships(restore.finish())
       }, `cut after row ${cut}`).not.toThrow()
     }
+  })
+
+  // Prose records sit in the log next to the rows; a reload must accept them.
+  it.runIf(existsSync(hostEntry))('loads with prose records in the log', async () => {
+    const loader = await hostLogLoader(hostEntry)
+    const { header, rows } = sampleLog(loader!.currentVersion)
+    type Row = { type: string; seq: number; sourceEventSeqs?: number[] }
+    const callAt = (rows as Row[]).findIndex(row => row.type === 'tool/call')
+    const record = { type: 'plugin:dsh-claude/prose', seq: 0, time: 1, ignorable: true, data: { turn: 1, step: 1, kind: 'text', text: 'Listing first.', toCall: 2, at: 0, of: 1 } }
+    const withRecord = [...(rows as Row[]).slice(0, callAt - 1), record, ...(rows as Row[]).slice(callAt - 1)]
+    const renumbered = new Map((withRecord as Row[]).filter(row => row !== record).map(row => [row.seq, withRecord.indexOf(row)]))
+    const log = withRecord.map((row, seq) => ({
+      ...row,
+      seq,
+      ...((row as Row).sourceEventSeqs === undefined ? {} : { sourceEventSeqs: (row as Row).sourceEventSeqs!.map(old => renumbered.get(old)!) }),
+    }))
+    const restore = loader!.createRestore(header, { recovery: 'strict', validation: 'transformed' })
+    expect(() => {
+      for (const row of log) {
+        loader!.admitRow(row)
+        restore.decodeRow(row)
+      }
+      loader!.assertRelationships(restore.finish())
+    }).not.toThrow()
   })
 
   // The probe must be able to fail: the same log without the announcing
