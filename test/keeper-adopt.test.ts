@@ -263,6 +263,27 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(second.queries).toHaveLength(1)
   })
 
+  it('does not end a kept mid-turn Claude when the taking-over turn asks for another model', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    const dir = first.queries[0]!.process.dir
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    void second.supervisor.runTurn({ agent: second.agent, prompt: 'now on opus', model: 'opus' }).catch(() => undefined)
+    await until(() => second.queries.length >= 1)
+    await until(() => second.queries[0]!.sent.length === 1)
+    expect(second.queries).toHaveLength(1)
+    expect(second.queries[0]!.process.dir).toBe(dir)
+    expect(second.queries[0]!.process.killed).toBe(false)
+    expect(readKeeperInfo(dir)).toMatchObject({ exit: null })
+  })
+
   it('adopts an idle Claude without opening a turn', async () => {
     const root = fixtureRoot()
     const first = harness(root)

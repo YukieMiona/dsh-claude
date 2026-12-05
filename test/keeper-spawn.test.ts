@@ -186,6 +186,34 @@ describe('Claude through a keeper', () => {
     }
   })
 
+  it('keeps a control request from Claude until the SDK answers it', async () => {
+    const kept = start()
+    const { attachKeeper } = await import('../src/keeper-client.ts')
+    const buffered = async (): Promise<number> => {
+      kept.detach()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const next = await attachKeeper(join(kept.dir, 'keeper.sock'), 5_000, kept.dir)
+      try {
+        return next.hello.buffered
+      } finally {
+        next.kill()
+        await new Promise(resolve => setTimeout(resolve, 300))
+        next.close()
+      }
+    }
+    const got = nextLines(kept, 2)
+    kept.stdin.write('raw {"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool"}}\n')
+    kept.stdin.write('raw {"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool"}}\n')
+    await got
+    // r1 answered, r2 still open (the owner had not answered the prompt).
+    const echoed = nextLines(kept, 1)
+    kept.stdin.write('{"type":"control_response","response":{"subtype":"success","request_id":"r1","response":{}}}\n')
+    await echoed
+    await new Promise(resolve => setTimeout(resolve, 100))
+    // Kept: r2 and the echo line after it. r1 went with its answer.
+    expect(await buffered()).toBe(2)
+  })
+
   it('rejects a wait that its signal aborts first', async () => {
     const kept = start()
     await expect(kept.waitForExit(AbortSignal.timeout(50))).rejects.toThrow()
