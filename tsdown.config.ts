@@ -28,6 +28,8 @@ export default defineConfig([
       index: 'src/index.ts',
       'preset-route': 'src/preset-route.ts',
       bin: 'src/bin.ts',
+      // Runs on its own outside the Host: node lib/keeper.mjs <dir>.
+      keeper: 'src/keeper.ts',
     },
     outDir: 'lib',
     format: 'esm',
