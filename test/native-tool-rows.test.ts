@@ -114,6 +114,29 @@ describe('native tool rows', () => {
     expect(await probeNativeToolRows(hostEntry)).toEqual({ ok: true, reason: '' })
   })
 
+  // DSH can die at any row of a native turn. On reopen the Host appends its
+  // own crash closers (dsh-session interruptedTurnClosers: an error result for
+  // each announced call left open, then step/end and turn/end). Every cut of a
+  // turn written by these rows must load after that repair (keeper plan, step 0).
+  it.runIf(existsSync(hostEntry))('loads after the Host crash repair at every cut of a turn', async () => {
+    const loader = await hostLogLoader(hostEntry)
+    const session = await import('/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session/lib/index.js' as string) as { interruptedTurnClosers: (events: readonly unknown[]) => unknown[] }
+    const { header, rows } = sampleLog(loader!.currentVersion)
+    const body = (rows as { type: string }[]).filter(row => row.type !== 'step/end' && row.type !== 'turn/end')
+    for (let cut = 1; cut <= body.length; cut++) {
+      const kept = body.slice(0, cut)
+      const all = [...kept, ...JSON.parse(JSON.stringify(session.interruptedTurnClosers(kept))) as unknown[]]
+      const restore = loader!.createRestore(header, { recovery: 'strict', validation: 'transformed' })
+      expect(() => {
+        for (const row of all) {
+          loader!.admitRow(row)
+          restore.decodeRow(row)
+        }
+        loader!.assertRelationships(restore.finish())
+      }, `cut after row ${cut}`).not.toThrow()
+    }
+  })
+
   // The probe must be able to fail: the same log without the announcing
   // messages is the shape issue #57 wrote, and the Host refuses it.
   it.runIf(existsSync(hostEntry))('is refused by the installed Host without the announcements', async () => {
