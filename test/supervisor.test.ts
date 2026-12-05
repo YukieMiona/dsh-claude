@@ -1217,6 +1217,52 @@ describe('Claude supervisor', () => {
     await runtime.dispose()
   })
 
+  // Seen live 2026-12-05: task_updated brings the status before the
+  // notification that names the output file; the job must wait for it, and a
+  // Workflow job gets its agent lines and its result before it closes.
+  it('settles a job from the notification, not the bare status before it, with the Workflow log first', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const calls: string[] = []
+    const runtime = new ClaudeSupervisor({
+      runtime: { spawn: () => { throw new Error('fake query must not spawn') } },
+      approval: { request: async () => 'allowed-once' },
+      userQuestions: { ask: async () => ({ answers: [] }) },
+      config: { executablePath: '/local/claude', idleTimeoutMs: 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin' },
+      queryFactory: transport.create,
+      sidecar: new ClaudeSidecarRepository({ root: join(tmpdir(), `dsh-claude-jobs-${randomUUID()}`) }),
+      hostJobs: {
+        started: () => undefined,
+        progress: (_s: string, _t: string, line: string) => { calls.push(`progress ${line}`) },
+        log: (_s: string, _t: string, lines: readonly string[]) => { if (lines.length > 0) calls.push(`log ${lines.join(' | ')}`) },
+        settleSoon: (_s: string, _t: string, status: string) => { calls.push(`soon ${status}`) },
+        settled: (_s: string, _t: string, status: string, _summary?: string, file?: string) => { calls.push(`settled ${status} ${file === undefined ? '' : 'file'}`) },
+        noteOutput: () => undefined,
+      },
+    } as never)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello' })
+    const query = transport.queries[0]!
+    const outputFile = join(tmpdir(), `dsh-claude-wf-${randomUUID()}.output`)
+    await writeFile(outputFile, JSON.stringify({ result: { total: 3 } }))
+    query.push(init())
+    query.push({ type: 'system', subtype: 'task_started', task_id: 'w1', tool_use_id: 'call-1', task_type: 'local_workflow', workflow_name: 'test', session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', workflow_progress: [{ type: 'workflow_phase', index: 1, title: 'Count' }, { type: 'workflow_agent', index: 1, label: 'a', phaseIndex: 1, state: 'done' }], session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_updated', task_id: 'w1', patch: { status: 'completed' }, session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_notification', task_id: 'w1', tool_use_id: 'call-1', status: 'completed', summary: 'done', output_file: outputFile, session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push(result())
+    await collect(output)
+    await vi.waitFor(() => { expect(calls.at(-1)).toBe('settled completed file') })
+    expect(calls).toEqual([
+      'log ✓ Count / a',
+      'progress Count · 1/1',
+      'soon completed',
+      'log  | {\n  "total": 3\n}',
+      'settled completed file',
+    ])
+    await rm(outputFile, { force: true })
+    await runtime.dispose()
+  })
+
   it('tracks Claude tasks on the session board, including after the turn ends', async () => {
     const transport = factory()
     const owner = fakeAgent()

@@ -203,7 +203,18 @@ export class ClaudeHostJobs {
   removed(sessionId: string, taskId: string): void {
     const job = this.#jobs.get(keyOf(sessionId, taskId))
     if (job === undefined || job.removal !== undefined) return
-    job.removal = setTimeout(() => { this.settled(sessionId, taskId, 'completed') }, HOST_JOB_SETTLE_GRACE_MS)
+    this.settleSoon(sessionId, taskId, 'completed')
+  }
+
+  /** A status without the notification that follows it (`task_updated` comes
+   *  first): settle after the grace period unless the notification, which
+   *  names the output file and the result, arrives first. Settling at once
+   *  closed the job before its output was known, and it opened empty. */
+  settleSoon(sessionId: string, taskId: string, status: ClaudeHostJobStatus, summary?: string): void {
+    const job = this.#jobs.get(keyOf(sessionId, taskId))
+    if (job === undefined) return
+    if (job.removal !== undefined) clearTimeout(job.removal)
+    job.removal = setTimeout(() => { this.settled(sessionId, taskId, status, summary) }, HOST_JOB_SETTLE_GRACE_MS)
     job.removal.unref?.()
   }
 
