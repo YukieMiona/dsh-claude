@@ -1441,7 +1441,12 @@ export class ClaudeSupervisor {
       if (failure === undefined) return
       if (createdForRequest !== undefined) {
         if (this.#entries.get(sessionId) === createdForRequest) this.#entries.delete(sessionId)
-        await this.#disposeEntry(createdForRequest, 'admission cancelled')
+        // A process started for this turn ends with it, unless it is a kept
+        // Claude and the Host is going away: then it waits for the next Host.
+        const handOn = this.#disposed
+          ? createdForRequest.process instanceof KeeperClaudeProcess
+          : this.#abortedByHostStop(request.signal, createdForRequest)
+        await this.#disposeEntry(createdForRequest, handOn ? PLUGIN_UNLOADED : 'admission cancelled')
         createdForRequest = undefined
       }
       throw failure
