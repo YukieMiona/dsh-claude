@@ -12,6 +12,7 @@ import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
 import type { ClaudeActivityChatData } from '../src/client/conversation-sidecar.ts'
 import {
   claudeActivityStepDefinition,
+  claudeProseDefinition,
   claudeTurnDefinition,
   selectClaudeTurn,
   transcriptItemsForStep,
@@ -187,7 +188,7 @@ async function conversationAssembler(): Promise<InstanceType<typeof Conversation
   }
   const assembler = new ConversationNodeAssembler(
     {
-      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, userTestDefinition, assistantTestDefinition],
+      entries: () => [claudeTurnDefinition, claudeActivityStepDefinition, claudeProseDefinition, userTestDefinition, assistantTestDefinition],
       fallbackEntry: () => undefined,
     },
     { entries: () => [timelineView, chatView] },
@@ -209,6 +210,41 @@ async function projectConversation(events: readonly unknown[]): Promise<TestProj
 }
 
 describe('Claude sidecar conversation projection', () => {
+  // Through the real assembler: a marked prose row is claimed by the plugin
+  // node (the stand-in for the Host assistant node never sees it), and sits
+  // just ahead of its tool call's card, after the Host process control.
+  it('claims marked prose rows and anchors them just before their tool call', async () => {
+    const row = (seq: number, content: object[], mark?: object) => ({
+      type: 'assistant/message', seq, time: seq, surfaceOp: 'append',
+      data: { turn: 1, step: 1, stream: mark === undefined && content.every(block => (block as { type: string }).type !== 'tool-call') ? [{ type: 'chunk' }] : [], message: { role: 'assistant', id: `m${seq}`, content, source: { kind: 'model', provider: 'claude', model: 'default', ...(mark === undefined ? {} : { dshClaudeProse: mark }) } } },
+    })
+    const call = (seq: number, id: string) => [
+      row(seq, [{ type: 'tool-call', id, name: 'bash', arguments: '{}' }]),
+      { type: 'tool/call', seq: seq + 1, time: seq + 1, data: { turn: 1, step: 1, callId: id, name: 'bash', arguments: '{}' } },
+    ]
+    const { chat } = await projectConversation([
+      { type: 'turn/start', seq: 1, time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: 2, time: 2, data: { turn: 1, step: 1 } },
+      row(3, [{ type: 'reasoning', text: 'Need a listing.' }], { at: 0, of: 2 }),
+      row(4, [{ type: 'text', text: 'Listing first.' }], { at: 1, of: 2 }),
+      ...call(5, 't1'),
+      row(7, [{ type: 'text', text: 'Next, the summary.' }], { at: 0, of: 1 }),
+      ...call(8, 't2'),
+      row(10, [{ type: 'text', text: 'All done.' }]),
+      { type: 'step/end', seq: 11, time: 11, data: { turn: 1, step: 1 } },
+      { type: 'turn/end', seq: 12, time: 12, data: { turn: 1 } },
+    ] as never)
+    const prose = chat.filter(node => node.kind === 'claude-prose')
+    expect(prose.map(node => Number(node.anchorSeq.toFixed(2)))).toEqual([5.95, 5.97, 8.95])
+    // Each sits after the Host process control (first call seq - 0.1) and
+    // before its call's card (anchored at the call seq).
+    expect(prose[0]!.anchorSeq).toBeGreaterThan(6 - 0.1)
+    expect(prose[2]!.anchorSeq).toBeLessThan(9)
+    expect(prose.map(node => node.groupTree)).toEqual([undefined, 'process', 'process'])
+    // The Host assistant stand-in never received a prose row.
+    expect(chat.find(node => node.kind === 'test-assistant')?.anchorSeq).toBe(5)
+  })
+
   it('folds a task call, its nested subagent calls, and its result into one group entry', () => {
     const items = transcriptItemsForStep([taskCall, nestedStarted, nestedDone, taskDone], 2, 1)
     expect(items).toHaveLength(1)
@@ -904,6 +940,19 @@ describe('Claude sidecar conversation projection', () => {
     // empty stream and must not move the plugin group's anchor.
     const row = assistant(3, 1)
     expect(claudeActivityStepDefinition.match({ ...row, data: { ...row.data, stream: [] } } as never)).toBeNull()
+    // A marked prose row is claimed by the plugin's own node, anchored at
+    // its seq so it draws before the tool card that follows it.
+    const prose = (seq: number, block: object, mark = true) => ({
+      type: 'assistant/message', seq, time: seq,
+      data: { turn: 2, step: 1, stream: [], message: { role: 'assistant', content: [block], source: { provider: 'claude', model: 'default', ...(mark ? { dshClaudeProse: { at: 0, of: 1 } } : {}) } } },
+    })
+    expect(claudeProseDefinition.match(prose(5, { type: 'text', text: 'Listing first.' }) as never)).toEqual({ id: 'prose:5', role: 'start', exclusive: true })
+    expect(claudeProseDefinition.match(prose(5, { type: 'text', text: 'x' }, false) as never)).toBeNull()
+    expect(claudeProseDefinition.match(prose(5, { type: 'tool-call', id: 't', name: 'bash', arguments: '{}' }) as never)).toBeNull()
+    expect(claudeProseDefinition.match(assistant(3, 1) as never)).toBeNull()
+    const state = claudeProseDefinition.start({} as never, { event: prose(7, { type: 'reasoning', text: 'Weighing.' }) } as never)
+    expect(claudeProseDefinition.buildViewNode({ state, key: 'k', id: 'prose:7', start: { location: { kind: 'unresolved' } } } as never))
+      .toMatchObject({ kind: 'claude-prose', anchorSeq: 8.95, data: { kind: 'reasoning', text: 'Weighing.' } })
     expect(claudeTurnDefinition.match(assistant(3, 1, 'claudette') as never)).toBeNull()
     expect(projection.timeline.turns.get(2)?.data.get('claudeCode')).toEqual({ turn: 2 })
     expect(projection.chat.map(node => [node.kind, node.data])).toEqual([

@@ -131,9 +131,9 @@ export type ClaudeTurnStreamEvent =
   /** One settled Claude thinking block, forwarded only for the native
    *  renderer, which draws it as a DSH reasoning block. */
   | { type: 'thinking'; text: string }
-  /** Native tool rows: all of the turn's thinking and prose, in Claude's
-   *  order, sent when the turn completes. The Host draws one assistant
-   *  message per step, so it shows below the tool cards. */
+  /** Native tool rows: the thinking and prose after the turn's last tool
+   *  call, in Claude's order. Earlier segments went to the log as marked
+   *  rows the plugin draws between the tool cards. */
   | { type: 'blocks'; blocks: readonly ProseBlock[] }
   /** Claude started its first output of the turn (a thinking, text or tool
    *  block of the main thread), sent once per turn so the Host can see
@@ -2303,13 +2303,14 @@ export class ClaudeSupervisor {
         if (message.parentToolUseId === undefined) {
           this.#closeTranscriptTextSegment(active)
           // Written before the sidecar record, which reads it to decide
-          // who draws the card. The prose before the call stays in the
-          // segment: the Host keeps one assistant message per step and draws
-          // only the last one, so a prose row written here would be hidden
-          // by the step's answer. It goes out with the final blocks instead.
+          // who draws the card. The prose before the call goes in the same
+          // batch, as marked rows the plugin draws just above the card.
+          // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion) write nothing;
+          // their prose stays in the segment for the next call or the answer.
+          if (active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true) {
+            active.segment.length = 0
+          }
           active.segmentBreak = true
-          // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion) are skipped there.
-          active.rows?.call(message.toolUseId, message.toolName, message.input)
         }
         await this.#appendActivity(active, {
           kind: message.parentToolUseId === undefined ? 'tool-call' : 'subagent',
@@ -2663,6 +2664,8 @@ export class ClaudeSupervisor {
       this.#emitProse(active, 'text', result.text)
     }
     await this.#upsertTranscriptText(active)
+    // Kept in the segment: it is part of the reply, which the final blocks
+    // (or the unmarked row of a turn that ends early) carry.
     active.segmentBreak = true
     active.output.push({ type: 'segment-complete', text: active.text })
     active.sawTextDelta = false

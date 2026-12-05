@@ -585,3 +585,23 @@ export function ClaudeTranscriptFlow({ items, t, onBackground, files }: { items:
     </div>
   )
 }
+
+export type ClaudeProseNodeProps = Omit<ChatNodeViewProps<'claude-prose'>, 't'> & { t: Translate; files?: FileMentionSource }
+
+/** One block of Claude's thinking or prose drawn between the Host's tool
+ *  cards (native tool rows): prose as the transcript draws it, thinking as
+ *  the collapsed thinking row. */
+export function ClaudeProseNode({ node, t, files }: ClaudeProseNodeProps) {
+  const markdownLabels = useClaudeMarkdownLabels(t)
+  ensureActivityCss()
+  const block = node.data
+  if (block.kind === 'text') {
+    return <div className="dsh-claude-flow"><ClaudeTranscriptText text={block.text} labels={markdownLabels} files={files} t={t} /></div>
+  }
+  const row: ClaudeActivityChatData = {
+    activity: { turn: 0, step: 0, ordinal: 0, kind: 'thinking', phase: 'completed', summary: block.text },
+    running: false,
+    subcalls: [],
+  } as unknown as ClaudeActivityChatData
+  return <div className="dsh-claude-flow"><ActivityRow row={row} t={t} /></div>
+}
