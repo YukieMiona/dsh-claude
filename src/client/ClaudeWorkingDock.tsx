@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudeClientProjection } from './projection.ts'
+import { workingDock as dockStyle } from './styles.ts'
 import { elapsedClock, phaseLabel, workingState } from './working-line.ts'
 
 export interface ClaudeWorkingDockInjected {
@@ -102,17 +103,6 @@ function sameWorkingState(a: ReturnType<typeof workingState>, b: ReturnType<type
     && (a.phase.kind !== 'tool' || (b.phase.kind === 'tool' && a.phase.name === b.phase.name))
 }
 
-const dockStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  gap: 6,
-  minWidth: 0,
-  padding: '2px 4px',
-  fontSize: 13,
-  lineHeight: '20px',
-  color: 'var(--dsw-alias-label-tertiary)',
-  whiteSpace: 'nowrap',
-}
 const hiddenStyle: React.CSSProperties = { display: 'none' }
 const glyphStyle: React.CSSProperties = { flex: 'none', color: 'var(--dsw-alias-label-caption)' }
 const labelStyle: React.CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }

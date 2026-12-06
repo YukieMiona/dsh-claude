@@ -1064,6 +1064,25 @@ const dockSurface: CSSProperties = {
   boxShadow: 'var(--dsw-elevation-panel)',
 }
 
+/** The working line above the composer. Each dock entry spans the whole
+ *  composer stack, so the line takes the dock bars' width and centring, and
+ *  its text starts where the repository bar's content does. */
+export const workingDock: CSSProperties = {
+  width: DOCK_WIDTH,
+  maxWidth: DOCK_MAX_WIDTH,
+  margin: '0 auto',
+  boxSizing: 'border-box',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  minWidth: 0,
+  padding: '2px 12px',
+  fontSize: 13,
+  lineHeight: '20px',
+  color: 'var(--dsw-alias-label-tertiary)',
+  whiteSpace: 'nowrap',
+}
+
 export const repositoryBarFrame: CSSProperties = {
   width: DOCK_WIDTH,
   maxWidth: DOCK_MAX_WIDTH,
