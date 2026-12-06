@@ -645,6 +645,10 @@ function rootCallSummary(toolName: string, input: unknown): string {
   return `Claude called ${toolName}`
 }
 
+/** Keeper adoption: how often a failed agent resume is tried, and the pause
+ *  between tries, while the Host may still be loading its sessions. */
+const KEEPER_AGENT_RETRY = { attempts: 4, delayMs: 5_000 }
+
 /** Records the plugin draws even under the native renderer: Claude's root tool
  *  cards, their results and denials, and the subagent calls nested in them,
  *  unless the Host draws that call from its own tool rows. */
@@ -916,18 +920,47 @@ export class ClaudeSupervisor {
   /** Take back the Claude processes the last Host left running in keepers.
    *  A process that was mid-turn gets a DSH turn that shows the rest of its
    *  work; an idle one simply serves the session's next turn. */
-  async adoptKeepers(ensureAgent: (sessionId: string) => Promise<Agent | undefined>, root?: string): Promise<void> {
-    const found = detachedKeepers(root)
+  async adoptKeepers(
+    ensureAgent: (sessionId: string) => Promise<Agent | undefined>,
+    root?: string,
+    retry: { readonly attempts: number; readonly delayMs: number } = KEEPER_AGENT_RETRY,
+  ): Promise<void> {
+    // A keeper that was mid-turn first: its page shows the turn stopped until
+    // the reattached turn opens. An idle one only serves the next turn. The
+    // sort is stable, so one session's keepers stay newest first.
+    const found = detachedKeepers(root).sort((left, right) => Number(right.record.midTurn) - Number(left.record.midTurn))
     keeperTrace(`pass start: ${String(found.length)} detached keeper(s)${found.map(({ dir, record }) => ` ${dir}=${record.sessionId}${record.midTurn ? '(mid-turn)' : ''}`).join('')}`, root)
+    // Resolve every session's agent at once: a resume takes 20-60 s on a
+    // loaded Host (measured 2026-12-06), and one after another the last
+    // mid-turn keeper waited for all the others.
+    const resolving = new Map<string, Promise<Agent | undefined>>()
+    const resolve = async (sessionId: string): Promise<Agent | undefined> => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await ensureAgent(sessionId)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          keeperTrace(`${sessionId}: agent failed (attempt ${String(attempt)}): ${reason}`, root)
+          // The Host can still be loading its sessions: try again a little later.
+          if (attempt >= retry.attempts || this.#disposed) throw error
+          await new Promise(done => { setTimeout(done, retry.delayMs).unref?.() })
+        }
+      }
+    }
+    for (const { record } of found) {
+      if (resolving.has(record.sessionId)) continue
+      keeperTrace(`${record.sessionId}: resolving agent`, root)
+      const pending = resolve(record.sessionId)
+      pending.catch(() => undefined)
+      resolving.set(record.sessionId, pending)
+    }
     for (const { dir, record } of found) {
       if (this.#disposed) return
       const sessionId = record.sessionId
       let agent: Agent | undefined
-      keeperTrace(`${sessionId}: resolving agent`, root)
       try {
-        agent = await ensureAgent(sessionId)
+        agent = await resolving.get(sessionId)
       } catch (error) {
-        keeperTrace(`${sessionId}: agent failed: ${error instanceof Error ? error.message : String(error)}`, root)
         this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${error instanceof Error ? error.message : String(error)}`)
       }
       keeperTrace(`${sessionId}: agent ${agent === undefined ? 'missing' : 'ready'}; waiting for the admission gate`, root)
