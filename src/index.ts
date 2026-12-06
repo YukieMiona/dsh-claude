@@ -114,6 +114,10 @@ const CLAUDE_SCOPE_UNAVAILABLE_MESSAGE = 'agent command scope unavailable (prese
 const CATALOG_RETRY_MS = 5_000
 /** How long after the plugin loads it restarts the schedules of the last run. */
 const LOOP_RESTORE_DELAY_MS = 20_000
+/** Keepers start sooner than the loops: a mid-turn session shows its turn
+ *  stopped until it is adopted. A resume the Host refuses this early is
+ *  tried again (supervisor KEEPER_AGENT_RETRY). */
+const KEEPER_ADOPT_DELAY_MS = 3_000
 const KEEPER_PRUNE_INTERVAL_MS = 60 * 60 * 1_000
 const GATEWAY_MODELS_REFRESH_MS = 10 * 60 * 1_000
 const GATEWAY_MODELS_RETRY_MS = 30_000
@@ -729,7 +733,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         keeperTrace('adoption timer fired')
         void supervisor.adoptKeepers(sessionId => ensureAgent(ctx, sessionId))
           .finally(() => { pruneKeepers() })
-      }, LOOP_RESTORE_DELAY_MS)
+      }, KEEPER_ADOPT_DELAY_MS)
       timer.unref?.()
       // Keepers that exited since: their directories go once an hour.
       const sweep = setInterval(pruneKeepers, KEEPER_PRUNE_INTERVAL_MS)

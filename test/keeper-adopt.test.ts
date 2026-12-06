@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -386,5 +387,48 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     await second.supervisor.adoptKeepers(async () => undefined, join(root, 'keepers'))
     expect(second.queries).toEqual([])
     expect(detachedKeepers(join(root, 'keepers'))).toHaveLength(1)
+  })
+})
+
+describe('keeper adoption pass order', () => {
+  /** A detached keeper on disk whose pid is a sleeping child: alive, but
+   *  never attached, since every agent here resolves to undefined. */
+  const sleepers: ChildProcess[] = []
+  afterEach(() => { for (const child of sleepers.splice(0)) child.kill() })
+  function fakeKeeper(keepers: string, name: string, sessionId: string, midTurn: boolean, startedAt: number): void {
+    const dir = join(keepers, name)
+    mkdirSync(dir, { mode: 0o700 })
+    const sleeper = spawn('sleep', ['60'], { stdio: 'ignore' })
+    sleepers.push(sleeper)
+    writeFileSync(join(dir, 'keeper.json'), JSON.stringify({ pid: sleeper.pid, claudePid: sleeper.pid, sessionId, startedAt, exit: null }))
+    writeFileSync(join(dir, 'adopt.json'), JSON.stringify({ sessionId, model: 'default', midTurn, promptUuids: [] }))
+  }
+
+  it('resolves every agent at once, mid-turn keepers first, and retries a refused resume', async () => {
+    const root = fixtureRoot()
+    const keepers = join(root, 'keepers')
+    fakeKeeper(keepers, 'a', 'idle-session', false, 3)
+    fakeKeeper(keepers, 'b', 'busy-session', true, 1)
+    const { supervisor } = harness(root)
+    const calls: string[] = []
+    let refusals = 0
+    let release: () => void = () => undefined
+    const gate = new Promise<void>(done => { release = done })
+    const pass = supervisor.adoptKeepers(async sessionId => {
+      calls.push(sessionId)
+      if (sessionId === 'busy-session' && refusals === 0) {
+        refusals += 1
+        throw new Error('session not loaded yet')
+      }
+      await gate
+      return undefined
+    }, keepers, { attempts: 3, delayMs: 1 })
+    // Both resumes start before either finishes; the mid-turn one goes first.
+    await until(() => calls.length >= 2)
+    expect(calls.slice(0, 2)).toEqual(['busy-session', 'idle-session'])
+    release()
+    await pass
+    expect(calls.filter(id => id === 'busy-session')).toHaveLength(2)
+    await supervisor.dispose()
   })
 })
