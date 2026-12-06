@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -74,6 +74,23 @@ describe('PushStore', () => {
     expect(a).toBe(b)
     const later = await new PushStore(dir).vapidKeys()
     expect(later.publicKey).toBe(a.publicKey)
+  })
+
+  it.each([
+    ['not JSON', '{"publicKey":'],
+    ['without the private key', '{"publicKey":"BPx"}'],
+  ])('refuses a damaged key file (%s) and leaves it as it is', async (_name, text) => {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'vapid.json'), text)
+    await expect(new PushStore(dir).vapidKeys()).rejects.toThrow(/damaged/)
+    expect(await readFile(join(dir, 'vapid.json'), 'utf8')).toBe(text)
+  })
+
+  it('refuses a key file it cannot read and does not replace it', async () => {
+    // A folder in the file's place: EISDIR, not ENOENT.
+    await mkdir(join(dir, 'vapid.json'), { recursive: true })
+    await expect(new PushStore(dir).vapidKeys()).rejects.toThrow(/unreadable/)
+    expect((await stat(join(dir, 'vapid.json'))).isDirectory()).toBe(true)
   })
 
   it('keeps every row when adds race', async () => {

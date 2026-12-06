@@ -15,7 +15,8 @@ self.addEventListener("push", (event) => {
   const session = typeof d.session === "string" && d.session ? d.session : null;
   event.waitUntil(self.registration.showNotification(d.title || "Claude Code", {
     body: d.body || "",
-    tag: session || "dshc",
+    // The page notice uses the same tag, so one replaces the other.
+    tag: session ? "dshc:" + session : "dshc",
     renotify: true,
     data: { session: session },
   }));

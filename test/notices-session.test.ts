@@ -5,6 +5,7 @@ import { pushBody, pushTitle, SessionNotices, turnEndNotice, type NoticeSession 
 const DELAY = 60_000
 const top: NoticeSession = { id: 'ses_top', header: {} }
 const child: NoticeSession = { id: 'ses_child', header: { origin: 'subagent' } }
+const side: NoticeSession = { id: 'ses_side', header: { origin: 'side', parentSession: 'ses_top' } }
 
 let sent: PushPayload[]
 let devices: boolean
@@ -21,6 +22,8 @@ function notices(): SessionNotices {
 }
 
 const turnEnd = (kind: string) => ({ type: 'turn/end', data: { turn: 1, reason: { kind } } })
+const asked = (id: string, toolName = 'Bash') => ({ type: 'approval/asked', data: { id, toolName } })
+const decided = (id: string) => ({ type: 'approval/decided', data: { id, outcome: 'allowed-once' } })
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -33,8 +36,8 @@ afterEach(() => { vi.useRealTimers() })
 describe('turn end mapping', () => {
   it.each([
     ['completed', 'finished'],
-    ['max-tokens', 'finished'],
-    ['blocked', 'finished'],
+    ['max-tokens', 'failed'],
+    ['blocked', 'failed'],
     ['error', 'failed'],
     ['aborted', undefined],
     ['interrupted', undefined],
@@ -52,12 +55,10 @@ describe('push text', () => {
     expect(pushTitle(undefined)).toBe('Claude Code')
   })
 
-  it('uses fixed event lines and only a cleaned tool name', () => {
+  it('uses fixed event lines', () => {
     expect(pushBody('finished')).toBe('Finished')
     expect(pushBody('failed')).toBe('Failed')
     expect(pushBody('question')).toBe('Asks a question')
-    expect(pushBody('permission', 'Bash')).toBe('Needs permission: Bash')
-    expect(pushBody('permission', 'mcp__x__y <b>')).toBe('Needs permission: mcp__x__yb')
     expect(pushBody('permission')).toBe('Needs permission')
   })
 })
@@ -98,10 +99,11 @@ describe('SessionNotices', () => {
     expect(sent).toEqual([])
   })
 
-  it('never pushes for a subagent child session', async () => {
+  it.each([['subagent', child], ['side conversation', side]])('never pushes for a %s', async (_name, session) => {
     const n = notices()
-    n.onSessionEvent(child, turnEnd('completed'))
-    expect(n.schedule(child, 'permission', 'Bash')).toBeUndefined()
+    n.onSessionEvent(session, turnEnd('completed'))
+    n.onSessionEvent(session, asked('a1'))
+    expect(n.schedule(session, 'permission')).toBeUndefined()
     await vi.advanceTimersByTimeAsync(DELAY)
     expect(sent).toEqual([])
   })
@@ -115,7 +117,7 @@ describe('SessionNotices', () => {
 
   it('lets a newer event replace the pending one', async () => {
     const n = notices()
-    n.schedule(top, 'permission', 'Bash')
+    n.schedule(top, 'permission')
     await vi.advanceTimersByTimeAsync(DELAY / 2)
     n.onSessionEvent(top, turnEnd('completed'))
     // The replaced timer is cleared, not left to fire into a token check.
@@ -150,43 +152,63 @@ describe('SessionNotices', () => {
     expect(sent).toEqual([])
   })
 
-  describe('approval and question wrappers', () => {
-    const agent = { id: 'ses_top', session: top }
+  describe('approval events', () => {
+    const toolName = 'mcp__acme_crm__export'
 
-    it('pushes a permission still open after the delay and settles on the answer', async () => {
+    it('pushes a permission still open after the delay, without the tool name', async () => {
       const n = notices()
-      let answer!: (value: 'allowed-once') => void
-      const approval = { request: vi.fn(() => new Promise<'allowed-once'>(resolve => { answer = resolve })) }
-      const wrapped = n.wrapApproval(approval as never)
-      const request = { agent, toolName: 'Bash', reason: 'run rm -rf build', signal: new AbortController().signal }
-      const outcome = wrapped.request(request as never)
-      expect(approval.request).toHaveBeenCalledWith(request)
+      n.onSessionEvent(top, asked('a1', toolName))
       await vi.advanceTimersByTimeAsync(DELAY)
-      expect(sent).toEqual([{ title: 'Fix the build', body: 'Needs permission: Bash', session: 'ses_top', event: 'permission' }])
-      answer('allowed-once')
-      expect(await outcome).toBe('allowed-once')
+      expect(sent).toEqual([{ title: 'Fix the build', body: 'Needs permission', session: 'ses_top', event: 'permission' }])
+      expect(JSON.stringify(sent)).not.toContain('acme')
     })
 
-    it('sends nothing when the permission is answered within the delay', async () => {
+    it('sends nothing when the permission is decided within the delay', async () => {
       const n = notices()
-      const approval = { request: vi.fn(async () => 'rejected' as const) }
-      await n.wrapApproval(approval as never).request({ agent, toolName: 'Bash' } as never)
+      n.onSessionEvent(top, asked('a1', toolName))
+      n.onSessionEvent(top, decided('a1'))
       await vi.advanceTimersByTimeAsync(DELAY)
       expect(sent).toEqual([])
       expect(n.pendingCount()).toBe(0)
     })
 
-    it('an answer does not cancel a newer event of the same session', async () => {
+    it('a decision does not cancel a newer event of the same session', async () => {
       const n = notices()
-      let answer!: () => void
-      const approval = { request: () => new Promise<'allowed-once'>(resolve => { answer = () => resolve('allowed-once') }) }
-      const outcome = n.wrapApproval(approval as never).request({ agent, toolName: 'Bash' } as never)
+      n.onSessionEvent(top, asked('a1'))
       n.onSessionEvent(top, turnEnd('completed'))
-      answer()
-      await outcome
+      n.onSessionEvent(top, decided('a1'))
       await vi.advanceTimersByTimeAsync(DELAY)
       expect(sent.map(p => p.event)).toEqual(['finished'])
     })
+
+    it('keeps the push for an older ask still open when the newer one is decided', async () => {
+      const n = notices()
+      n.onSessionEvent(top, asked('old'))
+      await vi.advanceTimersByTimeAsync(DELAY / 2)
+      n.onSessionEvent(top, asked('new'))
+      n.onSessionEvent(top, decided('new'))
+      // The older ask goes when it would have gone on its own.
+      await vi.advanceTimersByTimeAsync(DELAY / 2 - 1)
+      expect(sent).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sent.map(p => p.event)).toEqual(['permission'])
+    })
+
+    it('keeps the newer ask\'s push when the older one is decided', async () => {
+      const n = notices()
+      n.onSessionEvent(top, asked('old'))
+      n.onSessionEvent(top, asked('new'))
+      n.onSessionEvent(top, decided('old'))
+      await vi.advanceTimersByTimeAsync(DELAY)
+      expect(sent.map(p => p.event)).toEqual(['permission'])
+      n.onSessionEvent(top, decided('new'))
+      await vi.advanceTimersByTimeAsync(DELAY)
+      expect(sent).toHaveLength(1)
+    })
+  })
+
+  describe('question wrapper', () => {
+    const agent = { id: 'ses_top', session: top }
 
     it('pushes a question without its text, and an approval-card question as a permission', async () => {
       const n = notices()
@@ -202,6 +224,16 @@ describe('SessionNotices', () => {
         { title: 'Fix the build', body: 'Needs permission', session: 'ses_top', event: 'permission' },
       ])
       expect(JSON.stringify(sent)).not.toContain('secret')
+    })
+
+    it('keeps the push for an older question when a newer one is answered', async () => {
+      const n = notices()
+      const wrapped = n.wrapQuestions({ ask: () => new Promise<never>(() => {}) } as never)
+      void wrapped.ask({ agent, questions: [{ id: 'q1', question: 'First?' }] } as never)
+      const answered = n.wrapQuestions({ ask: async () => ({ answers: [] }) } as never)
+      await answered.ask({ agent, questions: [{ id: 'q2', question: 'Second?' }] } as never)
+      await vi.advanceTimersByTimeAsync(DELAY)
+      expect(sent.map(p => p.event)).toEqual(['question'])
     })
 
     it('cancels a question when it is withdrawn', async () => {

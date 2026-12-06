@@ -29,12 +29,21 @@ export async function deliverPush(
   payload: PushPayload,
   warn: (message: string) => void,
   fetchImpl: typeof fetch = fetch,
+  error: (message: string) => void = warn,
 ): Promise<PushReport> {
   const report: PushReport = { sent: 0, failed: 0, removed: 0 }
   await store.load()
   const devices = store.devices()
   if (devices.length === 0) return report
-  const keys = await store.vapidKeys()
+  let keys
+  try {
+    keys = await store.vapidKeys()
+  } catch (cause) {
+    // An unreadable key file: no request can be signed, so none is sent.
+    error(`dsh-claude: push not sent: ${cause instanceof Error ? cause.message : String(cause)}`)
+    report.failed = devices.length
+    return report
+  }
   const plain = Buffer.from(JSON.stringify(payload))
   const gone = new Set<string>()
   await Promise.all(devices.map(async device => {
