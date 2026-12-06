@@ -510,6 +510,17 @@ export const zh = {
   teammateToolUses: '{count} 次工具调用',
   teammateResult: '交回的结果',
   teammateWorking: '正在工作，还没有输出',
+  working: '工作中',
+  workingWriting: '撰写中',
+  workingTool: '正在运行 {name}',
+  workingWaitingTasks: '等待后台任务',
+  workingWaitingYou: '等待你的回复',
+  closingDone: '用时 {duration} · {time} 完成',
+  durationSeconds: '{s} 秒',
+  durationMinutes: '{m} 分 {s} 秒',
+  durationHours: '{h} 小时 {m} 分',
+  closingStopped: '已停止 · 用时 {duration} · {time}',
+  closingFailed: '失败 · 用时 {duration} · {time}',
 } as const
 
 export const en = {
@@ -1024,6 +1035,17 @@ export const en = {
   teammateToolUses: '{count} tool calls',
   teammateResult: 'Report',
   teammateWorking: 'Working, no output yet',
+  working: 'Working',
+  workingWriting: 'Writing',
+  workingTool: 'Running {name}',
+  workingWaitingTasks: 'Waiting for background tasks',
+  workingWaitingYou: 'Waiting for you',
+  closingDone: 'Took {duration} · done {time}',
+  durationSeconds: '{s}s',
+  durationMinutes: '{m}m {s}s',
+  durationHours: '{h}h {m}m',
+  closingStopped: 'Stopped after {duration} · {time}',
+  closingFailed: 'Failed after {duration} · {time}',
 } as const
 
 export type ClaudeCodeSettingsKey = keyof typeof en

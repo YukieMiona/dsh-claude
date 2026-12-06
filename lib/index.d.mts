@@ -127,7 +127,7 @@ interface ClaudeUsage {
    *  that continues from here was restored on resume, one below it restarted. */
   processCostUsd?: number;
   /** Wall time from the turn being admitted to it settling. Measured here
-   *  rather than derived on the client: activities carry no timestamps. */
+   *  rather than derived on the client: only the turn-started record has a time. */
   durationMs?: number;
   /** Wall time to the first visible token of the turn. */
   ttftMs?: number;
@@ -175,6 +175,10 @@ interface ClaudeActivityEvent {
    *  is also handed to the Host as the answer and the plugin transcript skips
    *  it instead of drawing it a second time inside the fold. */
   answer?: true;
+  /** Wall-clock start (epoch ms). Set on the turn-started status only: the
+   *  working line above the composer counts from it, and a reloaded page
+   *  gets the same clock. Every other record still carries no time. */
+  at?: number;
 }
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {

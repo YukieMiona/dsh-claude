@@ -79,6 +79,8 @@ const ACTIVITY_CSS = [
   '.dsh-claude-turn-usage{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:10px;',
     'color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
   '.dsh-claude-turn-usage-label{color:var(--dsw-alias-label-caption)}',
+  '.dsh-claude-turn-closing{margin-top:10px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
+  '.dsh-claude-turn-closing+.dsh-claude-turn-usage{margin-top:2px}',
   '.dsh-claude-tool-terminal{display:flex;gap:8px;margin:6px 0 0;padding:8px 10px;max-height:220px;overflow:auto;',
     'border-radius:8px;background:var(--dsw-alias-markdown-code-block);font:var(--dsw-font-markdown-code-block-small)}',
   '.dsh-claude-tool-prompt{flex:none;user-select:none;color:var(--dsw-alias-label-caption)}',

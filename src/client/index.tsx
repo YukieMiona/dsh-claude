@@ -27,6 +27,7 @@ import { pluginRead } from './plugin-transport.ts'
 import { CLAUDE_GLOBAL_SETTINGS_PATH } from '../constants.ts'
 import { ClaudePlanHeaderAction, type ClaudePlanHeaderActionInjected } from './ClaudePlanHeaderAction.tsx'
 import { ClaudeRepositoryStatus, type ClaudeRepositoryStatusInjected } from './ClaudeRepositoryStatus.tsx'
+import { ClaudeWorkingDock, type ClaudeWorkingDockInjected } from './ClaudeWorkingDock.tsx'
 import { ClaudeReviewComments, type ClaudeReviewCommentsInjected } from './ClaudeReviewComments.tsx'
 import { CLAUDE_TAB_KINDS, registerClaudeSidebarTabs } from './sidebar-tabs.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -471,6 +472,14 @@ ${error.stack ?? ''}`
       }
     },
   }, ClaudeRepositoryStatus))
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+    name: 'conversation.input.dock',
+    id: 'claude-working-dock',
+    // Last in the dock, so it sits right above the input bar.
+    order: 42,
+    locale: namespace,
+    inject: (): ClaudeWorkingDockInjected => ({ t }),
+  }, ClaudeWorkingDock))
   // Selection toolbar over assistant replies (copy / ask a follow-up). Root
   // scoped: it resolves the on-screen session itself and only arms inside
   // sessions this plugin owns.

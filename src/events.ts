@@ -43,7 +43,7 @@ export interface ClaudeUsage {
    *  that continues from here was restored on resume, one below it restarted. */
   processCostUsd?: number
   /** Wall time from the turn being admitted to it settling. Measured here
-   *  rather than derived on the client: activities carry no timestamps. */
+   *  rather than derived on the client: only the turn-started record has a time. */
   durationMs?: number
   /** Wall time to the first visible token of the turn. */
   ttftMs?: number
@@ -93,6 +93,10 @@ export interface ClaudeActivityEvent {
    *  is also handed to the Host as the answer and the plugin transcript skips
    *  it instead of drawing it a second time inside the fold. */
   answer?: true
+  /** Wall-clock start (epoch ms). Set on the turn-started status only: the
+   *  working line above the composer counts from it, and a reloaded page
+   *  gets the same clock. Every other record still carries no time. */
+  at?: number
 }
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -264,6 +268,7 @@ export function normalizeActivity(
   if (activity.usage !== undefined) normalized.usage = { ...activity.usage }
   if (isClaudeRenderMode(activity.renderer)) normalized.renderer = activity.renderer
   if (activity.answer === true) normalized.answer = true
+  if (typeof activity.at === 'number' && Number.isFinite(activity.at) && activity.at > 0) normalized.at = Math.floor(activity.at)
   return normalized
 }
 
@@ -525,6 +530,16 @@ export function currentClaudeActivityCursor(events: readonly SessionEvent[]): Cl
     throw new Error('dsh-claude: Claude activity requires an open DSH step')
   }
   return { turn, step, nextOrdinal: 0 }
+}
+
+/** When the Host opened a turn (its `turn/start` event), the same time the
+ *  Host's running row and turn header count from. */
+export function turnStartTime(events: readonly SessionEvent[], turn: number): number | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type === 'turn/start' && (event.data as { turn?: unknown }).turn === turn) return event.time
+  }
+  return undefined
 }
 
 export function latestClaudeSessionBinding(

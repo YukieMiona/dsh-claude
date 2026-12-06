@@ -368,5 +368,13 @@ describe('trimActivities', () => {
     expect(count('subagent')).toBe(2_599)
     expect(count('status', 4)).toBe(400)
   })
+  it('keeps the running turn\'s start record when that turn alone is over the cap', () => {
+    const rows: ClaudeActivityEvent[] = [{ turn: 5, step: 1, ordinal: 0, kind: 'status', phase: 'started', title: 'Claude Code turn started', at: 1 }]
+    for (let index = 1; index <= 9_500; index += 1) rows.push({ turn: 5, step: 1, ordinal: index, kind: 'subagent', parentToolUseId: 'spawn', toolName: 'Read' })
+    const kept = trimActivities(rows)
+    expect(kept).toHaveLength(9_000)
+    expect(kept[0]).toMatchObject({ title: 'Claude Code turn started', at: 1 })
+    expect(kept.at(-1)?.ordinal).toBe(9_500)
+  })
 })
 
