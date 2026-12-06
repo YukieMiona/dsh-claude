@@ -113,7 +113,7 @@ describe('provider routes of a lineup', () => {
       'claude:codex': 'Claude Code · ChatGPT',
     })
     expect(claudeModelsOf('claude').map(model => model.id)).toEqual([
-      'default', 'opus', 'claude/claude-opus-5-5[1m]', 'claude-haiku-5-5',
+      'default', 'opus', 'claude/claude-opus-5-5[1m]', 'claude-haiku-5-5', 'opus[1m]', 'fable', 'sonnet', 'haiku',
     ])
     expect(claudeModelsOf('claude:opencode-go').map(model => [model.id, model.name])).toEqual([
       ['opencode-go/step-5[1m]', 'Step 5'],

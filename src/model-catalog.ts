@@ -166,14 +166,14 @@ const lineupListeners = new Set<() => void>()
  *   CLI that answers without a catalog cannot blank the selector.
  */
 /**
- * The stable aliases, kept resolvable whatever this CLI release lists.
+ * The stable aliases, kept in the selector whatever this CLI release lists.
  *
  * The `/model` lineup is not stable across releases: 2.1.280 named Opus only
- * as `opus[1m]`, 2.1.283 only as `opus`, and a `modelPicker` that replaces the
- * built-in options lists none of them. A session or profile default that
- * picked one must still dispatch under the same name, so the seed aliases
- * resolve after the lineup's own rows. Once the CLI has reported a lineup they
- * are not listed: there they repeat its rows under other names.
+ * as `opus[1m]`, 2.1.283 only as `opus`. DSH persists a selection as a row id
+ * and prints the raw `claude/<id>` for one no row carries, so a lineup that
+ * drops an alias strands every session and profile default that picked it.
+ * The seed aliases are spellings every release accepts, so they stay
+ * selectable -- after the lineup's own rows, under the seed's names.
  * ponytail: the seed is the whole memory; an alias a future release adds and
  * a later one drops would need remembered history.
  */
@@ -212,7 +212,7 @@ function rebuildLineup(): void {
   const models = [...cliModels, ...gatewayModels.filter(row => !own.has(row.value))]
   const taken = new Set<string>()
   const reserved = reservedAliases(models)
-  latest = models.map(row => {
+  latest = withStableAliases(models.map(row => {
     const alias = claudeModelAlias(row.value)
     // Two rows of one family in the same lineup (a previous generation kept
     // alongside the current one) cannot share an id; the later row keeps the
@@ -223,7 +223,7 @@ function rebuildLineup(): void {
     const id = taken.has(alias) || (concrete && reserved.has(alias)) ? row.value : alias
     taken.add(id)
     return projectModel(row, id)
-  })
+  }))
   for (const listener of [...lineupListeners]) listener()
 }
 
@@ -304,13 +304,12 @@ export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
   return widened.map(row => (second.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
 }
 
+/** The lineup to advertise: whatever the CLI last reported, else the seed. */
 /** Whether the catalog is the CLI's reported lineup rather than the seed. */
 export function claudeLineupKnown(): boolean {
   return latest !== undefined
 }
 
-/** The lineup to advertise: whatever the CLI last reported, else the seed.
- *  `recordClaudeModels` ignores an empty lineup, so `latest` is never empty. */
 export function latestClaudeModels(): readonly ClaudeModelRow[] {
   return latest ?? SEED
 }
@@ -401,9 +400,7 @@ export function ensureClaudeModels(probe: () => Promise<readonly ModelInfo[]>): 
  * @returns the row, or undefined when the lineup does not cover the id.
  */
 export function claudeModelRow(id: string): ClaudeModelRow | undefined {
-  // Unlisted seed aliases resolve too: a selection saved from an older lineup
-  // dispatches and keeps its name.
-  const rows = withStableAliases(latestClaudeModels())
+  const rows = latestClaudeModels()
   return rows.find(row => row.id === id)
     ?? rows.find(row => row.value === id)
     ?? rows.find(row => row.id === claudeModelAlias(id))

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
-import { canonicalClaudeModelId, claudeModelRow, latestClaudeModels, recordClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
+import { canonicalClaudeModelId, latestClaudeModels, recordClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 
 /** Real `/model` lineups, one per Claude Code release, recorded by
  *  scripts/capture-model-lineup.mts after each CLI upgrade. */
@@ -27,15 +27,15 @@ describe('Claude model lineup drift', () => {
     expect(releases.length).toBeGreaterThanOrEqual(2)
   })
 
-  // A session holds its row id across an upgrade. Every id an earlier release
-  // advertised must still be a row, be rewritten to one, or resolve as a
-  // stable alias, which dispatches unchanged.
+  // DSH persists a selection as the row id and prints `claude/<id>` for one no
+  // row carries. Every id any earlier release advertised must therefore still
+  // be a row after an upgrade, or be rewritten to one by the request hook.
   it.each(releases.slice(1).map((release, index) => [release.version, index + 1] as const))(
     'keeps every id an earlier release advertised resolvable on %s',
     (_version, index) => {
       const earlier = new Set(releases.slice(0, index).flatMap(release => catalogOf(release.models)))
       const current = new Set(catalogOf(releases[index]!.models))
-      const stranded = [...earlier].filter(id => !current.has(id) && !current.has(canonicalClaudeModelId(id)) && claudeModelRow(id)?.id !== id)
+      const stranded = [...earlier].filter(id => !current.has(id) && !current.has(canonicalClaudeModelId(id)))
       expect(stranded).toEqual([])
     },
   )
