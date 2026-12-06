@@ -1,7 +1,7 @@
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -184,6 +184,19 @@ function alive(pid: number): boolean {
 /** Keepers an unloaded Host left running for this one, newest first. A keeper
  *  whose Claude has exited, or that left no record, is not listed: the first
  *  ends on its own, the second at its orphan limit. */
+/** One line of the adoption trace, `adoption.log` in the keeper root. The
+ *  plugin logger reaches no file on this Host, and a failed adoption must
+ *  be explainable afterwards. Best effort: a write error is ignored. */
+export function keeperTrace(message: string, root = defaultKeeperRoot()): void {
+  // Test runs use temporary keeper roots; keep them out of the real trace.
+  if (process.env.VITEST !== undefined) return
+  try {
+    appendFileSync(join(root, 'adoption.log'), `${new Date().toISOString()} ${message}\n`)
+  } catch {
+    // The trace never breaks adoption.
+  }
+}
+
 export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord; readonly startedAt: number }> {
   let names: string[]
   try {
