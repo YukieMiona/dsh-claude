@@ -8,6 +8,7 @@ import {
   fromBase64Url,
   isPushDevicesState,
   pushServer,
+  pushSubscription,
   type NoticeBrowser,
   type PushDevicesState,
   type PushServer,
@@ -42,13 +43,14 @@ function fakeServer(initial: PushDevicesState): PushServer & { state: PushDevice
     remove: vi.fn(async (id: string) => {
       server.state = { ...server.state, devices: server.state.devices.filter(device => device.id !== id) }
     }),
+    removeEndpoint: vi.fn(async () => {}),
     setDelay: vi.fn(async () => {}),
     test: vi.fn(async () => {}),
   }
   return server
 }
 
-function fakeBrowser(permission = 'default', answer = 'granted'): NoticeBrowser & { store: Map<string, string> } {
+function fakeBrowser(permission = 'default', answer = 'granted', replaced?: string): NoticeBrowser & { store: Map<string, string> } {
   const store = new Map<string, string>()
   let current = permission
   return {
@@ -56,7 +58,10 @@ function fakeBrowser(permission = 'default', answer = 'granted'): NoticeBrowser 
     permission: () => current,
     requestPermission: vi.fn(async () => { current = answer; return answer }),
     pushSupported: () => true,
-    subscribe: vi.fn(async () => ({ endpoint: 'https://push.invalid/e', keys: { p256dh: 'p', auth: 'a' }, label: 'Chrome · Linux' })),
+    subscribe: vi.fn(async () => ({
+      subscription: { endpoint: 'https://push.invalid/e', keys: { p256dh: 'p', auth: 'a' }, label: 'Chrome · Linux' },
+      ...(replaced === undefined ? {} : { replaced }),
+    })),
     storage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => { store.set(key, value) } },
   }
 }
@@ -108,6 +113,26 @@ describe('SessionNoticesCard', () => {
     expect(browser.subscribe).toHaveBeenCalledWith('AQID')
     expect(server.add).toHaveBeenCalledWith(expect.objectContaining({ endpoint: 'https://push.invalid/e', label: 'Chrome · Linux' }))
     expect(host.textContent).toContain('Chrome · Linux')
+    expect(server.removeEndpoint).not.toHaveBeenCalled()
+  })
+
+  it('drops the replaced endpoint only after the new one is saved', async () => {
+    const server = fakeServer({ devices: [], delayMs: 60_000 })
+    const order: string[] = []
+    server.add.mockImplementationOnce(async () => { order.push('add') })
+    vi.mocked(server.removeEndpoint).mockImplementationOnce(async (endpoint: string) => { order.push(`remove ${endpoint}`) })
+    const host = await mount(server, fakeBrowser('granted', 'granted', 'https://push.invalid/old'))
+    await click(button(host, 'Add this browser'))
+    expect(order).toEqual(['add', 'remove https://push.invalid/old'])
+  })
+
+  it('keeps the old endpoint when saving the new one fails', async () => {
+    const server = fakeServer({ devices: [], delayMs: 60_000 })
+    server.add.mockRejectedValueOnce(new Error('offline'))
+    const host = await mount(server, fakeBrowser('granted', 'granted', 'https://push.invalid/old'))
+    await click(button(host, 'Add this browser'))
+    expect(server.removeEndpoint).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('offline')
   })
 
   it('subscribes nothing when the owner refuses the permission', async () => {
@@ -140,6 +165,44 @@ describe('SessionNoticesCard', () => {
   })
 })
 
+describe('pushSubscription', () => {
+  const key = 'AQID'
+  function manager(existing: { key: number[] | null; endpoint: string } | null) {
+    const old = existing === null ? null : {
+      endpoint: existing.endpoint,
+      options: { applicationServerKey: existing.key === null ? null : new Uint8Array(existing.key).buffer },
+      unsubscribe: vi.fn(async () => true),
+    }
+    const fresh = { endpoint: 'https://push.invalid/new' }
+    return {
+      old,
+      getSubscription: vi.fn(async () => old),
+      subscribe: vi.fn(async () => fresh),
+    } as unknown as Pick<PushManager, 'getSubscription' | 'subscribe'> & { old: typeof old; subscribe: ReturnType<typeof vi.fn> }
+  }
+
+  it('reuses a subscription made with the same server key', async () => {
+    const m = manager({ key: [1, 2, 3], endpoint: 'https://push.invalid/same' })
+    const result = await pushSubscription(m, key)
+    expect(result).toEqual({ subscription: m.old })
+    expect(m.old?.unsubscribe).not.toHaveBeenCalled()
+    expect(m.subscribe).not.toHaveBeenCalled()
+  })
+
+  it('replaces a subscription made with another key and names the old endpoint', async () => {
+    const m = manager({ key: [9, 9, 9], endpoint: 'https://push.invalid/old' })
+    const result = await pushSubscription(m, key)
+    expect(m.old?.unsubscribe).toHaveBeenCalled()
+    expect(m.subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: new Uint8Array([1, 2, 3]) })
+    expect(result).toEqual({ subscription: { endpoint: 'https://push.invalid/new' }, replaced: 'https://push.invalid/old' })
+  })
+
+  it('subscribes anew when the browser has none', async () => {
+    const m = manager(null)
+    expect(await pushSubscription(m, key)).toEqual({ subscription: { endpoint: 'https://push.invalid/new' } })
+  })
+})
+
 describe('push server routes', () => {
   it('posts, patches and deletes through the plugin transport', async () => {
     const calls: Array<{ url: string; method: string; body: unknown }> = []
@@ -151,6 +214,7 @@ describe('push server routes', () => {
     expect(await pushServer.publicKey()).toBe('k')
     await pushServer.add({ endpoint: 'e', keys: { p256dh: 'p', auth: 'a' } })
     await pushServer.remove('d1')
+    await pushServer.removeEndpoint('https://push.invalid/old')
     await pushServer.setDelay(30_000)
     await pushServer.test()
     expect(await pushServer.load()).toEqual({ devices: [], delayMs: 0 })
@@ -158,12 +222,14 @@ describe('push server routes', () => {
       'GET /plugins/dsh-claude/push/key',
       'POST /plugins/dsh-claude/push/devices',
       'DELETE /plugins/dsh-claude/push/devices',
+      'DELETE /plugins/dsh-claude/push/devices',
       'PATCH /plugins/dsh-claude/push/devices',
       'POST /plugins/dsh-claude/push/test',
       'GET /plugins/dsh-claude/push/devices',
     ])
     expect(calls[2]?.body).toEqual({ id: 'd1' })
-    expect(calls[3]?.body).toEqual({ delayMs: 30_000 })
+    expect(calls[3]?.body).toEqual({ endpoint: 'https://push.invalid/old' })
+    expect(calls[4]?.body).toEqual({ delayMs: 30_000 })
   })
 })
 
