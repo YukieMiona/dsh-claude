@@ -61,8 +61,9 @@ const AGENT_TEAM_CSS = 'header:has(.dsh-claude-team-root) [data-team-action]{dis
 /** dsh-claude-style's details rail offers "Compact session", which runs the
  *  Host's own compaction; a Claude session refuses that (adapter.ts), and the
  *  compact card above the composer sends Claude's /compact instead. Hidden in
- *  Claude sessions only (owner, 2026-12-06). */
-const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-compact{display:none}`
+ *  Claude sessions only (owner, 2026-12-06). !important: the theme's rule
+ *  has the same weight, and its sheet can land after this one. */
+const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-compact{display:none!important}`
 
 export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}`
 

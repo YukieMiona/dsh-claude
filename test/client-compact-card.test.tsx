@@ -41,7 +41,7 @@ describe('compact card rules', () => {
   })
 
   it('hides the theme\'s Host compaction button in Claude sessions only', () => {
-    expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] .dsh-claude-panel-compact{display:none}')
+    expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] .dsh-claude-panel-compact{display:none!important}')
   })
 })
 
@@ -82,6 +82,29 @@ describe('compact card', () => {
     await act(async () => { buttons(element)[0]!.click(); await Promise.resolve() })
     expect(compact).toHaveBeenCalledTimes(1)
     expect(element.innerHTML).toBe('')
+  })
+
+  it('forgets a dismissal when the dock switches to another session', () => {
+    const projection: ClaudeClientProjection = { schemaVersion: 1, revision: 1, owned: true, commands: [], activities: [] }
+    const sessions = { byId: { s1: { running: false }, s2: { running: false } } }
+    const draw = (sessionId: string) => <ClaudeCompactCard sessionId={sessionId} t={t} compact={async () => undefined}
+      useProjection={() => ({ pressureTokens: 80, contextWindow: 100 })}
+      useClaudeProjection={(<T,>(select: (value: ClaudeClientProjection) => T) => select(projection)) as never}
+      useSessions={(<T,>(select: (value: typeof sessions) => T) => select(sessions)) as never} />
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    act(() => { root!.render(draw('s1')) })
+    act(() => { buttons(host!)[1]!.click() })
+    expect(host.innerHTML).toBe('')
+    act(() => { root!.render(draw('s2')) })
+    expect(host.textContent).toContain('Compact')
+  })
+
+  it('comes back when the send fails', async () => {
+    const element = mount({ percent: 82, compact: async () => { throw new Error('offline') } })
+    await act(async () => { buttons(element)[0]!.click(); await Promise.resolve(); await Promise.resolve() })
+    expect(element.textContent).toContain('Compact')
   })
 
   it('goes away on close', () => {
