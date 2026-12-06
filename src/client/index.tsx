@@ -54,6 +54,8 @@ import { bindRepositoryLease, prepareRepository, sweepWorktrees, type Repository
 import { assignJiraTicket, ticketContext, ticketPrompt } from './jira-api.ts'
 import { en, zh, type ClaudeCodeSettingsKey } from './locales.ts'
 import { mainSessionId } from './main-session.ts'
+import type { SessionNoticeEvent } from '../notices/contract.ts'
+import { browserNoticeEnvironment, watchOpenRequests, watchSessionNotices, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
 import { releaseAfterSubmission, retainForHandoff } from './session-handoff.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -103,7 +105,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export const name = 'dsh-claude-client'
 
-export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
+const NOTICE_LABELS: Readonly<Record<SessionNoticeEvent, ClaudeCodeSettingsKey>> = {
+  finished: 'noticeFinished',
+  failed: 'noticeFailed',
+  permission: 'noticePermission',
+  question: 'noticeQuestion',
+}
+
+export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
 
 /** Resolve one session's composer facade.
  *
@@ -168,6 +177,30 @@ export function apply(ctx: Context): void {
   const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceFace | undefined
   const connectWorkspace = uiWorkspace?.connectWorkspace?.bind(uiWorkspace)
   const openSession = (id: SessionId): void => { uiWorkspace?.openSession?.(id) }
+  // Tab mark and desktop notice for every top-level session, DeepSeek ones too.
+  // The status table is the Host's own (ui-session-status); reading it here
+  // keeps the plugin off any timer.
+  const sessionStatus = (ctx.get('uiSession') as { sessionStatus?: NoticeStatusTable } | undefined)?.sessionStatus
+  if (sessions !== undefined && sessionStatus !== undefined && typeof document !== 'undefined') {
+    const list = sessions.list as unknown as NoticeSessionList
+    ctx.effect(() => watchSessionNotices({
+      status: sessionStatus,
+      sessions: list,
+      onScreen: () => mainSessionId(sessions.list.getSnapshot()),
+      open: id => { openSession(id as SessionId) },
+      label: event => t(NOTICE_LABELS[event]),
+      untitled: t('noticesUntitled'),
+      env: browserNoticeEnvironment(),
+    }), 'dsh-claude: session notices')
+  }
+  if (typeof window !== 'undefined') {
+    ctx.effect(() => watchOpenRequests(
+      id => { openSession(id as SessionId) },
+      window.location,
+      window.history,
+      'serviceWorker' in navigator ? navigator.serviceWorker : undefined,
+    ), 'dsh-claude: open a session from a notice')
+  }
   // Deleting a workspace only mutates the durable registry -- no agent edge,
   // no server-side event -- so the Host would never tell the plugin its
   // worktree is now unclaimed. Watching the list here is the only place that
