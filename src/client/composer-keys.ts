@@ -119,7 +119,7 @@ export function installComposerKeys(deps: ComposerKeysDeps): () => void {
       return
     }
     if (event.code === 'KeyR' && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
-      && !event.isComposing && deps.searchBound()) {
+      && !event.isComposing && deps.searchBound() && deps.draft(sessionId)?.editable === true) {
       // The browser would reload the page.
       event.preventDefault()
       event.stopPropagation()
