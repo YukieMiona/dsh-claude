@@ -16,6 +16,7 @@ import { useActionToast } from './action-toast.tsx'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import * as styles from './styles.ts'
 import { touchesOutsideEditors } from './editor-mutations.ts'
+import { ClaudePromptList, useOverlayOpen, type OverlayChannel } from './ClaudePromptList.tsx'
 
 /** The chat facts this control needs, read structurally so the package keeps
  *  its distance from the Host's conversation types. */
@@ -54,6 +55,8 @@ export interface ClaudeRewindInjected {
   }
   /** Put the removed message back in the composer, ready to be edited and resent. */
   setDraft?: (sessionId: string, text: string) => void
+  /** Esc Esc in an idle, empty composer opens the list of this session's prompts. */
+  menu?: OverlayChannel
 }
 
 interface RewindTarget {
@@ -93,7 +96,7 @@ function RewindIcon() {
 
 /** "Rewind to here" on every user message of a Claude session: drops that
  *  message and everything below it, and rewinds Claude's own context with it. */
-export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, projectionOf, setDraft }: ClaudeRewindInjected) {
+export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, projectionOf, setDraft, menu }: ClaudeRewindInjected) {
   const sessionId = useSyncExternalStore(subscribeSessions, currentSessionId, currentSessionId)
   const chat = sessionId === undefined ? undefined : chatOf(sessionId)
   // Bound through closures: the session face is a class instance, so its
@@ -116,6 +119,7 @@ export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, p
   // reason the trees are captured.
   const [restoreFiles, setRestoreFiles] = useState(true)
   const { toast, report } = useActionToast()
+  const menuSession = useOverlayOpen(menu)
 
   const ranges = projection.rewind?.ranges ?? EMPTY_RANGES
   const owned = projection.owned
@@ -147,6 +151,13 @@ export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, p
     for (const user of users) visible.set(user.key, { seq: user.seq, text: user.text, rows: total - user.index })
     return { hiddenKeys: hidden, hiddenTurns: turns, targets: visible }
   }, [snapshot, ranges])
+  // Newest first, as the CLI's rewind list.
+  const menuTargets = useMemo(() => [...targets.values()].reverse(), [targets])
+  const menuOpen = menuSession !== undefined && menuSession === sessionId && owned && menuTargets.length > 0
+  // A menu for another session, or with nothing to rewind to, does not stay open.
+  useEffect(() => {
+    if (menuSession !== undefined && !menuOpen) menu?.close()
+  }, [menuSession, menuOpen, menu])
 
   useEffect(() => {
     if (!armed || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
@@ -230,6 +241,22 @@ export function ClaudeRewind({ t, currentSessionId, subscribeSessions, chatOf, p
           </Tooltip>
         ), seat.host, seat.key)
       })}
+      {menuOpen ? (
+        <ClaudePromptList
+          title={t('rewindMenuTitle')}
+          closeLabel={t('diffCancel')}
+          items={menuTargets.map(entry => entry.text)}
+          onClose={() => { menu?.close() }}
+          onPick={index => {
+            menu?.close()
+            const entry = menuTargets[index]
+            if (entry === undefined) return
+            // Same rule as the per-message button: no rewind mid-turn.
+            if (unavailable) report(t('rewindBusy'))
+            else setTarget(entry)
+          }}
+        />
+      ) : null}
       {target === undefined ? null : <style data-dsh-claude-rewind-modal-styles>{styles.diffModalCss}</style>}
       <Modal
         className="dshClaudeRepositoryActionModal dshClaudeUtilityDialog"
