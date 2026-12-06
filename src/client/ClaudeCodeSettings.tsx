@@ -9,6 +9,7 @@ import type { ClaudeCodeSettingsKey } from './locales.ts'
 import * as styles from './styles.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
+import { SessionNoticesCard } from './push-devices.tsx'
 
 interface DoctorReport {
   executable: { status: 'found' | 'missing'; path?: string; searched: readonly string[] }
@@ -710,6 +711,8 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
         </>}
         {jiraError === undefined ? null : <FailureNotice label={t('jiraError')} failure={jiraError} />}
       </section>
+
+      <SessionNoticesCard t={t} />
 
       <section style={styles.settingsCard}>
         <div>

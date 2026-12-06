@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  NoticeTracker,
+  NOTICES_STORAGE_KEY,
+  TITLE_MARK,
+  desktopNoticesOn,
+  markTitle,
+  noticeTitle,
+  watchOpenRequests,
+  watchSessionNotices,
+  type NoticeEnvironment,
+  type NoticeStatusRow,
+} from '../src/client/session-notices.ts'
+
+const idle: NoticeStatusRow = { running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false }
+const row = (patch: Partial<NoticeStatusRow>): NoticeStatusRow => ({ ...idle, ...patch })
+const table = (rows: Record<string, NoticeStatusRow>): ReadonlyMap<string, NoticeStatusRow> => new Map(Object.entries(rows))
+const all = (): boolean => true
+
+describe('NoticeTracker', () => {
+  it('takes the first snapshot as a baseline', () => {
+    const tracker = new NoticeTracker()
+    expect(tracker.next(table({
+      a: row({ completionUnread: true }),
+      b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }),
+    }), all, undefined)).toEqual([])
+  })
+
+  it('announces a finished, failed and waiting session once', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: row({ running: true }), b: row({ running: true }), c: idle }), all, undefined)
+    expect(tracker.next(table({
+      a: row({ completionUnread: true }),
+      b: row({ completionUnread: true, completionFailed: true }),
+      c: row({ pendingInteraction: { key: 'q1', kind: 'plan-review' } }),
+    }), all, undefined)).toEqual([
+      { sessionId: 'a', event: 'finished' },
+      { sessionId: 'b', event: 'failed' },
+      { sessionId: 'c', event: 'question' },
+    ])
+    expect(tracker.next(table({
+      a: row({ completionUnread: true }),
+      b: row({ completionUnread: true, completionFailed: true }),
+      c: row({ pendingInteraction: { key: 'q1', kind: 'plan-review' } }),
+    }), all, undefined)).toEqual([])
+  })
+
+  it('maps an approval to permission', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: idle }), all, undefined)
+    expect(tracker.next(table({ a: row({ running: true, pendingInteraction: { key: 'p', kind: 'approval' } }) }), all, undefined))
+      .toEqual([{ sessionId: 'a', event: 'permission' }])
+  })
+
+  it('counts a turn end once when the reading record arrives before the running flag drops', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: row({ running: true }) }), all, undefined)
+    expect(tracker.next(table({ a: row({ running: true, completionUnread: true }) }), all, undefined)).toEqual([])
+    expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([{ sessionId: 'a', event: 'finished' }])
+  })
+
+  it('announces a second turn of a session that is still unread', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)
+    tracker.next(table({ a: row({ running: true, completionUnread: true }) }), all, undefined)
+    expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([{ sessionId: 'a', event: 'finished' }])
+  })
+
+  it('stays quiet for the attended session and for subagents', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: row({ running: true }), sub: row({ running: true }) }), all, undefined)
+    expect(tracker.next(
+      table({ a: row({ completionUnread: true }), sub: row({ completionUnread: true }) }),
+      id => id !== 'sub',
+      'a',
+    )).toEqual([])
+    // Leaving the session does not replay the turn the owner already watched end.
+    expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([])
+  })
+})
+
+describe('title mark and switch', () => {
+  it('adds and removes the mark without doubling it', () => {
+    expect(markTitle('DSH', true)).toBe(`${TITLE_MARK}DSH`)
+    expect(markTitle(`${TITLE_MARK}DSH`, true)).toBe(`${TITLE_MARK}DSH`)
+    expect(markTitle(`${TITLE_MARK}DSH`, false)).toBe('DSH')
+  })
+
+  it('is on by default only where the browser already granted notices', () => {
+    const store = new Map<string, string>()
+    const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value) } }
+    expect(desktopNoticesOn(storage, 'granted')).toBe(true)
+    expect(desktopNoticesOn(storage, 'default')).toBe(false)
+    store.set(NOTICES_STORAGE_KEY, 'off')
+    expect(desktopNoticesOn(storage, 'granted')).toBe(false)
+  })
+
+  it('cuts a long title to the push limit', () => {
+    expect(noticeTitle('x'.repeat(200), 'u')).toHaveLength(120)
+    expect(noticeTitle('  ', 'Untitled')).toBe('Untitled')
+  })
+})
+
+function harness() {
+  let statusSnapshot: ReadonlyMap<string, NoticeStatusRow> = table({ a: row({ running: true }), b: idle })
+  let listSnapshot = { byId: { a: { title: 'Fix login' }, b: { title: 'B' }, sub: { parentSessionId: 'a' } } as Record<string, { title?: string; parentSessionId?: string } | undefined> }
+  const statusListeners = new Set<() => void>()
+  const shown: Array<{ title: string; options: NotificationOptions; click: () => void; close: ReturnType<typeof vi.fn> }> = []
+  class FakeNotification {
+    static permission = 'granted'
+    close = vi.fn()
+    private click: () => void = () => {}
+    constructor(title: string, options: NotificationOptions) {
+      shown.push({ title, options, click: () => { this.click() }, close: this.close })
+    }
+    addEventListener(_type: string, listener: () => void): void { this.click = listener }
+  }
+  let visible = false
+  let focused = false
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible ? 'visible' : 'hidden')
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+  const focus = vi.fn()
+  const open = vi.fn()
+  const env: NoticeEnvironment = {
+    document,
+    window: { addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window), focus },
+    storage: undefined,
+    Notification: FakeNotification as unknown as NoticeEnvironment['Notification'],
+    MutationObserver,
+  }
+  let screen: string | undefined = 'b'
+  document.title = 'DSH'
+  const stop = watchSessionNotices({
+    status: { getSnapshot: () => statusSnapshot, subscribe: listener => { statusListeners.add(listener); return () => { statusListeners.delete(listener) } } },
+    sessions: { getSnapshot: () => listSnapshot, subscribe: () => () => {} },
+    onScreen: () => screen,
+    open,
+    label: event => `event:${event}`,
+    untitled: 'Untitled',
+    env,
+  })
+  return {
+    shown, open, focus, stop,
+    push(next: Record<string, NoticeStatusRow>) { statusSnapshot = table(next); for (const listener of statusListeners) listener() },
+    attend(on: boolean) { visible = on; focused = on; window.dispatchEvent(new Event(on ? 'focus' : 'blur')) },
+    setScreen(id: string | undefined) { screen = id },
+    setList(next: typeof listSnapshot) { listSnapshot = next },
+  }
+}
+
+describe('watchSessionNotices', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('marks the hidden tab and shows a desktop notice that opens the session', () => {
+    const h = harness()
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    expect(document.title).toBe(`${TITLE_MARK}DSH`)
+    expect(h.shown).toHaveLength(1)
+    expect(h.shown[0]?.title).toBe('Fix login')
+    expect(h.shown[0]?.options).toMatchObject({ body: 'event:finished', tag: 'dshc:a' })
+    h.shown[0]?.click()
+    expect(h.focus).toHaveBeenCalled()
+    expect(h.open).toHaveBeenCalledWith('a')
+    h.stop()
+  })
+
+  it('keeps the mark when the Host rewrites the title and clears it on focus', async () => {
+    const h = harness()
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    document.title = 'Other session · DSH'
+    await new Promise(resolve => { setTimeout(resolve, 0) })
+    expect(document.title).toBe(`${TITLE_MARK}Other session · DSH`)
+    h.attend(true)
+    expect(document.title).toBe('Other session · DSH')
+    h.stop()
+  })
+
+  it('notifies a focused page about a session that is not on screen', () => {
+    const h = harness()
+    h.attend(true)
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    expect(h.shown).toHaveLength(1)
+    h.stop()
+  })
+
+  it('says nothing for the session the owner is watching', () => {
+    const h = harness()
+    h.setScreen('a')
+    h.attend(true)
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    expect(h.shown).toHaveLength(0)
+    expect(document.title).toBe('DSH')
+    h.stop()
+  })
+
+  it('skips subagent sessions', () => {
+    const h = harness()
+    h.push({ a: row({ running: true }), b: idle, sub: row({ running: true }) })
+    h.push({ a: row({ running: true }), b: idle, sub: row({ completionUnread: true }) })
+    expect(h.shown).toHaveLength(0)
+    h.stop()
+  })
+})
+
+describe('watchOpenRequests', () => {
+  it('opens the session named in the URL and removes the parameter', () => {
+    const open = vi.fn()
+    const replaceState = vi.fn()
+    watchOpenRequests(open, { href: 'https://dsh.test/?dshc-open=s1&x=1#h' }, { replaceState, state: null }, undefined)
+    expect(open).toHaveBeenCalledWith('s1')
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/?x=1#h')
+  })
+
+  it('opens the session a worker message names', () => {
+    const open = vi.fn()
+    const target = new EventTarget()
+    const stop = watchOpenRequests(open, { href: 'https://dsh.test/' }, { replaceState: vi.fn(), state: null }, target as unknown as ServiceWorkerContainer)
+    target.dispatchEvent(Object.assign(new Event('message'), { data: { dshcOpen: 's2' } }))
+    target.dispatchEvent(Object.assign(new Event('message'), { data: { other: 1 } }))
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith('s2')
+    stop()
+  })
+})
