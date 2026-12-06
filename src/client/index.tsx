@@ -112,7 +112,7 @@ const NOTICE_LABELS: Readonly<Record<SessionNoticeEvent, ClaudeCodeSettingsKey>>
   question: 'noticeQuestion',
 }
 
-export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
 
 /** Resolve one session's composer facade.
  *
@@ -180,10 +180,13 @@ export function apply(ctx: Context): void {
   // Tab mark and desktop notice for every top-level session, DeepSeek ones too.
   // The status table is the Host's own (ui-session-status); reading it here
   // keeps the plugin off any timer.
-  const sessionStatus = (ctx.get('uiSession') as { sessionStatus?: NoticeStatusTable } | undefined)?.sessionStatus
-  if (sessions !== undefined && sessionStatus !== undefined && typeof document !== 'undefined') {
+  // Optional: a profile without the status table (any but the Web bundle)
+  // keeps the rest of this plugin; a hard inject would hold it all pending.
+  if (sessions !== undefined && typeof document !== 'undefined') ctx.inject(['uiSession.sessionStatus'], inner => {
+    const sessionStatus = (inner.get('uiSession') as { sessionStatus?: NoticeStatusTable } | undefined)?.sessionStatus
+    if (sessionStatus === undefined) return
     const list = sessions.list as unknown as NoticeSessionList
-    ctx.effect(() => watchSessionNotices({
+    inner.effect(() => watchSessionNotices({
       status: sessionStatus,
       sessions: list,
       onScreen: () => mainSessionId(sessions.list.getSnapshot()),
@@ -192,7 +195,7 @@ export function apply(ctx: Context): void {
       untitled: t('noticesUntitled'),
       env: browserNoticeEnvironment(),
     }), 'dsh-claude: session notices')
-  }
+  })
   if (typeof window !== 'undefined') {
     ctx.effect(() => watchOpenRequests(
       id => { openSession(id as SessionId) },
