@@ -8,6 +8,7 @@
 # Only the Claude count was read once, and a restart killed a DeepSeek turn
 # (2026-12-04 02:12). A Host list that cannot be read counts as busy.
 # After the wait limit it restarts anyway, unless DSH_RESTART_FORCE=0.
+# DSH_RESTART_BEFORE: a shell command run once idle, just before the restart.
 set -u
 unit="${DSH_UNIT:-dsh.service}"
 home="${DSH_HOME:-$HOME/.dsh}"
@@ -75,4 +76,11 @@ while :; do
   fi
   sleep 2
 done
+# Optional step once DSH is idle, before the restart: install a new build here.
+# Copying plugin files while a turn runs made the Host reload the plugin and
+# end that turn (2026-12-06), so installs wait for idle too.
+if [ -n "${DSH_RESTART_BEFORE:-}" ]; then
+  echo "running the pre-restart step"
+  sh -c "$DSH_RESTART_BEFORE" || { echo "pre-restart step failed; not restarting" >&2; exit 1; }
+fi
 exec systemctl restart "$unit"

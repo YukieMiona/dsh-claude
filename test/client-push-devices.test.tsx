@@ -66,11 +66,11 @@ function fakeBrowser(permission = 'default', answer = 'granted', replaced?: stri
   }
 }
 
-async function mount(server: PushServer, browser: NoticeBrowser): Promise<HTMLElement> {
+async function mount(server: PushServer, browser: NoticeBrowser, push = true): Promise<HTMLElement> {
   const host = document.createElement('div')
   document.body.append(host)
   mounted = createRoot(host)
-  await act(async () => { mounted?.render(<SessionNoticesCard t={t} server={server} browser={browser} />) })
+  await act(async () => { mounted?.render(<SessionNoticesCard t={t} server={server} browser={browser} push={push} />) })
   return host
 }
 
@@ -94,6 +94,15 @@ async function choose(host: HTMLElement, index: number, label: string): Promise<
 }
 
 describe('SessionNoticesCard', () => {
+  it('draws only the desktop switch while Web Push is off', async () => {
+    const server = fakeServer({ devices: [], delayMs: 60_000 })
+    const host = await mount(server, fakeBrowser(), false)
+    // The desktop on/off select is the only control.
+    expect([...host.querySelectorAll('button')].map(element => element.textContent)).toEqual([t('noticesOff')])
+    for (const key of ['pushDelay', 'pushDevices', 'pushTest', 'pushSubscribe'] as const) expect(host.textContent).not.toContain(t(key))
+    expect(server.load).not.toHaveBeenCalled()
+  })
+
   it('lists devices and removes one', async () => {
     const server = fakeServer({ devices: [{ id: 'd1', added: 1, label: 'Firefox · Android' }], delayMs: 60_000 })
     const host = await mount(server, fakeBrowser())
