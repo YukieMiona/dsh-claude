@@ -137,6 +137,9 @@ describe('working line above the composer', () => {
     await act(async () => { chat.removeAttribute('data-chat-following-tail'); await Promise.resolve() })
     expect(line.style.display).toBe('flex')
     expect(line.textContent).toBe('✻Running Bash·1:00')
+    // Centred in the dock like the repository bar, not at the stack's left edge.
+    expect(line.style.margin).toBe('0px auto')
+    expect(line.style.maxWidth).toContain('--dsh-composer-card-max-width')
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(line.textContent).toBe('✻Running Bash·1:02')
     await act(async () => { chat.setAttribute('data-chat-following-tail', ''); await Promise.resolve() })
