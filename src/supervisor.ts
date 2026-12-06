@@ -2473,20 +2473,26 @@ export class ClaudeSupervisor {
         // renderer needs it on the stream to build a reasoning block.
         if (active.native) this.#emitProse(active, 'reasoning', message.text)
         return
-      case 'tool-call':
+      case 'tool-call': {
+        let anchored = false
         if (message.parentToolUseId === undefined) {
           this.#closeTranscriptTextSegment(active)
           // Written before the sidecar record, which reads it to decide
           // who draws the card. The prose before the call goes in the same
           // batch, as marked rows the plugin draws just above the card.
-          // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion) write nothing;
-          // their prose stays in the segment for the next call or the answer.
+          // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion, Workflow) get
+          // a call record instead, with their prose before it, so the card
+          // draws in call order; without one it stays in the step's group.
           if (active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true) {
             active.segment.length = 0
+          } else if (active.rows?.anchor(message.toolUseId, message.toolName, active.segment) === true) {
+            active.segment.length = 0
+            anchored = true
           }
           active.segmentBreak = true
         }
         await this.#appendActivity(active, {
+          ...(anchored ? { anchored: true as const } : {}),
           kind: message.parentToolUseId === undefined ? 'tool-call' : 'subagent',
           phase: 'started',
           toolUseId: message.toolUseId,
@@ -2511,6 +2517,7 @@ export class ClaudeSupervisor {
           this.#armAutoBackground(entry, active, message.toolUseId, message.toolName, message.input)
         }
         return
+      }
       case 'tool-result': {
         active.openCalls.delete(message.toolUseId)
         if (message.parentToolUseId === undefined) active.rows?.result(message.toolUseId, message.content ?? message.output, message.isError)

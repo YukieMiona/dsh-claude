@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { redactText, safeDetail } from './events.ts'
-import { PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
+import { CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
 
 /**
  * Claude Code's own tool calls written into the Host session log as the
@@ -77,7 +77,7 @@ export interface NativeRowSession {
  *  step's stream and releases only the Host's own final one at its end
  *  (dsh-api-session-controller client, assistant-stream.ts), so the marked
  *  rows showed only after a reload. Plugin records are not held. */
-export { PROSE_RECORD_TYPE }
+export { CALL_RECORD_TYPE, PROSE_RECORD_TYPE }
 
 export interface ProseRecordData {
   readonly turn: number
@@ -91,8 +91,15 @@ export interface ProseRecordData {
   readonly of: number
 }
 
+/** The record that places a plugin-drawn call's card. */
+export interface CallRecordData {
+  readonly turn: number
+  readonly step: number
+  readonly toolUseId: string
+}
+
 /** Writes one plugin record and returns its seq (`appendPluginRecord`). */
-export type ProseRecordWriter = (type: string, data: ProseRecordData) => number
+export type ProseRecordWriter = (type: string, data: ProseRecordData | CallRecordData) => number
 
 export interface NativeRowCursor {
   readonly turn: number
@@ -108,6 +115,8 @@ export class NativeToolRows {
   readonly #open = new Map<string, number>()
   /** Every call this turn wrote, answered or not. */
   readonly #drawn = new Set<string>()
+  /** Plugin-drawn calls placed by a call record (`anchor`). */
+  readonly #anchored = new Set<string>()
   #broken = false
   /** Set by `settle`: the Host closes the step once the turn output ends, so
    *  nothing may be written after it (a late row breaks the next load). */
@@ -126,13 +135,14 @@ export class NativeToolRows {
    *  batch follows in the same tick: the blocks' rows, the announcement,
    *  then the call, so each record knows how far after it the call sits.
    *  Returns whether all were written; on a failure the rows draw themselves. */
-  #writeRecords(blocks: readonly ProseBlock[], turn: number, step: number): boolean {
+  #writeRecords(blocks: readonly ProseBlock[], turn: number, step: number, announced = true): boolean {
     const record = this.#record
     if (record === undefined || blocks.length === 0) return false
     try {
       for (const [at, block] of blocks.entries()) {
-        // Records left after this one, then the rows, the announcement, the call.
-        const toCall = (blocks.length - at) + blocks.length + 1
+        // Records left after this one, then the rows, the announcement (none
+        // before a call record), the call.
+        const toCall = (blocks.length - at) + blocks.length + (announced ? 1 : 0)
         record(PROSE_RECORD_TYPE, { turn, step, kind: block.type, text: block.text, toCall, at, of: blocks.length })
       }
       return true
@@ -205,6 +215,39 @@ export class NativeToolRows {
       this.#broken = true
       return false
     }
+  }
+
+  /** Place one plugin-drawn root call (PLUGIN_DRAWN_TOOLS) in call order:
+   *  the prose before it as records and marked rows, as `call` writes them,
+   *  then a call record its card anchors at. Returns whether the call record
+   *  was written; when it was not, the card stays in the step's group. */
+  anchor(toolUseId: string, toolName: string, prose: readonly ProseBlock[] = []): boolean {
+    if (!this.writing || !PLUGIN_DRAWN_TOOLS.has(toolName) || this.#record === undefined || this.#anchored.has(toolUseId)) return false
+    const { turn, step } = this.#cursor()
+    const blocks = prose.filter(block => block.text.trim() !== '')
+    const recorded = this.#writeRecords(blocks, turn, step, false)
+    if (blocks.length > 0 && !recorded) return false
+    try {
+      if (blocks.length > 0) {
+        this.#session.append(blocks.map((block, at) => ['assistant/message', {
+          turn,
+          step,
+          message: createAssistantMessage({ content: [{ ...block }], source: { ...this.#source, [PROSE_MARK]: { at, of: blocks.length, record: true } } } as never),
+          stream: [],
+        }, { surfaceOp: 'append' }] as const))
+      }
+    } catch {
+      this.#broken = true
+      return false
+    }
+    try {
+      this.#record!(CALL_RECORD_TYPE, { turn, step, toolUseId })
+    } catch {
+      this.#record = undefined
+      return false
+    }
+    this.#anchored.add(toolUseId)
+    return true
   }
 
   /** Write Claude's thinking and prose that came before a tool call as one

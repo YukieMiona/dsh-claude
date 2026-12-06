@@ -93,6 +93,9 @@ export interface ClaudeActivityEvent {
    *  is also handed to the Host as the answer and the plugin transcript skips
    *  it instead of drawing it a second time inside the fold. */
   answer?: true
+  /** Set on a plugin-drawn root call whose call record was written: the
+   *  card draws at that record, in call order, not in the step's group. */
+  anchored?: true
   /** Wall-clock start (epoch ms). Set on the turn-started status only: the
    *  working line above the composer counts from it, and a reloaded page
    *  gets the same clock. Every other record still carries no time. */
@@ -268,6 +271,7 @@ export function normalizeActivity(
   if (activity.usage !== undefined) normalized.usage = { ...activity.usage }
   if (isClaudeRenderMode(activity.renderer)) normalized.renderer = activity.renderer
   if (activity.answer === true) normalized.answer = true
+  if (activity.anchored === true) normalized.anchored = true
   if (typeof activity.at === 'number' && Number.isFinite(activity.at) && activity.at > 0) normalized.at = Math.floor(activity.at)
   return normalized
 }
