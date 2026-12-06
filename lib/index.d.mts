@@ -175,6 +175,9 @@ interface ClaudeActivityEvent {
    *  is also handed to the Host as the answer and the plugin transcript skips
    *  it instead of drawing it a second time inside the fold. */
   answer?: true;
+  /** Set on a plugin-drawn root call whose call record was written: the
+   *  card draws at that record, in call order, not in the step's group. */
+  anchored?: true;
   /** Wall-clock start (epoch ms). Set on the turn-started status only: the
    *  working line above the composer counts from it, and a reloaded page
    *  gets the same clock. Every other record still carries no time. */
@@ -550,6 +553,19 @@ type ClaudeTurnStreamEvent = {
 {
   type: 'blocks';
   blocks: readonly ProseBlock[];
+} |
+/** Native tool rows: Claude's prose as it arrives, drawn live in the
+ *  step's own block. The segment still settles it (rows or final blocks);
+ *  `live-reset` clears the live block once the segment went to the log. */
+{
+  type: 'live-text';
+  text: string;
+} | {
+  type: 'live-reset';
+} |
+/** The segment broke (a tool call) but kept its prose: a paragraph break. */
+{
+  type: 'live-break';
 } |
 /** Claude started its first output of the turn (a thinking, text or tool
  *  block of the main thread), sent once per turn so the Host can see
