@@ -150,6 +150,11 @@ export type ClaudeTurnStreamEvent =
    *  call, in Claude's order. Earlier segments went to the log as marked
    *  rows the plugin draws between the tool cards. */
   | { type: 'blocks'; blocks: readonly ProseBlock[] }
+  /** Native tool rows: Claude's prose as it arrives, drawn live in the
+   *  step's own block. The segment still settles it (rows or final blocks);
+   *  `live-reset` clears the live block once the segment went to the log. */
+  | { type: 'live-text'; text: string }
+  | { type: 'live-reset' }
   /** Claude started its first output of the turn (a thinking, text or tool
    *  block of the main thread), sent once per turn so the Host can see
    *  activity before any block settles. */
@@ -2485,8 +2490,10 @@ export class ClaudeSupervisor {
           // draws in call order; without one it stays in the step's group.
           if (active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true) {
             active.segment.length = 0
+            active.output.push({ type: 'live-reset' })
           } else if (active.rows?.anchor(message.toolUseId, message.toolName, active.segment) === true) {
             active.segment.length = 0
+            active.output.push({ type: 'live-reset' })
             anchored = true
           }
           active.segmentBreak = true
@@ -3171,6 +3178,7 @@ export class ClaudeSupervisor {
       active.output.push(type === 'text' ? { type: 'text-delta', text } : { type: 'thinking', text })
       return
     }
+    if (type === 'text') active.output.push({ type: 'live-text', text })
     const last = active.segment.at(-1)
     const joins = type === 'text' && last?.type === 'text' && active.segmentBreak !== true
     active.segmentBreak = false
@@ -3186,7 +3194,10 @@ export class ClaudeSupervisor {
    *  message, which the Host draws. Kept when the write fails. */
   #writeSegment(active: ActiveTurn): void {
     if (active.rows === undefined || active.segment.length === 0) return
-    if (active.rows.prose(active.segment)) active.segment.length = 0
+    if (active.rows.prose(active.segment)) {
+      active.segment.length = 0
+      active.output.push({ type: 'live-reset' })
+    }
   }
 
   #closeTranscriptTextSegment(active: ActiveTurn): void {
