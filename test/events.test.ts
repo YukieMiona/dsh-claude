@@ -263,3 +263,27 @@ describe('Workflow job lines', () => {
     expect(workflowProgressLine(progress(['done', 'done', 'start']))).toBe('Sum · 2/3')
   })
 })
+
+describe('turn start time on the activity record', () => {
+  it('keeps a positive start time and drops anything else', async () => {
+    const { normalizeActivity } = await import('../src/events.ts')
+    const base = { turn: 1, step: 1, ordinal: 0, kind: 'status' as const }
+    expect(normalizeActivity({ ...base, at: 1796522427123.9 }).at).toBe(1796522427123)
+    expect(normalizeActivity({ ...base, at: Number.NaN }).at).toBeUndefined()
+    expect(normalizeActivity({ ...base, at: -5 }).at).toBeUndefined()
+    expect('at' in normalizeActivity(base)).toBe(false)
+  })
+})
+
+describe('the Host turn start time', () => {
+  it('reads the time of the turn/start event of that turn', async () => {
+    const { turnStartTime } = await import('../src/events.ts')
+    const events = [
+      { type: 'turn/start', data: { turn: 1 }, seq: 0, time: 100 },
+      { type: 'turn/start', data: { turn: 2 }, seq: 1, time: 200 },
+      { type: 'step/start', data: { turn: 2, step: 1 }, seq: 2, time: 250 },
+    ] as never
+    expect(turnStartTime(events, 2)).toBe(200)
+    expect(turnStartTime(events, 3)).toBeUndefined()
+  })
+})

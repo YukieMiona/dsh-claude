@@ -512,6 +512,17 @@ declare const en: {
   readonly teammateToolUses: "{count} tool calls";
   readonly teammateResult: "Report";
   readonly teammateWorking: "Working, no output yet";
+  readonly working: "Working";
+  readonly workingWriting: "Writing";
+  readonly workingTool: "Running {name}";
+  readonly workingWaitingTasks: "Waiting for background tasks";
+  readonly workingWaitingYou: "Waiting for you";
+  readonly closingDone: "Took {duration} · done {time}";
+  readonly durationSeconds: "{s}s";
+  readonly durationMinutes: "{m}m {s}s";
+  readonly durationHours: "{h}h {m}m";
+  readonly closingStopped: "Stopped after {duration} · {time}";
+  readonly closingFailed: "Failed after {duration} · {time}";
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion

@@ -1028,6 +1028,10 @@ describe('Claude supervisor', () => {
     expect(owner.agent.session.header.cwd).toBe('/workspace')
     const sidecar = sidecars.get(runtime)!
     expect((await sidecar.read(owner.agent.id as string)).binding).toMatchObject({ claudeSessionId: 'claude-session-1', cwd: '/workspace/service' })
+    // The working line above the composer counts from this time.
+    const turnStarted = (await sidecar.read(owner.agent.id as string)).activities.find(activity => activity.turn === 3 && activity.title === 'Claude Code turn started')
+    // The Host's own turn/start time (5 above), not the plugin's admission.
+    expect(turnStarted?.at).toBe(5)
     await runtime.dispose()
 
     const restarted = supervisor(transport.create, 4, 60_000, new ClaudeSidecarRepository({ root: sidecar.root }))

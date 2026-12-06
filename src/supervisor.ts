@@ -23,6 +23,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
+  turnStartTime,
   redactText,
   type ClaudeActivityCursor,
   type ClaudeActivityInput,
@@ -1569,7 +1570,11 @@ export class ClaudeSupervisor {
     await throwIfUnavailable()
 
     const promptUuid = randomUUID()
-    const cursor = currentClaudeActivityCursor(request.agent.session.snapshotEvents())
+    const turnEvents = request.agent.session.snapshotEvents()
+    const cursor = currentClaudeActivityCursor(turnEvents)
+    // The Host's own turn start, so the working line agrees with the Host's
+    // clock and the closing line; the CLI may take seconds to start first.
+    const hostTurnStart = turnStartTime(turnEvents, cursor.turn)
     const projection = await this.#sidecar.read(sessionId)
     await throwIfUnavailable()
     cursor.nextOrdinal = projection.activities.reduce((next, activity) => (
@@ -1626,6 +1631,7 @@ export class ClaudeSupervisor {
         kind: 'status',
         phase: 'started',
         title: 'Claude Code turn started',
+        at: hostTurnStart ?? active.startedAt,
       })
     } catch (error) {
       active.output.fail(error)

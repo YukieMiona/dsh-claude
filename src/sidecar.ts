@@ -324,7 +324,11 @@ export function trimActivities(sorted: readonly ClaudeActivityEvent[]): ClaudeAc
     }
   }
   const kept = drop.size === 0 ? [...sorted] : sorted.filter(item => !drop.has(item))
-  return excess > 0 ? kept.slice(excess) : kept
+  if (excess <= 0) return kept
+  // The running turn's start record stays: the working line counts from it.
+  const start = kept.slice(0, excess).find(item => item.turn === currentTurn && item.kind === 'status' && item.phase === 'started' && item.title === 'Claude Code turn started')
+  const rest = kept.slice(excess)
+  return start === undefined ? rest : [start, ...rest.slice(1)]
 }
 
 function normalizeBinding(
