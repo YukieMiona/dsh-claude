@@ -1064,14 +1064,25 @@ const dockSurface: CSSProperties = {
   boxShadow: 'var(--dsw-elevation-panel)',
 }
 
-/** The working line above the composer. Each dock entry spans the whole
- *  composer stack, so the line takes the dock bars' width and centring, and
- *  its text starts where the repository bar's content does. */
+/** The seat of a line that floats above the composer: no height of its own,
+ *  so showing or hiding the line never moves the chat or the composer. */
+export const floatSeat: CSSProperties = { position: 'relative', height: 0 }
+
+/** The working line above the composer. It floats over the foot of the chat
+ *  (its seat has no height), centred on the dock bars' width. */
 export const workingDock: CSSProperties = {
-  width: DOCK_WIDTH,
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  bottom: 6,
+  zIndex: 2,
+  width: 'fit-content',
   maxWidth: DOCK_MAX_WIDTH,
   margin: '0 auto',
   boxSizing: 'border-box',
+  borderRadius: 999,
+  background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1))',
+  boxShadow: 'var(--dsw-elevation-panel)',
   display: 'flex',
   alignItems: 'center',
   gap: 6,
@@ -1086,6 +1097,7 @@ export const workingDock: CSSProperties = {
 /** The compact card above the composer: the dock bars' width, one row. */
 export const compactCard: CSSProperties = {
   ...workingDock,
+  borderRadius: 'var(--dsw-radius-lg, 12px)',
   gap: 10,
   padding: '4px 8px 4px 12px',
   color: 'var(--dsw-alias-label-secondary)',

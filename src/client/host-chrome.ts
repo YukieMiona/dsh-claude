@@ -64,8 +64,12 @@ const AGENT_TEAM_CSS = 'header:has(.dsh-claude-team-root) [data-team-action]{dis
  *  Claude sessions only (owner, 2026-12-06). !important: the theme's rule
  *  has the same weight, and its sheet can land after this one. */
 const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-compact{display:none!important}`
+/** claude-style's own context card never fills in a Claude session (it reads
+ *  DSH's model usage), and dsh-context's card shows the same figures: one
+ *  card, not two, in the right panel. */
+const DUPLICATE_CONTEXT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-session-panel-section="claude-style-context"]{display:none!important}`
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}`
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}`
 
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */

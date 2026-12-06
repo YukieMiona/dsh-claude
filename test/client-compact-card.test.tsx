@@ -43,6 +43,10 @@ describe('compact card rules', () => {
   it('hides the theme\'s Host compaction button in Claude sessions only', () => {
     expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] .dsh-claude-panel-compact{display:none!important}')
   })
+
+  it('hides claude-style\'s empty context card in Claude sessions only', () => {
+    expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] [data-session-panel-section="claude-style-context"]{display:none!important}')
+  })
 })
 
 describe('compact card', () => {
@@ -79,6 +83,9 @@ describe('compact card', () => {
     const compact = vi.fn(async () => undefined)
     const element = mount({ percent: 82, compact })
     expect(element.textContent).toBe('Context 82%Compact×')
+    // Floats over the foot of the chat: its seat takes no height.
+    expect((element.firstElementChild as HTMLElement).style.height).toBe('0px')
+    expect(element.querySelector<HTMLElement>('[data-claude-compact-card]')!.style.position).toBe('absolute')
     await act(async () => { buttons(element)[0]!.click(); await Promise.resolve() })
     expect(compact).toHaveBeenCalledTimes(1)
     expect(element.innerHTML).toBe('')
