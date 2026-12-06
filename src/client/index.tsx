@@ -222,8 +222,32 @@ export function apply(ctx: Context): void {
     }), 'dsh-claude: session notices')
   })
   if (typeof window !== 'undefined') {
+    // At page load the session list is still filling: opening a session it
+    // does not hold yet fails, so a request waits (at most 15 s) for its row.
+    const pendingOpens = new Set<() => void>()
+    const openWhenListed = (id: string): void => {
+      const listed = (): boolean => sessions?.list.getSnapshot().byId[id as SessionId] !== undefined
+      if (sessions === undefined || listed()) {
+        openSession(id as SessionId)
+        return
+      }
+      let stop = (): void => {}
+      const unsubscribe = sessions.list.subscribe(() => {
+        if (!listed()) return
+        stop()
+        openSession(id as SessionId)
+      })
+      const timer = setTimeout(() => { stop() }, 15_000)
+      stop = () => {
+        unsubscribe()
+        clearTimeout(timer)
+        pendingOpens.delete(stop)
+      }
+      pendingOpens.add(stop)
+    }
+    ctx.effect(() => () => { for (const stop of [...pendingOpens]) stop() }, 'dsh-claude: pending session opens')
     ctx.effect(() => watchOpenRequests(
-      id => { openSession(id as SessionId) },
+      openWhenListed,
       window.location,
       window.history,
       'serviceWorker' in navigator ? navigator.serviceWorker : undefined,
