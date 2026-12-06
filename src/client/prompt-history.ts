@@ -210,25 +210,39 @@ export class PromptHistory {
     // A list change during the read leaves the result stale: it may lack
     // the prompt that caused the change.
     entry.stale = false
-    const loading = this.#read(cwd, currentSessionId).then(entries => {
+    // The first batch (this session and the two newest others) answers the
+    // caller; the older sessions fill the list behind it. Reading all 30
+    // first took over 10 s live (2026-12-06).
+    let first: ((entries: readonly string[]) => void) | undefined
+    const answered = new Promise<readonly string[]>(resolve => { first = resolve })
+    const partial = (entries: readonly string[]): void => {
+      if (entry.loading !== loading) return
+      entry.entries = entries
+      entry.read = true
+      first?.(entries)
+      first = undefined
+    }
+    const loading: Promise<readonly string[]> = this.#read(cwd, currentSessionId, partial).then(entries => {
       if (entry.loading === loading) {
         entry.entries = entries
         entry.read = true
         delete entry.loading
       }
+      first?.(entries)
       return entries
     }, () => {
       if (entry.loading === loading) {
         entry.stale = true
         delete entry.loading
       }
+      first?.(entry.entries)
       return entry.entries
     })
     entry.loading = loading
-    return loading
+    return answered
   }
 
-  async #read(cwd: string, currentSessionId: string | undefined): Promise<readonly string[]> {
+  async #read(cwd: string, currentSessionId: string | undefined, partial: (entries: readonly string[]) => void): Promise<readonly string[]> {
     const rows = this.deps.rows()
       .filter(row => row.cwd === cwd && row.parentSessionId === undefined)
       .sort((left, right) => Number(right.sessionId === currentSessionId) - Number(left.sessionId === currentSessionId)
@@ -240,6 +254,7 @@ export class PromptHistory {
       const pages = await Promise.all(rows.slice(start, start + 3).map(row =>
         this.deps.page(row.sessionId, HISTORY_PAGE_MESSAGES).then(records => promptsOfRecords(row.sessionId, records), () => [])))
       for (const page of pages) prompts.push(...page)
+      if (start + 3 < rows.length) partial(mergeHistory(prompts, currentSessionId))
     }
     return mergeHistory(prompts, currentSessionId)
   }

@@ -209,7 +209,12 @@ describe('prompt history cache', () => {
     let suffix = ''
     const page = vi.fn(async (sessionId: string) => [userEvent(sessionId + suffix, Number(sessionId.slice(1)))])
     const history = new PromptHistory({ rows: () => rows, page })
-    const entries = await history.load('/repo', 's0')
+    // The first batch answers: this session and the two newest others.
+    const early = await history.load('/repo', 's0')
+    expect(early.slice(0, 3)).toEqual(['s39', 's38', 's0'])
+    await vi.waitFor(() => { expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT) })
+    await vi.waitFor(() => { expect(history.peek('/repo')?.length).toBe(HISTORY_SESSION_LIMIT) })
+    const entries = history.peek('/repo')!
     expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT)
     expect(page.mock.calls.map(call => call[0])).not.toContain('elsewhere')
     expect(page.mock.calls.map(call => call[0])).not.toContain('child')
