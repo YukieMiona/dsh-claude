@@ -513,6 +513,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           yield* endLive('')
           continue
         }
+        if (event.type === 'live-break') {
+          if (live !== undefined) live.broken = true
+          continue
+        }
         if (event.type === 'blocks') {
           // Native tool rows: the final thinking and prose, already in
           // Claude's order (earlier segments went to the log as rows).
