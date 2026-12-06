@@ -9,6 +9,7 @@
  *  `ClaudeAgentPresetLabel`.
  */
 import { claudeMarkUrl } from './claude-mark.ts'
+import { CLAUDE_SESSION_ATTRIBUTE } from './markdown-theme.ts'
 import { CLAUDE_SEAT_ATTRIBUTE, trackClaudePresetSeats } from './preset-seat-mark.ts'
 import { permissionSelectClass as PERMISSION_SELECT_CLASS } from './styles.ts'
 
@@ -57,7 +58,13 @@ const PERMISSION_SELECT_CSS = [
 const AGENT_TEAM_CSS = 'header:has(.dsh-claude-team-root) [data-team-action]{display:none}'
 
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}`
+/** dsh-claude-style's details rail offers "Compact session", which runs the
+ *  Host's own compaction; a Claude session refuses that (adapter.ts), and the
+ *  compact card above the composer sends Claude's /compact instead. Hidden in
+ *  Claude sessions only (owner, 2026-12-06). */
+const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-compact{display:none}`
+
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}`
 
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */
