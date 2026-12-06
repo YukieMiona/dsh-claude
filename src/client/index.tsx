@@ -23,7 +23,7 @@ import { cachedExists, sessionFileAddress, type FileMentionSource } from './file
 import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeSettingsInjected } from './ClaudeCodeSettings.tsx'
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
-import { pluginRead } from './plugin-transport.ts'
+import { pluginRead, hostCallSignal } from './plugin-transport.ts'
 import { CLAUDE_GLOBAL_SETTINGS_PATH } from '../constants.ts'
 import { ClaudePlanHeaderAction, type ClaudePlanHeaderActionInjected } from './ClaudePlanHeaderAction.tsx'
 import { ClaudeRepositoryStatus, type ClaudeRepositoryStatusInjected } from './ClaudeRepositoryStatus.tsx'
@@ -107,7 +107,7 @@ interface RemoteFace {
   agentPresets: AgentPresetRemote
   /** Host `dsh-api-session-controller`: one history page of a session's log. */
   session?: {
-    page(request: { address: { kind: 'session'; sessionId: string }; maxMessages: number }, signal: AbortSignal):
+    page(request: { address: { kind: 'session'; sessionId: string }; maxMessages: number }, cancel: AbortSignal):
       Promise<{ ok: true; value: { records: readonly unknown[] } } | { ok: false }>
   }
   /** Host `dsh-api-workspace-files`; absent when the bundle leaves it out. */
@@ -129,7 +129,7 @@ const NOTICE_LABELS: Readonly<Record<SessionNoticeEvent, ClaudeCodeSettingsKey>>
   question: 'noticeQuestion',
 }
 
-export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
+export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'remote.session', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
 
 /** Resolve one session's composer facade.
  *
@@ -659,7 +659,7 @@ ${error.stack ?? ''}`
       rows: () => Object.values(sessions.list.getSnapshot().byId) as unknown as HistorySessionRow[],
       page: async (sessionId, maxMessages) => {
         if (page === undefined) return []
-        const result = await page({ address: { kind: 'session', sessionId }, maxMessages }, AbortSignal.timeout(15_000))
+        const result = await page({ address: { kind: 'session', sessionId }, maxMessages }, hostCallSignal())
         return result.ok ? result.value.records : []
       },
     })
@@ -685,7 +685,12 @@ ${error.stack ?? ''}`
     const owns = (sessionId: string): boolean => projections.source(sessionId).getSnapshot().owned
     const draft = (sessionId: string) => {
       const state = inputOf(sessionId)?.state.getSnapshot()
-      return state === undefined ? undefined : { text: state.draft, editable: state.phase === 'plain' || state.phase === 'claimed' }
+      // Only a plain-text draft: setDraft writes plain text, so a draft with
+      // chips, attachments or a claimed command would come back flattened.
+      return state === undefined ? undefined : {
+        text: state.draft,
+        editable: state.phase === 'plain' && state.occurrences.length === 0 && state.attachmentIds.length === 0,
+      }
     }
     // DSH Desktop owns Ctrl/Cmd+R natively (page refresh); binding it in the
     // page would fight the menu accelerator. The page has no

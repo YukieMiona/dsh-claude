@@ -398,3 +398,9 @@ export function __resetPluginTransport(): void {
 /** Exposed for the budget-contract test, which asserts the client always
  *  waits longer than the server route it is calling. */
 export const PLUGIN_BUDGETS = { ROUTE_BUDGET_MS, CLIENT_GRACE_MS } as const
+
+/** The deadline for a Host remote call (session pages and the like): the
+ *  same budget a plugin route gets, so no caller invents its own. */
+export function hostCallSignal(): AbortSignal {
+  return AbortSignal.timeout(ROUTE_BUDGET_MS.fast + CLIENT_GRACE_MS)
+}

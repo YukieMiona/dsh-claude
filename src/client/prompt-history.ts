@@ -174,7 +174,7 @@ export interface PromptHistoryDeps {
 
 /** Prompt lists cached per working directory; refreshed on demand, never on a timer. */
 export class PromptHistory {
-  readonly #cache = new Map<string, { entries: readonly string[]; stale: boolean; loading?: Promise<readonly string[]> }>()
+  readonly #cache = new Map<string, { entries: readonly string[]; stale: boolean; read?: boolean; loading?: Promise<readonly string[]> }>()
 
   constructor(private readonly deps: PromptHistoryDeps) {}
 
@@ -189,25 +189,42 @@ export class PromptHistory {
     return this.#cache.get(cwd)?.entries
   }
 
-  /** The list, read again when stale; concurrent callers share one read. */
+  /** The list. A stale one that was read before answers at once and is read
+   *  again behind it, so a recall right after a send does not wait on up to
+   *  30 session pages; only the first read of a directory is waited for.
+   *  Concurrent callers share one read. */
   load(cwd: string, currentSessionId: string | undefined): Promise<readonly string[]> {
     const cached = this.#cache.get(cwd)
     if (cached !== undefined && !cached.stale) return Promise.resolve(cached.entries)
+    if (cached?.read === true) {
+      if (cached.loading === undefined) void this.#refresh(cwd, currentSessionId, cached)
+      return Promise.resolve(cached.entries)
+    }
     if (cached?.loading !== undefined) return cached.loading
     const entry = cached ?? { entries: [], stale: true }
+    this.#cache.set(cwd, entry)
+    return this.#refresh(cwd, currentSessionId, entry)
+  }
+
+  #refresh(cwd: string, currentSessionId: string | undefined, entry: { entries: readonly string[]; stale: boolean; read?: boolean; loading?: Promise<readonly string[]> }): Promise<readonly string[]> {
+    // A list change during the read leaves the result stale: it may lack
+    // the prompt that caused the change.
+    entry.stale = false
     const loading = this.#read(cwd, currentSessionId).then(entries => {
       if (entry.loading === loading) {
         entry.entries = entries
-        entry.stale = false
+        entry.read = true
         delete entry.loading
       }
       return entries
     }, () => {
-      if (entry.loading === loading) delete entry.loading
+      if (entry.loading === loading) {
+        entry.stale = true
+        delete entry.loading
+      }
       return entry.entries
     })
     entry.loading = loading
-    this.#cache.set(cwd, entry)
     return loading
   }
 

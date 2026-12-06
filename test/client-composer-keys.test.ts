@@ -105,7 +105,7 @@ interface Harness {
   dispose: () => void
 }
 
-function harness(options: { owned?: boolean; searchBound?: boolean; draft?: string } = {}): Harness {
+function harness(options: { owned?: boolean; searchBound?: boolean; draft?: string; editable?: boolean } = {}): Harness {
   document.body.innerHTML = '<div data-conversation-session="s1"><div data-composer-card><div data-composer-input contenteditable="true"><p><span>x</span></p></div></div></div>'
   const input = document.querySelector<HTMLElement>('[data-composer-input]')!
   const drafts = new Map([['s1', options.draft ?? '']])
@@ -123,7 +123,7 @@ function harness(options: { owned?: boolean; searchBound?: boolean; draft?: stri
   const dispose = installComposerKeys({
     document,
     owns: () => options.owned ?? true,
-    draft: sessionId => ({ text: drafts.get(sessionId) ?? '', editable: true }),
+    draft: sessionId => ({ text: drafts.get(sessionId) ?? '', editable: options.editable ?? true }),
     setDraft,
     cwd: () => '/repo',
     history,
@@ -191,6 +191,11 @@ describe('composer keys', () => {
     const desktop = press(current.input, 'r', { code: 'KeyR', ctrlKey: true })
     expect(desktop.defaultPrevented).toBe(false)
     expect(current.openSearch).not.toHaveBeenCalled()
+    current.dispose()
+    // A draft being sent, or one with chips: no search, no recall.
+    current = harness({ editable: false })
+    press(current.input, 'r', { code: 'KeyR', ctrlKey: true })
+    expect(current.openSearch).not.toHaveBeenCalled()
   })
 })
 
@@ -201,7 +206,8 @@ describe('prompt history cache', () => {
       { sessionId: 'elsewhere', updatedAt: 99, cwd: '/other' },
       { sessionId: 'child', updatedAt: 99, cwd: '/repo', parentSessionId: 's1' },
     ]
-    const page = vi.fn(async (sessionId: string) => [userEvent(sessionId, Number(sessionId.slice(1)))])
+    let suffix = ''
+    const page = vi.fn(async (sessionId: string) => [userEvent(sessionId + suffix, Number(sessionId.slice(1)))])
     const history = new PromptHistory({ rows: () => rows, page })
     const entries = await history.load('/repo', 's0')
     expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT)
@@ -212,8 +218,33 @@ describe('prompt history cache', () => {
     await history.load('/repo', 's0')
     expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT)
     history.markStale()
-    await history.load('/repo', 's0')
-    expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT * 2)
+    suffix = ' later'
+    // A stale list answers at once and is read again behind it.
+    expect(await history.load('/repo', 's0')).toEqual(entries)
+    await vi.waitFor(() => { expect(page).toHaveBeenCalledTimes(HISTORY_SESSION_LIMIT * 2) })
+  })
+
+  it('reads again when the list changed during a read', async () => {
+    let release: (() => void) | undefined
+    const rows: HistorySessionRow[] = [{ sessionId: 's1', updatedAt: 1, cwd: '/repo' }]
+    let prompt = 'old'
+    const page = vi.fn(async (sessionId: string) => {
+      const records = [userEvent(`${sessionId} ${prompt}`, 1)]
+      if (page.mock.calls.length === 2) await new Promise<void>(resolve => { release = resolve })
+      return records
+    })
+    const history = new PromptHistory({ rows: () => rows, page })
+    await history.load('/repo', 's1')
+    history.markStale()
+    prompt = 'new'
+    void history.load('/repo', 's1')
+    await vi.waitFor(() => { expect(release).toBeDefined() })
+    // A send lands while that read runs.
+    history.markStale()
+    release!()
+    await vi.waitFor(() => { expect(history.peek('/repo')?.[0]).toBe('s1 new') })
+    await history.load('/repo', 's1')
+    await vi.waitFor(() => { expect(page).toHaveBeenCalledTimes(3) })
   })
 })
 
