@@ -155,6 +155,8 @@ export type ClaudeTurnStreamEvent =
    *  `live-reset` clears the live block once the segment went to the log. */
   | { type: 'live-text'; text: string }
   | { type: 'live-reset' }
+  /** The segment broke (a tool call) but kept its prose: a paragraph break. */
+  | { type: 'live-break' }
   /** Claude started its first output of the turn (a thinking, text or tool
    *  block of the main thread), sent once per turn so the Host can see
    *  activity before any block settles. */
@@ -2488,13 +2490,15 @@ export class ClaudeSupervisor {
           // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion, Workflow) get
           // a call record instead, with their prose before it, so the card
           // draws in call order; without one it stays in the step's group.
-          if (active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true) {
+          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true
+          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, active.segment) ?? 'none'
+          if (placed !== 'none') {
             active.segment.length = 0
             active.output.push({ type: 'live-reset' })
-          } else if (active.rows?.anchor(message.toolUseId, message.toolName, active.segment) === true) {
-            active.segment.length = 0
-            active.output.push({ type: 'live-reset' })
-            anchored = true
+            anchored = placed === 'anchored'
+          } else if (active.rows !== undefined) {
+            // The prose stays in the segment; the next prose is a new block.
+            active.output.push({ type: 'live-break' })
           }
           active.segmentBreak = true
         }

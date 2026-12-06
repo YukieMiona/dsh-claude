@@ -219,14 +219,17 @@ export class NativeToolRows {
 
   /** Place one plugin-drawn root call (PLUGIN_DRAWN_TOOLS) in call order:
    *  the prose before it as records and marked rows, as `call` writes them,
-   *  then a call record its card anchors at. Returns whether the call record
-   *  was written; when it was not, the card stays in the step's group. */
-  anchor(toolUseId: string, toolName: string, prose: readonly ProseBlock[] = []): boolean {
-    if (!this.writing || !PLUGIN_DRAWN_TOOLS.has(toolName) || this.#record === undefined || this.#anchored.has(toolUseId)) return false
+   *  then a call record its card anchors at. Returns 'anchored' when the call
+   *  record was written; 'prose' when only the prose records were, so the
+   *  prose is drawn and must not go out again, but the card stays in the
+   *  step's group; 'none' when nothing was written. */
+  anchor(toolUseId: string, toolName: string, prose: readonly ProseBlock[] = []): 'anchored' | 'prose' | 'none' {
+    if (!this.writing || !PLUGIN_DRAWN_TOOLS.has(toolName) || this.#record === undefined || this.#anchored.has(toolUseId)) return 'none'
     const { turn, step } = this.#cursor()
     const blocks = prose.filter(block => block.text.trim() !== '')
     const recorded = this.#writeRecords(blocks, turn, step, false)
-    if (blocks.length > 0 && !recorded) return false
+    if (blocks.length > 0 && !recorded) return 'none'
+    const drawn = blocks.length > 0 ? 'prose' : 'none'
     try {
       if (blocks.length > 0) {
         this.#session.append(blocks.map((block, at) => ['assistant/message', {
@@ -237,17 +240,18 @@ export class NativeToolRows {
         }, { surfaceOp: 'append' }] as const))
       }
     } catch {
+      // The records draw the prose live; only the rows for a reload are lost.
       this.#broken = true
-      return false
+      return drawn
     }
     try {
       this.#record!(CALL_RECORD_TYPE, { turn, step, toolUseId })
     } catch {
       this.#record = undefined
-      return false
+      return drawn
     }
     this.#anchored.add(toolUseId)
-    return true
+    return 'anchored'
   }
 
   /** Write Claude's thinking and prose that came before a tool call as one

@@ -836,6 +836,19 @@ describe('DSH stream mapping under the native renderer', () => {
     ])
   })
 
+  it('puts a paragraph break in the live block after a call that kept its prose', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-text', text: 'Done.' },
+      { type: 'live-break' },
+      { type: 'live-text', text: 'Next.' },
+      { type: 'blocks', blocks: [{ type: 'text', text: 'Done.' }, { type: 'text', text: 'Next.' }] },
+      { type: 'complete', text: 'Next.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks.filter(chunk => chunk.type === 'block-end')).toEqual([{ type: 'block-end', index: 0, block: { type: 'text', text: 'Done.\n\nNext.' } }])
+  })
+
   it('keeps a task report in the live block across a segment end', async () => {
     const adapter = nativeAdapter([
       { type: 'live-text', text: 'Waiting.' },
