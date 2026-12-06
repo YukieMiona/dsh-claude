@@ -3,6 +3,12 @@
  *  desktop notice and Web Push; no ntfy; a push carries the session title
  *  (at most 120 characters) and the event, never prompt or answer text. */
 
+/** Web Push is off (owner, 2026-12-06): her phone cannot install DSH as an
+ *  app, so it cannot subscribe. The tab mark and desktop notice stay. Turn
+ *  this on to bring back the push routes, the server trigger and the device
+ *  controls in Settings. */
+export const WEB_PUSH_ENABLED: boolean = false
+
 export const CLAUDE_PUSH_KEY_PATH = '/plugins/dsh-claude/push/key'
 export const CLAUDE_PUSH_DEVICES_PATH = '/plugins/dsh-claude/push/devices'
 export const CLAUDE_PUSH_TEST_PATH = '/plugins/dsh-claude/push/test'

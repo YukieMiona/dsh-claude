@@ -11,6 +11,7 @@ import {
   type PushDeviceView,
   type PushKeyView,
   type PushSubscriptionInput,
+  WEB_PUSH_ENABLED,
 } from '../notices/contract.ts'
 import { GlobalSettingSelect, type ClaudeCodeSettingsInjected } from './ClaudeCodeSettings.tsx'
 import { desktopNoticesOn, setDesktopNotices } from './session-notices.ts'
@@ -168,10 +169,12 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
-export function SessionNoticesCard({ t, server = pushServer, browser: injected }: {
+export function SessionNoticesCard({ t, server = pushServer, browser: injected, push = WEB_PUSH_ENABLED }: {
   t: T
   server?: PushServer
   browser?: NoticeBrowser
+  /** Draw the Web Push controls; off with the feature (contract.ts). */
+  push?: boolean
 }) {
   const [browser] = useState(() => injected ?? browserNotices())
   const [desktopOn, setDesktopOn] = useState(() => desktopNoticesOn(browser.storage, browser.permission()))
@@ -192,8 +195,9 @@ export function SessionNoticesCard({ t, server = pushServer, browser: injected }
   }, [])
 
   useEffect(() => {
+    if (!push) return
     void run(async () => { setState(await server.load()) })
-  }, [run, server])
+  }, [run, server, push])
 
   const toggleDesktop = (on: boolean): void => {
     void run(async () => {
@@ -253,6 +257,7 @@ export function SessionNoticesCard({ t, server = pushServer, browser: injected }
           disabled={busy || browser.permission() === undefined}
           onChange={next => { toggleDesktop(next === 'on') }}
         />
+        {push ? <>
         <span style={styles.diagnosticLabel}>{t('pushDelay')}</span>
         <GlobalSettingSelect
           setting={{
@@ -273,16 +278,17 @@ export function SessionNoticesCard({ t, server = pushServer, browser: injected }
             <button type="button" style={styles.button} disabled={busy} onClick={() => { remove(device.id) }}>{t('pushRemove')}</button>
           </span>,
         ])}
+        </> : null}
       </div>
       {error === undefined ? null : <p role="alert" style={styles.notice}>{error}</p>}
-      <div style={styles.settingsActions}>
+      {push ? <div style={styles.settingsActions}>
         <button type="button" style={styles.button} disabled={busy || state === undefined || state.devices.length === 0} onClick={() => { void run(() => server.test()) }}>
           {t('pushTest')}
         </button>
         <button type="button" style={styles.primaryButton} disabled={busy || !browser.pushSupported()} onClick={addThis}>
           {t('pushSubscribe')}
         </button>
-      </div>
+      </div> : null}
     </section>
   )
 }

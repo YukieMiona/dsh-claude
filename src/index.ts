@@ -19,6 +19,7 @@ import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRoute
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
 import { mountSessionNotices } from './notices/mount.ts'
+import { WEB_PUSH_ENABLED } from './notices/contract.ts'
 import { registerPushRoutes } from './notices/push-routes.ts'
 import { keeperSupported, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
@@ -337,7 +338,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const sidecar = new ClaudeSidecarRepository()
   // Web Push of turn ends, permissions and questions; a sibling of the
   // sidecar's sessions folder.
-  const sessionNotices = mountSessionNotices(ctx, dshHomePath('plugins', 'dsh-claude', 'push'))
+  const sessionNotices = WEB_PUSH_ENABLED ? mountSessionNotices(ctx, dshHomePath('plugins', 'dsh-claude', 'push')) : undefined
   const repositoryStatus = new RepositoryStatusService(subprocess)
   const repositorySetup = new RepositorySetupService(subprocess, {
     branchPrefix: () => readWorktreeBranchPrefix(),
@@ -359,7 +360,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     runtime: subprocess,
     // Approvals push from the Host's approval events, for every session.
     approval: ctx.approval,
-    userQuestions: sessionNotices.notices.wrapQuestions(ctx.userQuestions),
+    userQuestions: sessionNotices === undefined ? ctx.userQuestions : sessionNotices.notices.wrapQuestions(ctx.userQuestions),
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
     hostStopping: () => hostStopping(ctx),
@@ -775,7 +776,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.effect(() => () => repositoryStatus.dispose(), 'dsh-claude: repository status cache')
   ctx.inject(['webServer'], webCtx => {
     registerClaudeClientDiagnosticsRoute(webCtx)
-    registerPushRoutes(webCtx, { store: sessionNotices.store, send: sessionNotices.send })
+    if (sessionNotices !== undefined) registerPushRoutes(webCtx, { store: sessionNotices.store, send: sessionNotices.send })
     registerClaudeDoctorRoutes(webCtx, subprocess, supervisor, supervisorConfig, bootFailure)
     const desktopActions = webCtx.get('desktopActions') as { requestRestart?: () => void } | undefined
     registerClaudeUpdateRoutes(webCtx, subprocess, {
