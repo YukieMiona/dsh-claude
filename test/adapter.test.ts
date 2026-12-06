@@ -4,7 +4,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message } from '@deepseek-ai/dsh-llm'
 import { ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
-import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
+import { canonicalClaudeModelId, claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
 
@@ -451,7 +451,7 @@ describe('Claude Code model catalog', () => {
     expect(adapter.providerInfo('claude')).toEqual({ id: 'claude', name: 'Claude Code' })
     expect(adapter.providerInfo('claude:opencode-go')).toEqual({ id: 'claude:opencode-go', name: 'Claude Code · OpenCode Go' })
     expect(adapter.providerInfo('claude:codex')).toEqual({ id: 'claude:codex', name: 'Claude Code · ChatGPT' })
-    expect((await adapter.listModels('claude')).map(model => model.id)).toEqual(['default', 'opus[1m]', 'opus', 'fable', 'sonnet', 'haiku'])
+    expect((await adapter.listModels('claude')).map(model => model.id)).toEqual(['default'])
     // The model id stays the CLI's own, so a selection saved before the split
     // and one saved after it name the same row.
     expect(await adapter.listModels('claude:opencode-go')).toEqual([
@@ -467,8 +467,26 @@ describe('Claude Code model catalog', () => {
       ['default', 'Default (recommended)'],
       ['opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'],
       ['codex/gpt-6-astra', 'GPT-6-Astra · ChatGPT'],
-      ['opus[1m]', 'Opus (1M context)'], ['opus', 'Opus'], ['fable', 'Fable'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'],
     ])
+  })
+
+  it('lists no seed row beside a lineup made only of routing groups', async () => {
+    // A `modelPicker` that replaces the built-in options lists gateway rows
+    // only; seed rows there repeat them as 'Default (recommended)', 'Fable'.
+    recordClaudeModels([
+      { value: 'auto/claude-fable-5-2[1m]', displayName: 'Claude Fable 5.2 · routing group', description: 'via magpie' },
+      { value: 'agy-cli/gemini-4-hydrogen[1m]', displayName: 'Gemini 4 Hydrogen · Antigravity (local agy CLI)', description: 'via magpie' },
+    ] as ModelInfo[])
+    setClaudeProviderRoutes(['claude', 'claude:auto', 'claude:agy-cli'])
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    // The Host drops a provider group with no rows, so `claude` gets no heading.
+    expect(await adapter.listModels('claude')).toEqual([])
+    expect((await adapter.listModels('claude:auto')).map(model => [model.id, model.name])).toEqual([['auto/claude-fable-5-2[1m]', 'Claude Fable 5.2']])
+    expect(adapter.providerInfo('claude:auto').name).toBe('Claude Code · routing group')
+    // A session saved on a seed alias still dispatches it and keeps its name.
+    for (const id of ['default', 'opus', 'sonnet', 'opus[1m]']) expect(claudeModelValue(id)).toBe(id)
+    await expect(adapter.resolveModel('claude', 'opus[1m]')).resolves.toMatchObject({ name: 'Opus (1M context)', context: { contextWindow: 1_000_000 } })
+    await expect(adapter.resolveModel('claude', 'sonnet')).resolves.toMatchObject({ name: 'Sonnet' })
   })
 
   it('still resolves a gateway model selected under the claude route before the split', async () => {
@@ -494,12 +512,6 @@ describe('Claude Code model catalog', () => {
     expect(models.map(model => ({ id: model.id, name: model.name }))).toEqual([
       { id: 'default', name: 'Default (recommended)' },
       { id: 'nextthing', name: 'Nextthing' },
-      // The stable aliases this lineup did not list stay selectable after it.
-      { id: 'opus[1m]', name: 'Opus (1M context)' },
-      { id: 'opus', name: 'Opus' },
-      { id: 'fable', name: 'Fable' },
-      { id: 'sonnet', name: 'Sonnet' },
-      { id: 'haiku', name: 'Haiku' },
     ])
   })
 
@@ -550,7 +562,7 @@ describe('Claude Code model catalog', () => {
     // something else: `sonnet` is the latest Sonnet, so an older concrete
     // Sonnet keeps its own spelling rather than hijacking a persisted `sonnet`.
     expect((await adapter.listModels('claude')).map(model => model.id)).toEqual([
-      'fable[1m]', 'claude-3-5-sonnet-20241022', 'default', 'opus[1m]', 'opus', 'fable', 'sonnet', 'haiku',
+      'fable[1m]', 'claude-3-5-sonnet-20241022',
     ])
     expect(claudeModelValue('fable[1m]')).toBe('claude-fable-5-1[1m]')
     expect(claudeModelValue('sonnet')).toBe('sonnet')
@@ -565,10 +577,10 @@ describe('Claude Code model catalog', () => {
     expect(latestClaudeModels().map(row => row.id).slice(0, 3)).toEqual(['claude-opus-5', 'claude-opus-5[1m]', 'claude-opus-4-8'])
   })
 
-  it('keeps every stable alias selectable whichever of them this release lists', () => {
+  it('keeps every stable alias resolvable whichever of them this release lists', () => {
     // 2.1.280 listed Opus only as `opus[1m]`, 2.1.283 only as `opus`. A
-    // session or profile default that picked the other one must still find a
-    // row, or DSH prints the raw `claude/<id>`.
+    // session or profile default that picked the other one must still
+    // dispatch it under the same name; the selector lists only the lineup.
     recordClaudeModels([
       { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: '' },
       { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '' },
@@ -579,11 +591,11 @@ describe('Claude Code model catalog', () => {
       ['opus', 'opus', 'Opus 5.5'],
       // `fable` already means the latest Fable to anyone who picked it.
       ['claude-fable-5', 'claude-fable-5', 'Fable 5'],
-      ['opus[1m]', 'opus[1m]', 'Opus (1M context)'],
-      ['fable', 'fable', 'Fable'],
-      ['sonnet', 'sonnet', 'Sonnet'],
-      ['haiku', 'haiku', 'Haiku'],
     ])
+    for (const [id, name] of [['opus[1m]', 'Opus (1M context)'], ['fable', 'Fable'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']]) {
+      expect(claudeModelRow(id!)).toMatchObject({ id, value: id, name })
+      expect(canonicalClaudeModelId(id!)).toBe(id)
+    }
   })
 
   it('still resolves a concrete id persisted before the selector aliased anything', () => {
