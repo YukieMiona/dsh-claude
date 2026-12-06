@@ -41,6 +41,8 @@ interface OpenAsk {
   readonly session: NoticeSession
   readonly event: SessionNoticeEvent
   readonly at: number
+  /** Set once its push went out: a re-arm must not push it a second time. */
+  pushed?: true
 }
 
 /** Code points, not UTF-16 units: a cut must not split an emoji. */
@@ -136,6 +138,10 @@ export class SessionNotices {
     const timer = setTimeout(() => {
       if (this.#pending.get(session.id)?.token !== token) return
       this.#pending.delete(session.id)
+      if (ask !== undefined) {
+        const open = this.#asks.get(session.id)?.get(ask)
+        if (open !== undefined) open.pushed = true
+      }
       this.#fire(session, event)
     }, Math.max(0, delayMs))
     // A pending push must not keep the process alive on shutdown.
@@ -171,7 +177,7 @@ export class SessionNotices {
     if (open?.size === 0) this.#asks.delete(sessionId)
     if (this.#pending.get(sessionId)?.ask !== ask) return
     this.cancel(sessionId)
-    const last = open === undefined ? undefined : [...open.entries()].at(-1)
+    const last = open === undefined ? undefined : [...open.entries()].filter(([, entry]) => entry.pushed !== true).at(-1)
     if (last === undefined) return
     const [key, still] = last
     this.schedule(still.session, still.event, key, still.at + this.#options.delayMs() - Date.now())

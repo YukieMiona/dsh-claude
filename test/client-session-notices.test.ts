@@ -254,11 +254,22 @@ describe('watchSessionNotices', () => {
     h.setReady(false)
     h.push({ a: idle, b: idle })
     h.setReady(true, { a: row({ completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
-    expect(h.shown).toHaveLength(0)
+    // The old turn end stays quiet; the ask that opened meanwhile does not
+    // depend on reading records, so it is told.
+    expect(h.shown.map(notice => notice.options.body)).toEqual(['event:permission'])
     // The next real turn end after the baseline still counts.
     h.push({ a: row({ running: true, completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
     h.push({ a: row({ completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
-    expect(h.shown.map(notice => notice.options.body)).toEqual(['event:finished'])
+    expect(h.shown.map(notice => notice.options.body)).toEqual(['event:permission', 'event:finished'])
+    h.stop()
+  })
+
+  it('tells a permission ask while the reading records never arrive', () => {
+    // A failed reading stream or a viewer without follow access stays not ready.
+    const h = harness({ ready: false, initial: { a: idle, b: idle } })
+    h.push({ a: row({ pendingInteraction: { key: 'q1', kind: 'question' } }), b: idle })
+    expect(h.shown.map(notice => notice.options.body)).toEqual(['event:question'])
+    expect(document.title).toBe(`${TITLE_MARK}DSH`)
     h.stop()
   })
 

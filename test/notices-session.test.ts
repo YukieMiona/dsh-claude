@@ -194,6 +194,18 @@ describe('SessionNotices', () => {
       expect(sent.map(p => p.event)).toEqual(['permission'])
     })
 
+    it('does not push an older ask a second time when a newer one is decided', async () => {
+      const n = notices()
+      n.onSessionEvent(top, asked('old'))
+      await vi.advanceTimersByTimeAsync(DELAY)
+      expect(sent).toHaveLength(1)
+      n.onSessionEvent(top, asked('new'))
+      await vi.advanceTimersByTimeAsync(DELAY / 2)
+      n.onSessionEvent(top, decided('new'))
+      await vi.advanceTimersByTimeAsync(DELAY * 2)
+      expect(sent).toHaveLength(1)
+    })
+
     it('keeps the newer ask\'s push when the older one is decided', async () => {
       const n = notices()
       n.onSessionEvent(top, asked('old'))
