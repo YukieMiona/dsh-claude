@@ -696,7 +696,10 @@ declare class ClaudeSupervisor {
   /** Take back the Claude processes the last Host left running in keepers.
    *  A process that was mid-turn gets a DSH turn that shows the rest of its
    *  work; an idle one simply serves the session's next turn. */
-  adoptKeepers(ensureAgent: (sessionId: string) => Promise<Agent | undefined>, root?: string): Promise<void>;
+  adoptKeepers(ensureAgent: (sessionId: string) => Promise<Agent | undefined>, root?: string, retry?: {
+    readonly attempts: number;
+    readonly delayMs: number;
+  }): Promise<void>;
   restoreLoops(saved: ReadonlyMap<string, SavedLoop>, ensureAgent: (sessionId: string) => Promise<Agent | undefined>): Promise<void>;
   /** What this session has scheduled, for the composer's loop indicator. */
   loopView(sessionId: string): ClaudeLoopView | undefined;
