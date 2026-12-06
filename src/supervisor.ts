@@ -66,7 +66,7 @@ import {
 // (before 0.2.1) must still load the plugin; its rows then draw themselves.
 import * as dshSession from '@deepseek-ai/dsh-session'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
-import { detachedKeepers, hasAdoptRecord, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
+import { detachedKeepers, hasAdoptRecord, keeperTrace, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
 import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.ts'
 import type {} from '@deepseek-ai/dsh-tool-todo'
@@ -917,15 +917,20 @@ export class ClaudeSupervisor {
    *  A process that was mid-turn gets a DSH turn that shows the rest of its
    *  work; an idle one simply serves the session's next turn. */
   async adoptKeepers(ensureAgent: (sessionId: string) => Promise<Agent | undefined>, root?: string): Promise<void> {
-    for (const { dir, record } of detachedKeepers(root)) {
+    const found = detachedKeepers(root)
+    keeperTrace(`pass start: ${String(found.length)} detached keeper(s)${found.map(({ dir, record }) => ` ${dir}=${record.sessionId}${record.midTurn ? '(mid-turn)' : ''}`).join('')}`, root)
+    for (const { dir, record } of found) {
       if (this.#disposed) return
       const sessionId = record.sessionId
       let agent: Agent | undefined
+      keeperTrace(`${sessionId}: resolving agent`, root)
       try {
         agent = await ensureAgent(sessionId)
       } catch (error) {
+        keeperTrace(`${sessionId}: agent failed: ${error instanceof Error ? error.message : String(error)}`, root)
         this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${error instanceof Error ? error.message : String(error)}`)
       }
+      keeperTrace(`${sessionId}: agent ${agent === undefined ? 'missing' : 'ready'}; waiting for the admission gate`, root)
       // Not this profile's session, or gone: the keeper ends at its orphan limit.
       if (agent === undefined) continue
       // Through the admission gate, as a user turn: the two must not both
@@ -935,9 +940,11 @@ export class ClaudeSupervisor {
       try {
         await operation
       } catch (error) {
+        keeperTrace(`${sessionId}: adoption failed: ${error instanceof Error ? error.message : String(error)}`)
         this.#logger?.warn(`dsh-claude: keeper ${dir} for ${sessionId} could not be adopted: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    keeperTrace('pass end')
   }
 
   /** This session's keeper that the last Host left, if keepers are on. */
@@ -951,13 +958,19 @@ export class ClaudeSupervisor {
     const sessionId = record.sessionId
     if (this.#disposed) return
     // A user turn took it over, or started its own process first.
-    if (!hasAdoptRecord(dir)) return
+    if (!hasAdoptRecord(dir)) {
+      keeperTrace(`${sessionId}: ${dir} has no adopt record any more`)
+      return
+    }
     if (this.#entries.has(sessionId)) {
+      keeperTrace(`${sessionId}: not adopted, a process already runs`)
       this.#logger?.warn(`dsh-claude: keeper ${dir} not adopted: ${sessionId} already runs a Claude Code process`)
       return
     }
+    keeperTrace(`${sessionId}: adopting ${dir}`)
     await this.#makeRoom()
     const entry = await this.#createEntry(agent, record.model, record.thinkingMode as ClaudeThinkingMode | undefined, undefined, undefined, dir)
+    keeperTrace(`${sessionId}: attached; waiting for SDK initialization`)
     for (const uuid of record.promptUuids) entry.sentPrompts.add(uuid)
     this.#entries.set(sessionId, entry)
     try {
@@ -975,6 +988,7 @@ export class ClaudeSupervisor {
       return
     }
     removeAdoptRecord(dir)
+    keeperTrace(`${sessionId}: adopted${record.midTurn ? ', mid-turn: asking for a reattached turn' : ''}`)
     this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
     this.#notifyCapacityChange()
     if (record.midTurn) {
@@ -1206,7 +1220,9 @@ export class ClaudeSupervisor {
         settle(false)
       }
     }
+    if (message.source === 'reattached') keeperTrace(`${entry.sessionId}: reattached turn ${userTurnPending ? 'left to a pending user turn' : 'requested'}`)
     const ok = await attached
+    if (message.source === 'reattached') keeperTrace(`${entry.sessionId}: reattached turn ${ok ? 'attached' : 'not attached'}`)
     if (entry.adoption === adoption) delete entry.adoption
     if (!ok && entry.state !== 'disposed') {
       // The CLI runs the turn regardless; keep its process from being reaped
@@ -1477,6 +1493,7 @@ export class ClaudeSupervisor {
       // CLI resumes the same Claude session. Its old turn's result is then a
       // late answer, shown as progress (sentPrompts).
       const kept = this.#keptFor(sessionId)
+      if (kept !== undefined) keeperTrace(`${sessionId}: a user turn takes over ${kept.dir}`)
       // A turn the kept Claude is still running must not be ended by a model
       // or effort change; that change waits for the next turn, as it does
       // for a turn the adoption pass reattached.
@@ -3529,6 +3546,7 @@ export class ClaudeSupervisor {
     if (reason === PLUGIN_UNLOADED && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null) {
       const promptUuids = [...new Set([...(entry.active?.ownedPromptUuids ?? []), ...entry.sentPrompts])]
       try {
+        keeperTrace(`${entry.sessionId}: left in ${entry.process.dir}${entry.active !== undefined ? ' mid-turn' : ''}`)
         writeAdoptRecord(entry.process.dir, {
           sessionId: entry.sessionId,
           model: entry.model,

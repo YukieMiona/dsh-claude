@@ -21,7 +21,7 @@ import { ClaudeSidecarRepository } from './sidecar.ts'
 import { mountSessionNotices } from './notices/mount.ts'
 import { WEB_PUSH_ENABLED } from './notices/contract.ts'
 import { registerPushRoutes } from './notices/push-routes.ts'
-import { keeperSupported, pruneKeeperDirs } from './keeper-spawn.ts'
+import { keeperSupported, keeperTrace, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
 import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
@@ -726,6 +726,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }
     ctx.effect(() => {
       const timer = setTimeout(() => {
+        keeperTrace('adoption timer fired')
         void supervisor.adoptKeepers(sessionId => ensureAgent(ctx, sessionId))
           .finally(() => { pruneKeepers() })
       }, LOOP_RESTORE_DELAY_MS)
