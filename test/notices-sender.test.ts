@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -68,5 +68,16 @@ describe('deliverPush', () => {
     const fetchImpl = vi.fn(async () => { throw new Error('offline') })
     expect(await deliverPush(store, payload, vi.fn(), fetchImpl as unknown as typeof fetch)).toEqual({ sent: 0, failed: 1, removed: 0 })
     expect(store.devices()).toHaveLength(1)
+  })
+
+  it('logs an error and sends nothing when the key file is damaged', async () => {
+    await addDevice('https://fcm.googleapis.com/fcm/send/a')
+    await writeFile(join(root, 'push', 'vapid.json'), 'garbage')
+    const fetchImpl = vi.fn()
+    const error = vi.fn()
+    expect(await deliverPush(store, payload, vi.fn(), fetchImpl as unknown as typeof fetch, error)).toEqual({ sent: 0, failed: 1, removed: 0 })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/damaged/))
+    expect(await readFile(join(root, 'push', 'vapid.json'), 'utf8')).toBe('garbage')
   })
 })

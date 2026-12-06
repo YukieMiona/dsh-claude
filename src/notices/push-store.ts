@@ -166,19 +166,38 @@ export class PushStore {
 
   /** The box's VAPID pair, made and saved the first time it is asked for.
    *  Memoised so two first calls share one pair instead of each writing its
-   *  own and orphaning the other's subscription; a failed write retries. */
+   *  own and orphaning the other's subscription; a failed write retries.
+   *
+   *  Only a missing file makes a new pair. A file that is there but cannot be
+   *  read or parsed rejects and stays as it is: a new pair would make every
+   *  subscribed device fail with 403 for good, while the old file may still
+   *  be repaired. */
   vapidKeys(): Promise<VapidKeys> {
     if (this.#vapid === undefined) {
       const pending = this.#run(async () => {
         const file = join(this.dir, 'vapid.json')
-        const stored = await readJson(file)
-        const jwk = fieldsOf(stored['privateJwk'])
-        if (typeof stored['publicKey'] === 'string' && typeof jwk['d'] === 'string') {
-          return { publicKey: stored['publicKey'], privateJwk: jwk as JsonWebKey }
+        let text: string | undefined
+        try {
+          text = await readFile(file, 'utf8')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`push key file ${file} unreadable: ${String(error)}`)
         }
-        const keys = newVapidKeys()
-        await this.#writeFile(file, keys)
-        return keys
+        if (text === undefined) {
+          const keys = newVapidKeys()
+          await this.#writeFile(file, keys)
+          return keys
+        }
+        let stored: Record<string, unknown>
+        try {
+          stored = fieldsOf(JSON.parse(text) as unknown)
+        } catch {
+          stored = {}
+        }
+        const jwk = fieldsOf(stored['privateJwk'])
+        if (typeof stored['publicKey'] !== 'string' || typeof jwk['d'] !== 'string') {
+          throw new Error(`push key file ${file} is damaged; repair or remove it (removing it unsubscribes every device)`)
+        }
+        return { publicKey: stored['publicKey'], privateJwk: jwk as JsonWebKey }
       })
       pending.catch(() => { if (this.#vapid === pending) this.#vapid = undefined })
       this.#vapid = pending

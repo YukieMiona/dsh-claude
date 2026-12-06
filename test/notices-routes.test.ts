@@ -158,7 +158,15 @@ describe('push worker', () => {
     const { self, dispatch } = worker([])
     await dispatch('push', { data: { json: () => ({ title: 'Fix', body: 'Finished', session: 'ses_1', event: 'finished' }) } })
     expect(self.registration.showNotification).toHaveBeenCalledWith('Fix', {
-      body: 'Finished', tag: 'ses_1', renotify: true, data: { session: 'ses_1' },
+      body: 'Finished', tag: 'dshc:ses_1', renotify: true, data: { session: 'ses_1' },
+    })
+  })
+
+  it('tags the test push dshc', async () => {
+    const { self, dispatch } = worker([])
+    await dispatch('push', { data: { json: () => ({ title: 'Claude Code', body: 'Test' }) } })
+    expect(self.registration.showNotification).toHaveBeenCalledWith('Claude Code', {
+      body: 'Test', tag: 'dshc', renotify: true, data: { session: null },
     })
   })
 

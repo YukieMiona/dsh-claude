@@ -357,7 +357,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   const supervisor = new ClaudeSupervisor({
     runtime: subprocess,
-    approval: sessionNotices.notices.wrapApproval(ctx.approval),
+    // Approvals push from the Host's approval events, for every session.
+    approval: ctx.approval,
     userQuestions: sessionNotices.notices.wrapQuestions(ctx.userQuestions),
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
