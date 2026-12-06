@@ -475,6 +475,12 @@ declare const en: {
   readonly rewindRestoreFiles: "Also put the files back to where this turn found them";
   readonly rewindRestoreFilesHint: "The removed entries are hidden from this session and Claude forgets them, and the checkout returns to the state this turn started from — files created since are deleted, changed files are restored, and files ignored by .gitignore are left alone. The message text goes back to the composer so you can edit and resend it.";
   readonly rewindFilesUnavailable: "The conversation was rewound, but the files were left alone: that turn recorded no working-tree snapshot.";
+  readonly rewindMenuTitle: "Rewind to";
+  readonly historySearchTitle: "Prompt history";
+  readonly historySearchField: "Search";
+  readonly shortcutRecall: "Previous / next prompt";
+  readonly shortcutHistorySearch: "Search prompt history";
+  readonly shortcutRewindMenu: "Rewind to an earlier prompt";
   readonly turnUsage: "Turn usage";
   readonly turnUsageTokens: "{count} tok";
   readonly turnUsageCache: "Cache hit {percent}%";
