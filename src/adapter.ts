@@ -422,6 +422,30 @@ export class ClaudeCodeAdapter extends LlmAdapter {
      *  the output speed, and an empty block is not drawn. The first block of
      *  the same type closes it; another type first closes it empty. */
     let opened: { index: number; type: 'text' | 'reasoning' } | undefined
+    /** The text block Claude's prose streams into as it arrives (native
+     *  renderer), with what it holds and whether a segment ended since. */
+    let live: { index: number; text: string; broken: boolean } | undefined
+    /** Stream one piece of prose into the live block, opening it first. */
+    function* streamLive(piece: string): Generator<StreamChunk> {
+      if (piece === '') return
+      if (live === undefined) {
+        yield* startBlock('text')
+        live = { index: blockIndex, text: '', broken: false }
+        blockIndex += 1
+      }
+      const delta = live.broken && live.text !== '' ? `\n\n${piece}` : piece
+      live.broken = false
+      live.text += delta
+      yield { type: 'text-delta', index: live.index, text: delta }
+    }
+    /** Settle the live block: with its final text, or empty when the same
+     *  prose is drawn elsewhere (a row before a tool card, the final blocks). */
+    function* endLive(final: string): Generator<StreamChunk> {
+      if (live === undefined) return
+      const { index } = live
+      live = undefined
+      yield { type: 'block-end', index, block: { type: 'text', text: final } }
+    }
     /** Start a block of `type`, reusing the opened one when it matches. */
     function* startBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
       if (opened !== undefined && opened.type === type) {
@@ -446,6 +470,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       if (text.length === 0) return
       const settled = text
       text = ''
+      // Streamed already: the live block holds this prose; settle it there.
+      if (live !== undefined) {
+        yield* endLive(settled)
+        return
+      }
       // No text-delta: the prose is settled, so a delta would be stamped now
       // and read by the Host as the turn's first token, which made its output
       // speed tokens over a few milliseconds (100 000 tok/s and more). The
@@ -471,13 +500,32 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           continue
         }
         if (event.type === 'text-delta') {
-          if (native) text += event.text
+          if (!native) continue
+          text += event.text
+          yield* streamLive(event.text)
+          continue
+        }
+        if (event.type === 'live-text') {
+          if (native) yield* streamLive(event.text)
+          continue
+        }
+        if (event.type === 'live-reset') {
+          yield* endLive('')
           continue
         }
         if (event.type === 'blocks') {
           // Native tool rows: the final thinking and prose, already in
           // Claude's order (earlier segments went to the log as rows).
           yield* flushText()
+          // Prose only, and all of it streamed: the live block keeps it, so
+          // the answer is not drawn a second time and nothing remounts.
+          const prose = event.blocks.filter(block => block.text.trim() !== '')
+          if (live !== undefined && prose.length > 0 && prose.every(block => block.type === 'text')
+            && prose.map(block => block.text).join('\n\n') === live.text) {
+            yield* endLive(live.text)
+            continue
+          }
+          yield* endLive('')
           for (const block of event.blocks) {
             if (block.text.trim() === '') continue
             yield* startBlock(block.type)
@@ -504,7 +552,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           continue
         }
         yield* flushText()
-        if (event.type === 'segment-complete') continue
+        if (event.type === 'segment-complete') {
+          // Native tool rows: the segment stays open (the final blocks carry
+          // it), so the live block does too, with a break before what follows.
+          if (live !== undefined) live.broken = true
+          continue
+        }
+        yield* endLive('')
         yield* closeOpened()
         completed = true
         if (pendingUsage !== undefined) yield { type: 'usage', usage: pendingUsage }
@@ -514,6 +568,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       if ((error as Error).name === 'AbortError') {
         completed = true
         yield* flushText()
+        yield* endLive('')
         yield* closeOpened()
         yield {
           type: 'finish',

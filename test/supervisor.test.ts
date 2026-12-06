@@ -3439,6 +3439,13 @@ describe('Claude native renderer mirroring', () => {
     expect(prose.map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)).toEqual([{ at: 0, of: 2 }, { at: 1, of: 2 }])
     expect(prose.map(row => row.seq)).toEqual([rows[0]!.seq - 2, rows[0]!.seq - 1])
     expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
+    // The prose also streams live; once the call's rows hold it, it is reset.
+    expect(events.filter(event => event.type === 'live-text' || event.type === 'live-reset')).toEqual([
+      { type: 'live-text', text: 'Listing ' },
+      { type: 'live-text', text: 'first.' },
+      { type: 'live-reset' },
+      { type: 'live-text', text: 'All done.' },
+    ])
     expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'All done.' }] })
     await runtime.dispose()
   })

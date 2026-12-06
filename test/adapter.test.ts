@@ -669,6 +669,9 @@ describe('DSH stream mapping under the native renderer', () => {
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     expect(chunks).toEqual([
       { type: 'block-start', index: 0, blockType: 'text' },
+      // Each piece streams as it arrives, then the block settles whole.
+      { type: 'text-delta', index: 0, text: 'hel' },
+      { type: 'text-delta', index: 0, text: 'lo' },
       { type: 'block-end', index: 0, block: { type: 'text', text: 'hello' } },
       { type: 'usage', usage: { inputTokens: 4, outputTokens: 2, cacheReadTokens: 1 } },
       { type: 'finish', reason: { kind: 'stop' } },
@@ -703,6 +706,7 @@ describe('DSH stream mapping under the native renderer', () => {
       { type: 'block-start', index: 0, blockType: 'reasoning' },
       { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'Weighing the options.' } },
       { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'text-delta', index: 1, text: 'Here is the plan.' },
       { type: 'block-end', index: 1, block: { type: 'text', text: 'Here is the plan.' } },
       { type: 'finish', reason: { kind: 'stop' } },
     ])
@@ -752,6 +756,7 @@ describe('DSH stream mapping under the native renderer', () => {
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     expect(chunks).toEqual([
       { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'Here is the plan.' },
       { type: 'block-end', index: 0, block: { type: 'text', text: 'Here is the plan.' } },
       { type: 'finish', reason: { kind: 'stop' } },
     ])
@@ -806,6 +811,70 @@ describe('DSH stream mapping under the native renderer', () => {
     ])
   })
 
+  it('streams prose live under native tool rows and clears it once a row holds it', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-text', text: 'Checking ' },
+      { type: 'live-text', text: 'the log.' },
+      { type: 'live-reset' },
+      { type: 'live-text', text: 'Found it.' },
+      { type: 'blocks', blocks: [{ type: 'text', text: 'Found it.' }] },
+      { type: 'complete', text: 'Found it.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'Checking ' },
+      { type: 'text-delta', index: 0, text: 'the log.' },
+      // The row before the tool card draws it now.
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'text-delta', index: 1, text: 'Found it.' },
+      // The final prose is what streamed: the live block keeps it.
+      { type: 'block-end', index: 1, block: { type: 'text', text: 'Found it.' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+  })
+
+  it('keeps a task report in the live block across a segment end', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-text', text: 'Waiting.' },
+      { type: 'segment-complete', text: 'Waiting.' },
+      { type: 'live-text', text: 'Done.' },
+      { type: 'blocks', blocks: [{ type: 'text', text: 'Waiting.' }, { type: 'text', text: 'Done.' }] },
+      { type: 'complete', text: 'Done.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => (chunk as { text: string }).text)).toEqual(['Waiting.', '\n\nDone.'])
+    expect(chunks.filter(chunk => chunk.type === 'block-end')).toEqual([{ type: 'block-end', index: 0, block: { type: 'text', text: 'Waiting.\n\nDone.' } }])
+  })
+
+  it('clears the live block and draws final blocks that hold thinking in their order', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-text', text: 'Answer.' },
+      { type: 'blocks', blocks: [{ type: 'reasoning', text: 'Think.' }, { type: 'text', text: 'Answer.' }] },
+      { type: 'complete', text: 'Answer.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks.filter(chunk => chunk.type === 'block-end')).toEqual([
+      { type: 'block-end', index: 0, block: { type: 'text', text: '' } },
+      { type: 'block-end', index: 1, block: { type: 'reasoning', text: 'Think.' } },
+      { type: 'block-end', index: 2, block: { type: 'text', text: 'Answer.' } },
+    ])
+  })
+
+  it('ignores live prose under the plugin renderer', async () => {
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([
+      { type: 'live-text', text: 'x' },
+      { type: 'complete', text: '' },
+    ]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks.some(chunk => chunk.type === 'text-delta')).toBe(false)
+  })
+
   it('settles the delivered prefix before an aborted finish', async () => {
     const abort = new Error('Claude Code turn aborted')
     abort.name = 'AbortError'
@@ -814,6 +883,7 @@ describe('DSH stream mapping under the native renderer', () => {
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     expect(chunks).toEqual([
       { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'partial' },
       { type: 'block-end', index: 0, block: { type: 'text', text: 'partial' } },
       { type: 'finish', reason: { kind: 'aborted', failure: { code: 'aborted', message: 'Claude Code turn aborted' } } },
     ])
