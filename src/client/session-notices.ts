@@ -62,7 +62,9 @@ export class NoticeTracker {
 
   /**
    * @param attended - the session the owner is looking at now (page visible, focused, on screen).
-   * @param baseline - record the state without notices (reading data not in yet, or a new connection).
+   * @param baseline - the reading records are not in yet, or just arrived on
+   *  a new connection: record turn ends without notices. Pending asks do not
+   *  depend on reading records, so they still notify.
    */
   next(
     table: ReadonlyMap<string, NoticeStatusRow>,
@@ -78,14 +80,14 @@ export class NoticeTracker {
       const prior = before.get(id)
       const pendingKey = row.pendingInteraction?.key
       // A session seen for the first time (all of them at load) is a baseline.
-      const quiet = baseline || prior === undefined || id === attended
+      const quiet = prior === undefined || id === attended
       let armed = prior?.armed ?? false
       if (row.running === true) armed = true
       // A baseline cannot tell an old unread turn from a new one: start unarmed.
       else if (baseline || id === attended) armed = false
       else if (armed && row.completionUnread) {
         armed = false
-        if (!quiet) notices.push({ sessionId: id, event: row.completionFailed ? 'failed' : 'finished' })
+        if (!quiet && !baseline) notices.push({ sessionId: id, event: row.completionFailed ? 'failed' : 'finished' })
       }
       if (row.pendingInteraction !== undefined && pendingKey !== prior?.pendingKey && !quiet) {
         notices.push({ sessionId: id, event: pendingEvent(row.pendingInteraction.kind) })
@@ -181,8 +183,9 @@ export function watchSessionNotices(options: SessionNoticeOptions): () => void {
     if (wanted !== doc.title) doc.title = wanted
   }
 
-  // The worker shows the notice where the page constructor is missing or
-  // throws ('Illegal constructor' on Android Chrome). Its click handler reads
+  // The worker shows the notice where the page constructor throws
+  // ('Illegal constructor' on Android Chrome). Without the constructor the
+  // page cannot read the permission, so it shows nothing. Its click handler reads
   // `data.session`; it exists only after "add this browser" registered it.
   const notifyByWorker = async (title: string, body: NotificationOptions): Promise<void> => {
     const registration = await env.serviceWorker?.getRegistration(CLAUDE_PUSH_WORKER_SCOPE)
