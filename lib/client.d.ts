@@ -523,6 +523,25 @@ declare const en: {
   readonly durationHours: "{h}h {m}m";
   readonly closingStopped: "Stopped after {duration}";
   readonly closingFailed: "Failed after {duration}";
+  readonly noticesTitle: "Notices";
+  readonly noticesDesktop: "Desktop notices";
+  readonly noticesOn: "On";
+  readonly noticesOff: "Off";
+  readonly noticesBlocked: "This browser blocks notices";
+  readonly noticesUntitled: "Untitled session";
+  readonly noticeFinished: "Finished";
+  readonly noticeFailed: "Failed";
+  readonly noticePermission: "Waiting for your approval";
+  readonly noticeQuestion: "Waiting for your answer";
+  readonly pushDevices: "Push devices";
+  readonly pushNoDevices: "None";
+  readonly pushRemove: "Remove";
+  readonly pushDelay: "Push delay";
+  readonly pushDelayNone: "At once";
+  readonly pushDelaySeconds: "{s}s";
+  readonly pushDelayMinutes: "{m} min";
+  readonly pushTest: "Send test";
+  readonly pushSubscribe: "Add this browser";
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion
