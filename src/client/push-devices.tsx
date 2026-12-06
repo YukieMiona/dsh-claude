@@ -40,6 +40,8 @@ export interface PushServer {
   publicKey(): Promise<string>
   add(subscription: PushSubscriptionInput): Promise<void>
   remove(id: string): Promise<void>
+  /** Drop a subscription this browser replaced, by its endpoint. */
+  removeEndpoint(endpoint: string): Promise<void>
   setDelay(delayMs: number): Promise<void>
   test(): Promise<void>
 }
@@ -55,6 +57,7 @@ export const pushServer: PushServer = {
   },
   async add(subscription) { await pluginWrite(CLAUDE_PUSH_DEVICES_PATH, 'fast', undefined, { json: subscription }) },
   async remove(id) { await pluginWrite(CLAUDE_PUSH_DEVICES_PATH, 'fast', undefined, { method: 'DELETE', json: { id } }) },
+  async removeEndpoint(endpoint) { await pluginWrite(CLAUDE_PUSH_DEVICES_PATH, 'fast', undefined, { method: 'DELETE', json: { endpoint } }) },
   async setDelay(delayMs) { await pluginWrite(CLAUDE_PUSH_DEVICES_PATH, 'fast', undefined, { method: 'PATCH', json: { delayMs } }) },
   async test() { await pluginWrite(CLAUDE_PUSH_TEST_PATH, 'remote') },
 }
@@ -65,7 +68,7 @@ export interface NoticeBrowser {
   requestPermission(): Promise<string>
   pushSupported(): boolean
   /** Subscribe under the worker's scope with the server key. */
-  subscribe(publicKey: string): Promise<PushSubscriptionInput>
+  subscribe(publicKey: string): Promise<BrowserSubscription>
   storage: Parameters<typeof desktopNoticesOn>[0]
 }
 
@@ -73,6 +76,36 @@ export interface NoticeBrowser {
 export function fromBase64Url(text: string): Uint8Array<ArrayBuffer> {
   const padded = text.replaceAll('-', '+').replaceAll('_', '/')
   return Uint8Array.from(atob(padded), character => character.charCodeAt(0))
+}
+
+export interface BrowserSubscription {
+  readonly subscription: PushSubscriptionInput
+  /** Endpoint of an older subscription (other server key) this one replaced. */
+  readonly replaced?: string
+}
+
+function sameKey(current: ArrayBuffer | null, wanted: Uint8Array): boolean {
+  if (current === null || current.byteLength !== wanted.byteLength) return false
+  const bytes = new Uint8Array(current)
+  return bytes.every((byte, index) => byte === wanted[index])
+}
+
+/**
+ * Reuse the browser's subscription when it carries the server key, so adding
+ * the same browser again keeps one endpoint and never drops working push.
+ * Only a key change forces a new one: subscribe() throws while a subscription
+ * with another key exists, and that old one can no longer receive pushes.
+ */
+export async function pushSubscription(
+  manager: Pick<PushManager, 'getSubscription' | 'subscribe'>,
+  publicKey: string,
+): Promise<{ subscription: PushSubscription; replaced?: string }> {
+  const key = fromBase64Url(publicKey)
+  const existing = await manager.getSubscription()
+  if (existing !== null && sameKey(existing.options.applicationServerKey, key)) return { subscription: existing }
+  await existing?.unsubscribe()
+  const subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+  return existing === null ? { subscription } : { subscription, replaced: existing.endpoint }
 }
 
 /** Resolve once the registration has an active worker. `serviceWorker.ready`
@@ -112,17 +145,15 @@ export function browserNotices(): NoticeBrowser {
     async subscribe(publicKey) {
       const registration = await navigator.serviceWorker.register(CLAUDE_PUSH_WORKER_PATH, { scope: CLAUDE_PUSH_WORKER_SCOPE })
       await activeWorker(registration)
-      // A subscription made with an older server key makes subscribe() throw.
-      await (await registration.pushManager.getSubscription())?.unsubscribe()
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: fromBase64Url(publicKey),
-      })
+      const { subscription, replaced } = await pushSubscription(registration.pushManager, publicKey)
       const json = subscription.toJSON()
       const p256dh = json.keys?.p256dh
       const auth = json.keys?.auth
       if (json.endpoint === undefined || p256dh === undefined || auth === undefined) throw new Error('push subscription has no keys')
-      return { endpoint: json.endpoint, keys: { p256dh, auth }, label: deviceLabel(navigator.userAgent) }
+      return {
+        subscription: { endpoint: json.endpoint, keys: { p256dh, auth }, label: deviceLabel(navigator.userAgent) },
+        ...(replaced === undefined ? {} : { replaced }),
+      }
     },
     storage: (() => { try { return window.localStorage } catch { return undefined } })(),
   }
@@ -177,7 +208,11 @@ export function SessionNoticesCard({ t, server = pushServer, browser: injected }
   const addThis = (): void => {
     void run(async () => {
       if (browser.permission() !== 'granted' && await browser.requestPermission() !== 'granted') throw new Error(t('noticesBlocked'))
-      await server.add(await browser.subscribe(await server.publicKey()))
+      const { subscription, replaced } = await browser.subscribe(await server.publicKey())
+      // The server dedupes by endpoint, so posting a reused one again is safe.
+      await server.add(subscription)
+      // Drop the old endpoint only once the new one is saved.
+      if (replaced !== undefined && replaced !== subscription.endpoint) await server.removeEndpoint(replaced)
       setState(await server.load())
     })
   }

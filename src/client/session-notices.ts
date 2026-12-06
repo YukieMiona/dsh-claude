@@ -1,5 +1,5 @@
 // Title mark and desktop notice adapted from oh-my-claude 1.7.2 (MIT, copyright 2026 lcestou).
-import { OPEN_SESSION_PARAM, PUSH_TITLE_MAX, type SessionNoticeEvent } from '../notices/contract.ts'
+import { CLAUDE_PUSH_WORKER_SCOPE, OPEN_SESSION_PARAM, PUSH_TITLE_MAX, type SessionNoticeEvent } from '../notices/contract.ts'
 
 /** The part of one Host status-table row (`uiSession.sessionStatus`) read here. */
 export interface NoticeStatusRow {
@@ -12,6 +12,12 @@ export interface NoticeStatusRow {
 export interface NoticeStatusTable {
   getSnapshot(): ReadonlyMap<string, NoticeStatusRow>
   subscribe(listener: () => void): () => void
+  /** True once the Host reading baseline of the current connection has arrived;
+   *  false before it and again while reconnecting. */
+  readonly readingReady: {
+    getSnapshot(): boolean
+    subscribe(listener: () => void): () => void
+  }
 }
 
 /** The part of the Host session list read here: parent link and stored title. */
@@ -33,8 +39,9 @@ export interface SessionNotice {
 
 /** What the tracker remembers per session between two snapshots. */
 interface Seen {
-  /** The turn end of the current idle stretch was already counted. */
-  doneCounted: boolean
+  /** Seen running since the last turn end was counted: the next unread idle
+   *  snapshot is a real turn end, not a hand-made "mark unread". */
+  armed: boolean
   pendingKey: string | undefined
 }
 
@@ -46,18 +53,22 @@ export function pendingEvent(kind: string): SessionNoticeEvent {
  * Turns status snapshots into "newly finished / failed / waiting" events.
  *
  * `completionUnread` stays true across later turns until the owner reads the
- * session, and the reading record and the running flag arrive in either order,
- * so a turn end counts once per idle stretch: armed while running, fired on the
- * first idle snapshot that is unread.
+ * session, it also turns true on a manual "mark unread", and the reading record
+ * and the running flag arrive in either order. So a turn end counts once per
+ * run: armed while running, fired on the first idle snapshot that is unread.
  */
 export class NoticeTracker {
   private seen: Map<string, Seen> | undefined
 
-  /** @param attended - the session the owner is looking at now (page visible, focused, on screen). */
+  /**
+   * @param attended - the session the owner is looking at now (page visible, focused, on screen).
+   * @param baseline - record the state without notices (reading data not in yet, or a new connection).
+   */
   next(
     table: ReadonlyMap<string, NoticeStatusRow>,
     isTopLevel: (id: string) => boolean,
     attended: string | undefined,
+    baseline = false,
   ): SessionNotice[] {
     const before = this.seen ?? new Map<string, Seen>()
     const after = new Map<string, Seen>()
@@ -66,18 +77,20 @@ export class NoticeTracker {
       if (!isTopLevel(id)) continue
       const prior = before.get(id)
       const pendingKey = row.pendingInteraction?.key
-      let doneCounted = prior?.doneCounted ?? false
       // A session seen for the first time (all of them at load) is a baseline.
-      const quiet = prior === undefined || id === attended
-      if (row.running === true) doneCounted = false
-      else if (row.completionUnread && !doneCounted) {
-        doneCounted = true
+      const quiet = baseline || prior === undefined || id === attended
+      let armed = prior?.armed ?? false
+      if (row.running === true) armed = true
+      // A baseline cannot tell an old unread turn from a new one: start unarmed.
+      else if (baseline || id === attended) armed = false
+      else if (armed && row.completionUnread) {
+        armed = false
         if (!quiet) notices.push({ sessionId: id, event: row.completionFailed ? 'failed' : 'finished' })
-      } else if (id === attended) doneCounted = true
+      }
       if (row.pendingInteraction !== undefined && pendingKey !== prior?.pendingKey && !quiet) {
         notices.push({ sessionId: id, event: pendingEvent(row.pendingInteraction.kind) })
       }
-      after.set(id, { doneCounted, pendingKey })
+      after.set(id, { armed, pendingKey })
     }
     this.seen = after
     return notices
@@ -123,7 +136,11 @@ export interface NoticeEnvironment {
   readonly storage: NoticeStorage | undefined
   /** Absent where the page has no Notification API. */
   readonly Notification: { readonly permission: string; new (title: string, options: NotificationOptions): Notification } | undefined
+  /** Shows notices where the page constructor throws (Android Chrome). */
+  readonly serviceWorker: Pick<ServiceWorkerContainer, 'getRegistration'> | undefined
   readonly MutationObserver: typeof MutationObserver
+  /** Reports a notice that failed; the batch goes on. */
+  readonly report: (cause: unknown) => void
 }
 
 export function browserNoticeEnvironment(): NoticeEnvironment {
@@ -132,7 +149,9 @@ export function browserNoticeEnvironment(): NoticeEnvironment {
     window,
     storage: (() => { try { return window.localStorage } catch { return undefined } })(),
     Notification: typeof Notification === 'undefined' ? undefined : Notification,
+    serviceWorker: 'serviceWorker' in navigator ? navigator.serviceWorker : undefined,
     MutationObserver,
+    report: cause => { console.warn('[dsh-claude] session notice failed', cause) },
   }
 }
 
@@ -162,15 +181,33 @@ export function watchSessionNotices(options: SessionNoticeOptions): () => void {
     if (wanted !== doc.title) doc.title = wanted
   }
 
+  // The worker shows the notice where the page constructor is missing or
+  // throws ('Illegal constructor' on Android Chrome). Its click handler reads
+  // `data.session`; it exists only after "add this browser" registered it.
+  const notifyByWorker = async (title: string, body: NotificationOptions): Promise<void> => {
+    const registration = await env.serviceWorker?.getRegistration(CLAUDE_PUSH_WORKER_SCOPE)
+    if (registration === undefined) return
+    await registration.showNotification(title, body)
+  }
+
   const notify = (notice: SessionNotice): void => {
     const Notice = env.Notification
     if (Notice === undefined || !desktopNoticesOn(env.storage, Notice.permission)) return
     const row = sessions.getSnapshot().byId[notice.sessionId]
+    const title = noticeTitle(row?.title, options.untitled)
     // The tag dedupes across tabs and lets a session replace its own notice.
-    const shown = new Notice(noticeTitle(row?.title, options.untitled), {
+    const body: NotificationOptions = {
       body: options.label(notice.event),
       tag: `dshc:${notice.sessionId}`,
-    })
+      data: { session: notice.sessionId },
+    }
+    let shown: Notification
+    try {
+      shown = new Notice(title, body)
+    } catch {
+      notifyByWorker(title, body).catch(env.report)
+      return
+    }
     shown.addEventListener('click', () => {
       env.window.focus()
       options.open(notice.sessionId)
@@ -178,18 +215,25 @@ export function watchSessionNotices(options: SessionNoticeOptions): () => void {
     })
   }
 
+  // Before the reading baseline of a connection, completionUnread is empty or
+  // stale; the first snapshot after it lands only restates old turns.
+  let wasReady = false
+
   const update = (): void => {
     const screen = options.onScreen()
     const attended = pageAttended() ? screen : undefined
     const byId = sessions.getSnapshot().byId
+    const ready = status.readingReady.getSnapshot()
     const notices = tracker.next(
       status.getSnapshot(),
       id => byId[id] !== undefined && byId[id]?.parentSessionId === undefined,
       attended,
+      !ready || !wasReady,
     )
+    wasReady = ready
+    for (const notice of notices) marked.add(notice.sessionId)
     for (const notice of notices) {
-      marked.add(notice.sessionId)
-      notify(notice)
+      try { notify(notice) } catch (cause) { env.report(cause) }
     }
     if (attended !== undefined) marked.delete(attended)
     applyMark()
@@ -209,12 +253,16 @@ export function watchSessionNotices(options: SessionNoticeOptions): () => void {
 
   update()
   const dropStatus = status.subscribe(update)
+  // Ready can flip without a status change (same rows); follow it so the
+  // baseline is never a later snapshot that holds a real event.
+  const dropReady = status.readingReady.subscribe(update)
   const dropSessions = sessions.subscribe(update)
   env.window.addEventListener('focus', onAttention)
   env.window.addEventListener('blur', onAttention)
   doc.addEventListener('visibilitychange', onAttention)
   return () => {
     dropStatus()
+    dropReady()
     dropSessions()
     env.window.removeEventListener('focus', onAttention)
     env.window.removeEventListener('blur', onAttention)

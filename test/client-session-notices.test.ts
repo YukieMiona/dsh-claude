@@ -67,6 +67,22 @@ describe('NoticeTracker', () => {
     expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([{ sessionId: 'a', event: 'finished' }])
   })
 
+  it('says nothing when a session is marked unread by hand', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: idle }), all, undefined)
+    expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([])
+    // Read, then marked unread again: still no turn ended.
+    tracker.next(table({ a: idle }), all, undefined)
+    expect(tracker.next(table({ a: row({ completionUnread: true, completionFailed: true }) }), all, undefined)).toEqual([])
+  })
+
+  it('counts a turn end when the running flag drops before the reading record', () => {
+    const tracker = new NoticeTracker()
+    tracker.next(table({ a: row({ running: true }) }), all, undefined)
+    expect(tracker.next(table({ a: idle }), all, undefined)).toEqual([])
+    expect(tracker.next(table({ a: row({ completionUnread: true }) }), all, undefined)).toEqual([{ sessionId: 'a', event: 'finished' }])
+  })
+
   it('stays quiet for the attended session and for subagents', () => {
     const tracker = new NoticeTracker()
     tracker.next(table({ a: row({ running: true }), sub: row({ running: true }) }), all, undefined)
@@ -102,20 +118,33 @@ describe('title mark and switch', () => {
   })
 })
 
-function harness() {
-  let statusSnapshot: ReadonlyMap<string, NoticeStatusRow> = table({ a: row({ running: true }), b: idle })
+function harness(options: { ready?: boolean; throws?: boolean; failFirstWorker?: boolean; initial?: Record<string, NoticeStatusRow> } = {}) {
+  let statusSnapshot: ReadonlyMap<string, NoticeStatusRow> = table(options.initial ?? { a: row({ running: true }), b: idle })
   let listSnapshot = { byId: { a: { title: 'Fix login' }, b: { title: 'B' }, sub: { parentSessionId: 'a' } } as Record<string, { title?: string; parentSessionId?: string } | undefined> }
   const statusListeners = new Set<() => void>()
+  let ready = options.ready ?? true
+  const readyListeners = new Set<() => void>()
+  const workerShown: Array<{ title: string; options: NotificationOptions }> = []
+  const report = vi.fn()
   const shown: Array<{ title: string; options: NotificationOptions; click: () => void; close: ReturnType<typeof vi.fn> }> = []
   class FakeNotification {
     static permission = 'granted'
     close = vi.fn()
     private click: () => void = () => {}
     constructor(title: string, options: NotificationOptions) {
+      if (throwing) throw new TypeError('Illegal constructor')
       shown.push({ title, options, click: () => { this.click() }, close: this.close })
     }
     addEventListener(_type: string, listener: () => void): void { this.click = listener }
   }
+  const throwing = options.throws ?? false
+  let workerCalls = 0
+  const getRegistration = vi.fn(async (scope?: string) => {
+    workerCalls += 1
+    if (options.failFirstWorker === true && workerCalls === 1) throw new Error('worker gone')
+    expect(scope).toBe('/plugins/dsh-claude/push/')
+    return { showNotification: async (title: string, shownOptions: NotificationOptions) => { workerShown.push({ title, options: shownOptions }) } } as unknown as ServiceWorkerRegistration
+  })
   let visible = false
   let focused = false
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible ? 'visible' : 'hidden')
@@ -127,12 +156,21 @@ function harness() {
     window: { addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window), focus },
     storage: undefined,
     Notification: FakeNotification as unknown as NoticeEnvironment['Notification'],
+    serviceWorker: { getRegistration } as unknown as NoticeEnvironment['serviceWorker'],
     MutationObserver,
+    report,
   }
   let screen: string | undefined = 'b'
   document.title = 'DSH'
   const stop = watchSessionNotices({
-    status: { getSnapshot: () => statusSnapshot, subscribe: listener => { statusListeners.add(listener); return () => { statusListeners.delete(listener) } } },
+    status: {
+      getSnapshot: () => statusSnapshot,
+      subscribe: listener => { statusListeners.add(listener); return () => { statusListeners.delete(listener) } },
+      readingReady: {
+        getSnapshot: () => ready,
+        subscribe: listener => { readyListeners.add(listener); return () => { readyListeners.delete(listener) } },
+      },
+    },
     sessions: { getSnapshot: () => listSnapshot, subscribe: () => () => {} },
     onScreen: () => screen,
     open,
@@ -141,8 +179,14 @@ function harness() {
     env,
   })
   return {
-    shown, open, focus, stop,
+    shown, workerShown, report, getRegistration, open, focus, stop,
     push(next: Record<string, NoticeStatusRow>) { statusSnapshot = table(next); for (const listener of statusListeners) listener() },
+    /** Like the Host: the reading store sets ready and rows together, the table publishes first. */
+    setReady(on: boolean, next?: Record<string, NoticeStatusRow>) {
+      ready = on
+      if (next !== undefined) { statusSnapshot = table(next); for (const listener of statusListeners) listener() }
+      for (const listener of readyListeners) listener()
+    },
     attend(on: boolean) { visible = on; focused = on; window.dispatchEvent(new Event(on ? 'focus' : 'blur')) },
     setScreen(id: string | undefined) { screen = id },
     setList(next: typeof listSnapshot) { listSnapshot = next },
@@ -191,6 +235,56 @@ describe('watchSessionNotices', () => {
     h.push({ a: row({ completionUnread: true }), b: idle })
     expect(h.shown).toHaveLength(0)
     expect(document.title).toBe('DSH')
+    h.stop()
+  })
+
+  it('takes the baseline when the reading records arrive, not before', () => {
+    // Page load: rows from the session list first, reading records later.
+    // `a` even ends a turn in between; the baseline still holds it as old.
+    const h = harness({ ready: false, initial: { a: row({ running: true }), b: idle } })
+    h.push({ a: row({ running: false }), b: idle })
+    h.setReady(true, { a: row({ completionUnread: true }), b: row({ completionUnread: true, completionFailed: true }) })
+    expect(h.shown).toHaveLength(0)
+    expect(document.title).toBe('DSH')
+    h.stop()
+  })
+
+  it('stays quiet after a reconnect even for a session seen running before', () => {
+    const h = harness({ initial: { a: row({ running: true }), b: idle } })
+    h.setReady(false)
+    h.push({ a: idle, b: idle })
+    h.setReady(true, { a: row({ completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
+    expect(h.shown).toHaveLength(0)
+    // The next real turn end after the baseline still counts.
+    h.push({ a: row({ running: true, completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
+    h.push({ a: row({ completionUnread: true }), b: row({ pendingInteraction: { key: 'k', kind: 'approval' } }) })
+    expect(h.shown.map(notice => notice.options.body)).toEqual(['event:finished'])
+    h.stop()
+  })
+
+  it('treats a ready flip with unchanged rows as the baseline', () => {
+    const h = harness({ ready: false, initial: { a: row({ running: true }), b: idle } })
+    h.setReady(true)
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    expect(h.shown).toHaveLength(1)
+    h.stop()
+  })
+
+  it('shows the notice through the push worker where the page constructor throws', async () => {
+    const h = harness({ throws: true })
+    h.push({ a: row({ completionUnread: true }), b: idle })
+    await vi.waitFor(() => { expect(h.workerShown).toHaveLength(1) })
+    expect(h.workerShown[0]).toEqual({ title: 'Fix login', options: { body: 'event:finished', tag: 'dshc:a', data: { session: 'a' } } })
+    expect(document.title).toBe(`${TITLE_MARK}DSH`)
+    h.stop()
+  })
+
+  it('keeps the batch and the tab mark when one notice fails', async () => {
+    const h = harness({ throws: true, failFirstWorker: true, initial: { a: row({ running: true }), b: row({ running: true }) } })
+    h.push({ a: row({ completionUnread: true }), b: row({ completionUnread: true }) })
+    await vi.waitFor(() => { expect(h.report).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(h.workerShown.map(notice => notice.title)).toEqual(['B']) })
+    expect(document.title).toBe(`${TITLE_MARK}DSH`)
     h.stop()
   })
 
