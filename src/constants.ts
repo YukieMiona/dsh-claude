@@ -103,6 +103,9 @@ export const PROSE_MARK = 'dshClaudeProse'
 /** The plugin record that carries one prose block, drawn live: the web
  *  client holds back the marked assistant rows until a reload. */
 export const PROSE_RECORD_TYPE = 'plugin:dsh-claude/prose'
+/** The plugin record written where a plugin-drawn call (Agent, Workflow, …)
+ *  happened: its card anchors at this record's seq, in call order. */
+export const CALL_RECORD_TYPE = 'plugin:dsh-claude/call'
 
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const

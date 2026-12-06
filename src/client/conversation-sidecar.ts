@@ -2,7 +2,7 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage, ClaudeWorkflowProgress } from '../events.ts'
-import { API_RETRY_TITLE, PROSE_MARK, PROSE_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
+import { API_RETRY_TITLE, CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
 export interface ClaudeSubcall {
@@ -84,6 +84,11 @@ export interface ClaudeActivityStepMarker {
   readonly step: number
 }
 
+/** One plugin-drawn root call (Agent, Workflow, …) placed by its call record. */
+export interface ClaudeCallMarker extends ClaudeActivityStepMarker {
+  readonly toolUseId: string
+}
+
 interface ClaudeTurnProjectionState extends ClaudeTurnMarker {
   readonly claude: boolean
 }
@@ -98,6 +103,7 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     'claude-activity-step': ClaudeActivityStepMarker
     'claude-prose': ClaudeProseData
+    'claude-call': ClaudeCallMarker
   }
 }
 
@@ -734,6 +740,46 @@ export function transcriptItemsForStep(
   return items
 }
 
+/** Root calls of a step that a call record places on their own. */
+export function anchoredCalls(activities: readonly ClaudeActivityEvent[]): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const activity of activities) {
+    if (activity.anchored === true && activity.kind === 'tool-call' && activity.toolUseId !== undefined) ids.add(activity.toolUseId)
+  }
+  return ids
+}
+
+/** The step's items without the calls drawn at their own records. */
+export function withoutAnchored(items: readonly ClaudeTranscriptItem[], anchored: ReadonlySet<string>): readonly ClaudeTranscriptItem[] {
+  if (anchored.size === 0) return items
+  const kept: ClaudeTranscriptItem[] = []
+  for (const item of items) {
+    if (item.kind !== 'tools') { kept.push(item); continue }
+    const tools = item.tools.filter(tool => !anchored.has(tool.toolUseId))
+    if (tools.length === item.tools.length) kept.push(item)
+    else if (tools.length > 0) kept.push(toolsItem(item.ordinal, tools))
+  }
+  return kept
+}
+
+/** The one card of `toolUseId`, as a group of its own. */
+export function itemsForCall(items: readonly ClaudeTranscriptItem[], toolUseId: string): readonly ClaudeTranscriptItem[] {
+  for (const item of items) {
+    if (item.kind !== 'tools') continue
+    const tool = item.tools.find(candidate => candidate.toolUseId === toolUseId)
+    if (tool !== undefined) return [toolsItem(item.ordinal, [tool])]
+  }
+  return []
+}
+
+function toolsItem(ordinal: number, tools: ClaudeTranscriptTool[]): ClaudeTranscriptItem {
+  const diffs = tools.flatMap(tool => tool.diffs ?? [])
+  if (diffs.length === 0) return { kind: 'tools', ordinal, tools }
+  const additions = diffs.reduce((total, diff) => total + lineCount(diff.newText), 0)
+  const deletions = diffs.reduce((total, diff) => total + (diff.oldText === null ? 0 : lineCount(diff.oldText)), 0)
+  return { kind: 'tools', ordinal, tools, additions, deletions, files: new Set(diffs.map(diff => diff.path)).size }
+}
+
 /** Give each Workflow card its run from the task board, joined by the call
  *  id the CLI puts on the run's task. The card shows the run's state rather
  *  than its tool result, which settles at once with "launched". */
@@ -817,6 +863,41 @@ export const claudeActivityStepDefinition: ConversationNodeDefinition<ClaudeActi
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
       data: { turn: state.turn, step: state.step },
+    }
+  },
+}
+
+/** A plugin-drawn root call at the place it was made: the call record
+ *  (server native-tool-rows.ts `anchor`) fixes its seq, so the card neither
+ *  waits at the chat tail nor moves when the step's answer arrives. */
+export const claudeCallDefinition: ConversationNodeDefinition<ClaudeCallMarker & { readonly anchorSeq: number }> = {
+  kind: 'claude-call',
+  target: 'chat',
+  match(event) {
+    if ((event.type as string) !== CALL_RECORD_TYPE) return null
+    return { id: `call:${event.seq}`, role: 'start', exclusive: true }
+  },
+  start(_context, match) {
+    const data = (match.event as unknown as { data: Record<string, unknown> }).data
+    const { turn, step, toolUseId } = data
+    if (typeof turn !== 'number' || typeof step !== 'number' || typeof toolUseId !== 'string') throw new Error('Claude call record requires turn, step and toolUseId')
+    return { turn, step, toolUseId, anchorSeq: match.event.seq }
+  },
+  update(context) {
+    return context.state
+  },
+  buildViewNode(context): ChatConversationViewNode | null {
+    const state = context.state
+    if (state === undefined) return null
+    return {
+      key: context.key,
+      kind: 'claude-call',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: state.anchorSeq,
+      location: context.start?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      data: { turn: state.turn, step: state.step, toolUseId: state.toolUseId },
     }
   },
 }

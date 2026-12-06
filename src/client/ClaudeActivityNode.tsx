@@ -13,7 +13,7 @@ import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
 import { PLAN_FEEDBACK_TITLE } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
-import { transcriptItemsForStep } from './conversation-sidecar.ts'
+import { anchoredCalls, itemsForCall, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels, type ClaudeMarkdownLabels } from './markdown-labels.tsx'
 import { useFileMentions, type FileMentionSource } from './file-mentions.ts'
 import { selectStepActivities } from './projection.ts'
@@ -595,8 +595,24 @@ export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCal
   const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
   const tasks = useClaudeProjection(value => value.tasks?.tasks ?? EMPTY_TASKS)
   const items = useMemo(
-    () => transcriptItemsForStep(activities, marker.turn, marker.step, tasks),
+    () => withoutAnchored(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), anchoredCalls(activities)),
     [activities, marker.step, marker.turn, tasks],
+  )
+  if (items.length === 0) return null
+  return <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />
+}
+
+export type ClaudeCallNodeProps = Omit<ChatNodeViewProps<'claude-call'>, 't'> & ClaudeActivityNodeInjected & { t: Translate }
+
+/** One plugin-drawn call card at its call record (claudeCallDefinition). */
+export function ClaudeCallNode({ node, useClaudeProjection, t, backgroundCall, files }: ClaudeCallNodeProps) {
+  ensureActivityCss()
+  const marker = node.data
+  const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
+  const tasks = useClaudeProjection(value => value.tasks?.tasks ?? EMPTY_TASKS)
+  const items = useMemo(
+    () => itemsForCall(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), marker.toolUseId),
+    [activities, marker.step, marker.turn, marker.toolUseId, tasks],
   )
   if (items.length === 0) return null
   return <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />

@@ -113,6 +113,32 @@ describe('native tool rows', () => {
     expect(rows.writing).toBe(true)
   })
 
+  it('places a plugin-drawn call with a call record, its prose records pointing at it', () => {
+    const session = recordingSession()
+    const records: Array<{ type: string; data: Record<string, unknown>; seq: number }> = []
+    const writer = (type: string, data: object) => {
+      const [written] = session.append([['plugin:record', data]])
+      records.push({ type, data: data as Record<string, unknown>, seq: written!.seq })
+      return written!.seq
+    }
+    const rows = new NativeToolRows(session, cursor, source, writer)
+    expect(rows.anchor('toolu_a', 'Agent', [{ type: 'text', text: 'Sending a scout.' }, { type: 'text', text: ' ' }])).toBe(true)
+    const call = records.find(record => record.type === 'plugin:dsh-claude/call')!
+    expect(call.data).toEqual({ turn: 3, step: 1, toolUseId: 'toolu_a' })
+    const prose = records.filter(record => record.type === 'plugin:dsh-claude/prose')
+    expect(prose.map(record => record.seq + (record.data.toCall as number))).toEqual([call.seq])
+    expect(session.rows.filter(row => row.type === 'tool/call')).toEqual([])
+    // Placed once; the Host draws no card for it, so drew() stays false.
+    expect(rows.anchor('toolu_a', 'Agent')).toBe(false)
+    expect(rows.drew('toolu_a')).toBe(false)
+    expect(rows.anchor('toolu_b', 'Bash')).toBe(false)
+  })
+
+  it('leaves a plugin-drawn call in the step group without a record writer', () => {
+    const rows = new NativeToolRows(recordingSession(), cursor, source)
+    expect(rows.anchor('toolu_a', 'Workflow', [{ type: 'text', text: 'x' }])).toBe(false)
+  })
+
   it('leaves Task, Agent, AskUserQuestion and Workflow to the plugin', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)
