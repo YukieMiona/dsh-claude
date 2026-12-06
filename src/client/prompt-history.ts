@@ -8,6 +8,8 @@
  *
  *  Ported in part from oh-my-claude (MIT, lcestou): recall.ts, history-search.tsx. */
 
+import { SUPERVISOR_TURN_LABELS } from '../turn-labels.ts'
+
 /** Upper bounds: sessions read per refresh, messages per session page, prompts kept. */
 export const HISTORY_SESSION_LIMIT = 30
 export const HISTORY_PAGE_MESSAGES = 60
@@ -38,7 +40,7 @@ export function promptsOfRecords(sessionId: string, records: readonly unknown[])
         return item?.type === 'text' && typeof item.text === 'string' ? item.text : ''
       })
       .join('')
-    if (text.trim() === '') continue
+    if (text.trim() === '' || SUPERVISOR_TURN_LABELS.has(text)) continue
     prompts.push({ text, time: typeof record.event.time === 'number' ? record.event.time : 0, sessionId })
   }
   return prompts

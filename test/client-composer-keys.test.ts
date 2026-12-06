@@ -4,6 +4,7 @@ import {
   caretEdge, doublePress, IDLE_WALK, mergeHistory, PromptHistory, promptsOfRecords, recallStep, searchHistory,
   HISTORY_SESSION_LIMIT, type HistorySessionRow,
 } from '../src/client/prompt-history.ts'
+import { REATTACHED_TURN_LABEL, SUPERVISOR_TURN_LABELS } from '../src/turn-labels.ts'
 import { installComposerKeys, registerFixedRows, watchEscapeSequence, type FixedInput } from '../src/client/composer-keys.ts'
 
 const userEvent = (text: string, time: number, kind = 'user') => ({
@@ -20,6 +21,12 @@ describe('prompt history rules', () => {
       userEvent('   ', 4),
     ]
     expect(promptsOfRecords('s', records)).toEqual([{ text: 'fix the bug', time: 1, sessionId: 's' }])
+  })
+
+  it('leaves out the prompts the supervisor writes for turns Claude Code started', () => {
+    const records = [userEvent('fix the bug', 1), ...[...SUPERVISOR_TURN_LABELS].map((label, index) => userEvent(label, index + 2))]
+    expect(promptsOfRecords('s', records).map(prompt => prompt.text)).toEqual(['fix the bug'])
+    expect(SUPERVISOR_TURN_LABELS.has(REATTACHED_TURN_LABEL)).toBe(true)
   })
 
   it('merges newest first, the current session first on a tie, repeats folded, bounded', () => {

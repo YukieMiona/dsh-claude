@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { FOREIGN_TURN_LABEL, REATTACHED_TURN_LABEL, TASK_REACTION_LABEL } from './turn-labels.ts'
 import { readFile } from 'node:fs/promises'
 import {
   query as claudeQuery,
@@ -560,12 +561,6 @@ export function slimTaskActivity(activity: ClaudeActivityInput): ClaudeActivityI
   }
 }
 
-/** What DSH shows as the prompt of a turn Claude Code started by itself. The
- *  CLI does not pass on the text that started it, so this says where it came
- *  from and nothing more. */
-const FOREIGN_TURN_LABEL = 'Claude Code started this turn itself, most often to answer a message from another Claude session.'
-const TASK_REACTION_LABEL = 'A background task finished after the last turn; Claude Code is reacting to it.'
-const REATTACHED_TURN_LABEL = 'DSH restarted while Claude Code was working; this turn shows the rest of its work.'
 
 const BACKGROUND_TASK_REPORT_PROMPT = [
   '[Automatic note from the DSH host, not a message from the user.]',
