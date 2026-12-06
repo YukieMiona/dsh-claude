@@ -337,3 +337,29 @@ describe('shortcut rows', () => {
     dispose()
   })
 })
+
+describe('session directory for prompt history', () => {
+  it('reads the projected working directory before the list row cwd, as the Host does', async () => {
+    const { listedDirectory } = await import('../src/client/prompt-history.ts')
+    const state = {
+      byId: {
+        a: { sessionId: 'a', updatedAt: 1, cwd: '/old' },
+        b: { sessionId: 'b', updatedAt: 1, projectionValues: { workingDirectory: '/repo' } },
+        c: { sessionId: 'c', updatedAt: 1 },
+      },
+      projectionsBySession: { a: { values: { workingDirectory: '/live' } } },
+    }
+    expect(listedDirectory(state, 'a')).toBe('/live')
+    expect(listedDirectory(state, 'b')).toBe('/repo')
+    expect(listedDirectory(state, 'c')).toBeUndefined()
+    expect(listedDirectory(state, 'missing')).toBeUndefined()
+  })
+  it('names each row by the list key the client uses, not a sessionId field', async () => {
+    const { historyRows } = await import('../src/client/prompt-history.ts')
+    const rows = historyRows({ byId: { 'session-a': { id: 'session-a', updatedAt: 5, cwd: '/repo' }, 'session-b': { updatedAt: 6, parentSessionId: 'session-a', cwd: '/repo' } } })
+    expect(rows).toEqual([
+      { sessionId: 'session-a', updatedAt: 5, cwd: '/repo' },
+      { sessionId: 'session-b', updatedAt: 6, parentSessionId: 'session-a', cwd: '/repo' },
+    ])
+  })
+})

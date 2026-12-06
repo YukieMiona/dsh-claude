@@ -60,7 +60,7 @@ import { browserNoticeEnvironment, watchOpenRequests, watchSessionNotices, type 
 import { releaseAfterSubmission, retainForHandoff } from './session-handoff.ts'
 import { createOverlayChannel } from './ClaudePromptList.tsx'
 import { ClaudeHistorySearch } from './ClaudeHistorySearch.tsx'
-import { PromptHistory, type HistorySessionRow } from './prompt-history.ts'
+import { historyRows, listedDirectory, PromptHistory, type DirectoryListState } from './prompt-history.ts'
 import { installComposerKeys, registerFixedRows, watchEscapeSequence, type FixedInput, type FixedRow, type FixedRowsHost } from './composer-keys.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -193,7 +193,15 @@ export function apply(ctx: Context): void {
   // this seat is typed locally.
   const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceFace | undefined
   const connectWorkspace = uiWorkspace?.connectWorkspace?.bind(uiWorkspace)
-  const openSession = (id: SessionId): void => { uiWorkspace?.openSession?.(id) }
+  // A notice or a link can name a session the list does not hold (archived,
+  // deleted); the Host throws then, and at boot that failed the whole plugin.
+  const openSession = (id: SessionId): void => {
+    try {
+      uiWorkspace?.openSession?.(id)
+    } catch (error) {
+      console.warn(`dsh-claude: cannot open session ${id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   // Tab mark and desktop notice for every top-level session, DeepSeek ones too.
   // The status table is the Host's own (ui-session-status); reading it here
   // keeps the plugin off any timer.
@@ -656,16 +664,24 @@ ${error.stack ?? ''}`
   if (sessions !== undefined && conversation !== undefined && typeof document !== 'undefined') {
     const page = remote?.session?.page
     const history = new PromptHistory({
-      rows: () => Object.values(sessions.list.getSnapshot().byId) as unknown as HistorySessionRow[],
+      rows: () => historyRows(sessions.list.getSnapshot() as unknown as DirectoryListState),
       page: async (sessionId, maxMessages) => {
-        if (page === undefined) return []
+        if (page === undefined) {
+          diagnostics.report('boot-check', 'prompt history: the Host remote.session.page is missing')
+          return []
+        }
         const result = await page({ address: { kind: 'session', sessionId }, maxMessages }, hostCallSignal())
         return result.ok ? result.value.records : []
       },
     })
     // A send or a new session moves the list; the next use reads again.
     ctx.effect(() => sessions.list.subscribe(() => { history.markStale() }), 'dsh-claude: prompt history staleness')
-    const cwdOf = (sessionId: string): string | undefined => sessions.list.getSnapshot().byId[sessionId as SessionId]?.cwd
+    // The Host's own rule (dsh-api-session-controller client/directories.ts):
+    // the projected workingDirectory first; the list row's cwd is often unset.
+    const cwdOf = (sessionId: string): string | undefined => {
+      const live: unknown = sessions.binding(sessionId as SessionId)?.session.projections.faceOf('workingDirectory').getSnapshot()
+      return (typeof live === 'string' ? live : undefined) ?? listedDirectory(sessions.list.getSnapshot() as unknown as DirectoryListState, sessionId)
+    }
     const inputOf = (sessionId: string) => {
       const scope = sessions.scope(sessionId as SessionId)
       return scope === undefined ? undefined : sessionInput(conversation, scope)

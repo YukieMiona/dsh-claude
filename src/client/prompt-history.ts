@@ -244,3 +244,35 @@ export class PromptHistory {
     return mergeHistory(prompts, currentSessionId)
   }
 }
+
+/** The list snapshot as the Host's directory rule reads it. */
+export interface DirectoryListState {
+  readonly byId: Readonly<Record<string, { readonly id?: string; readonly sessionId?: string; readonly updatedAt: number; readonly parentSessionId?: string; readonly cwd?: string; readonly projectionValues?: object }>>
+  readonly projectionsBySession?: Readonly<Record<string, { readonly values?: object } | undefined>>
+}
+
+/** A session's directory from the list snapshot: the Host's selectSessionDirectory, inlined. */
+export function listedDirectory(state: DirectoryListState, sessionId: string): string | undefined {
+  const projected = (values: object | undefined): string | undefined => {
+    const value: unknown = values === undefined ? undefined : Reflect.get(values, 'workingDirectory')
+    return typeof value === 'string' ? value : undefined
+  }
+  return projected(state.projectionsBySession?.[sessionId]?.values)
+    ?? projected(state.byId[sessionId]?.projectionValues)
+    ?? state.byId[sessionId]?.cwd
+}
+
+/** The history rows of the list snapshot. The client list keys its rows by
+ *  `id` (seen live 2026-12-06: no `sessionId` field), so reading
+ *  `sessionId` sent every page read out with no session. */
+export function historyRows(state: DirectoryListState): HistorySessionRow[] {
+  return Object.entries(state.byId).map(([key, row]) => {
+    const cwd = listedDirectory(state, key)
+    return {
+      sessionId: row.id ?? row.sessionId ?? key,
+      updatedAt: row.updatedAt,
+      ...(row.parentSessionId === undefined ? {} : { parentSessionId: row.parentSessionId }),
+      ...(cwd === undefined ? {} : { cwd }),
+    }
+  })
+}
