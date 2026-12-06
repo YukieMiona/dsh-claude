@@ -1083,6 +1083,19 @@ export const workingDock: CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
+/** The compact card above the composer: the dock bars' width, one row. */
+export const compactCard: CSSProperties = {
+  ...workingDock,
+  gap: 10,
+  padding: '4px 8px 4px 12px',
+  color: 'var(--dsw-alias-label-secondary)',
+}
+export const compactCardLabel: CSSProperties = { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }
+export const compactCardClose: CSSProperties = {
+  flex: 'none', width: 28, height: 28, border: 0, borderRadius: 6, background: 'transparent',
+  color: 'var(--dsw-alias-label-tertiary)', fontSize: 16, lineHeight: '28px', cursor: 'pointer',
+}
+
 export const repositoryBarFrame: CSSProperties = {
   width: DOCK_WIDTH,
   maxWidth: DOCK_MAX_WIDTH,

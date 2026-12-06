@@ -28,6 +28,7 @@ import { CLAUDE_GLOBAL_SETTINGS_PATH } from '../constants.ts'
 import { ClaudePlanHeaderAction, type ClaudePlanHeaderActionInjected } from './ClaudePlanHeaderAction.tsx'
 import { ClaudeRepositoryStatus, type ClaudeRepositoryStatusInjected } from './ClaudeRepositoryStatus.tsx'
 import { ClaudeWorkingDock, type ClaudeWorkingDockInjected } from './ClaudeWorkingDock.tsx'
+import { ClaudeCompactCard, type ClaudeCompactCardInjected } from './ClaudeCompactCard.tsx'
 import { ClaudeReviewComments, type ClaudeReviewCommentsInjected } from './ClaudeReviewComments.tsx'
 import { CLAUDE_TAB_KINDS, registerClaudeSidebarTabs } from './sidebar-tabs.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -516,6 +517,25 @@ ${error.stack ?? ''}`
     locale: namespace,
     inject: (): ClaudeWorkingDockInjected => ({ t }),
   }, ClaudeWorkingDock))
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+    name: 'conversation.input.dock',
+    id: 'claude-compact-card',
+    // Under the repository readout, above the working line.
+    order: 30,
+    locale: namespace,
+    inject: (sessionId: string): ClaudeCompactCardInjected => ({
+      t,
+      ...(sessions === undefined ? {} : {
+        // Claude's own /compact, sent like any Claude slash command: the
+        // composer path would hand the draft to DSH's /compact instead.
+        compact: async () => {
+          const scope = sessions.scope(sessionId as SessionId)
+          if (scope === undefined) throw new Error('Claude session is unavailable')
+          await (ctx.extend(scope) as unknown as { conversation: { send(line: string): Promise<unknown> } }).conversation.send('/compact')
+        },
+      }),
+    }),
+  }, ClaudeCompactCard))
   // Selection toolbar over assistant replies (copy / ask a follow-up). Root
   // scoped: it resolves the on-screen session itself and only arms inside
   // sessions this plugin owns.
