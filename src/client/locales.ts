@@ -515,12 +515,12 @@ export const zh = {
   workingTool: '正在运行 {name}',
   workingWaitingTasks: '等待后台任务',
   workingWaitingYou: '等待你的回复',
-  closingDone: '用时 {duration} · {time} 完成',
+  closingDone: '用时 {duration}',
   durationSeconds: '{s} 秒',
   durationMinutes: '{m} 分 {s} 秒',
   durationHours: '{h} 小时 {m} 分',
-  closingStopped: '已停止 · 用时 {duration} · {time}',
-  closingFailed: '失败 · 用时 {duration} · {time}',
+  closingStopped: '已停止 · 用时 {duration}',
+  closingFailed: '失败 · 用时 {duration}',
 } as const
 
 export const en = {
@@ -1040,12 +1040,12 @@ export const en = {
   workingTool: 'Running {name}',
   workingWaitingTasks: 'Waiting for background tasks',
   workingWaitingYou: 'Waiting for you',
-  closingDone: 'Took {duration} · done {time}',
+  closingDone: 'Took {duration}',
   durationSeconds: '{s}s',
   durationMinutes: '{m}m {s}s',
   durationHours: '{h}h {m}m',
-  closingStopped: 'Stopped after {duration} · {time}',
-  closingFailed: 'Failed after {duration} · {time}',
+  closingStopped: 'Stopped after {duration}',
+  closingFailed: 'Failed after {duration}',
 } as const
 
 export type ClaudeCodeSettingsKey = keyof typeof en
