@@ -58,6 +58,10 @@ import { mainSessionId } from './main-session.ts'
 import type { SessionNoticeEvent } from '../notices/contract.ts'
 import { browserNoticeEnvironment, watchOpenRequests, watchSessionNotices, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
 import { releaseAfterSubmission, retainForHandoff } from './session-handoff.ts'
+import { createOverlayChannel } from './ClaudePromptList.tsx'
+import { ClaudeHistorySearch } from './ClaudeHistorySearch.tsx'
+import { PromptHistory, type HistorySessionRow } from './prompt-history.ts'
+import { installComposerKeys, registerFixedRows, watchEscapeSequence, type FixedInput, type FixedRow, type FixedRowsHost } from './composer-keys.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
@@ -82,6 +86,13 @@ interface UiConversationFace {
   }
 }
 
+/** The Host shortcuts service (dsh-client-shortcuts), read structurally. */
+interface ShortcutsFace extends FixedRowsHost {
+  readonly runtime: 'web' | 'desktop'
+  readonly stopSequenceMs: number
+  observeFixedInput(listener: (input: FixedInput) => void): () => void
+}
+
 interface UiWorkspaceFace {
   connectWorkspace?(workspaceId: string): Promise<SessionId>
   openSession?(sessionId: SessionId): void
@@ -94,6 +105,11 @@ interface AgentPresetRemote {
 
 interface RemoteFace {
   agentPresets: AgentPresetRemote
+  /** Host `dsh-api-session-controller`: one history page of a session's log. */
+  session?: {
+    page(request: { address: { kind: 'session'; sessionId: string }; maxMessages: number }, signal: AbortSignal):
+      Promise<{ ok: true; value: { records: readonly unknown[] } } | { ok: false }>
+  }
   /** Host `dsh-api-workspace-files`; absent when the bundle leaves it out. */
   workspaceFiles?: { stat(sessionId: string, path: string, signal?: AbortSignal): Promise<{ ok: boolean }> }
 }
@@ -608,6 +624,7 @@ ${error.stack ?? ''}`
   // "Rewind to here" beside the copy action of every user message. Root
   // scoped like the selection toolbar: it resolves the on-screen session
   // itself and only arms inside sessions this plugin owns.
+  const rewindMenu = createOverlayChannel()
   if (sessions !== undefined) {
     // Stable prop identities: the control subscribes to them, so a re-render
     // of the seat must not tear down and rebuild every subscription.
@@ -617,6 +634,7 @@ ${error.stack ?? ''}`
       subscribeSessions: listener => sessions.list.subscribe(listener),
       chatOf: sessionId => claudeChatSource(sessionId),
       projectionOf: sessionId => projections.source(sessionId),
+      menu: rewindMenu,
       ...(conversation === undefined ? {} : {
         setDraft: (sessionId: string, text: string) => {
           const scope = sessions.scope(sessionId as SessionId)
@@ -630,6 +648,81 @@ ${error.stack ?? ''}`
       id: 'claude-rewind',
       locale: namespace,
     }, () => <ClaudeRewind {...rewind} />))
+  }
+
+  // Composer keys of Claude sessions: Up/Down recall, Ctrl+R search, Esc Esc
+  // rewind menu. Needs the Host shortcuts service for the Esc sequence and
+  // its interval; without it the plugin keeps everything else.
+  if (sessions !== undefined && conversation !== undefined && typeof document !== 'undefined') {
+    const page = remote?.session?.page
+    const history = new PromptHistory({
+      rows: () => Object.values(sessions.list.getSnapshot().byId) as unknown as HistorySessionRow[],
+      page: async (sessionId, maxMessages) => {
+        if (page === undefined) return []
+        const result = await page({ address: { kind: 'session', sessionId }, maxMessages }, AbortSignal.timeout(15_000))
+        return result.ok ? result.value.records : []
+      },
+    })
+    // A send or a new session moves the list; the next use reads again.
+    ctx.effect(() => sessions.list.subscribe(() => { history.markStale() }), 'dsh-claude: prompt history staleness')
+    const cwdOf = (sessionId: string): string | undefined => sessions.list.getSnapshot().byId[sessionId as SessionId]?.cwd
+    const inputOf = (sessionId: string) => {
+      const scope = sessions.scope(sessionId as SessionId)
+      return scope === undefined ? undefined : sessionInput(conversation, scope)
+    }
+    const setDraft = (sessionId: string, text: string): void => { inputOf(sessionId)?.setDraft(text) }
+    const search = createOverlayChannel()
+    const loadHistory = (sessionId: string): Promise<readonly string[]> => {
+      const cwd = cwdOf(sessionId)
+      return cwd === undefined ? Promise.resolve([]) : history.load(cwd, sessionId)
+    }
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+      name: 'shell.overlay',
+      id: 'claude-history-search',
+      locale: namespace,
+    }, () => <ClaudeHistorySearch t={t} channel={search} load={loadHistory} setDraft={setDraft} />))
+    const pending = (ctx.get('uiSession') as { pendingInteractions?: { getSnapshot(): ReadonlyMap<string, unknown> } } | undefined)?.pendingInteractions
+    const owns = (sessionId: string): boolean => projections.source(sessionId).getSnapshot().owned
+    const draft = (sessionId: string) => {
+      const state = inputOf(sessionId)?.state.getSnapshot()
+      return state === undefined ? undefined : { text: state.draft, editable: state.phase === 'plain' || state.phase === 'claimed' }
+    }
+    // DSH Desktop owns Ctrl/Cmd+R natively (page refresh); binding it in the
+    // page would fight the menu accelerator. The page has no
+    // process.versions: the Host's runtime or the user agent tells.
+    const desktop = (): boolean => (ctx.get('shortcuts') as ShortcutsFace | undefined)?.runtime === 'desktop'
+      || (typeof navigator !== 'undefined' && navigator.userAgent.includes('Electron'))
+    ctx.effect(() => installComposerKeys({
+      document,
+      owns,
+      draft,
+      setDraft,
+      cwd: cwdOf,
+      history,
+      openSearch: sessionId => { search.open(sessionId) },
+      searchBound: () => !desktop(),
+    }), 'dsh-claude: composer recall and search keys')
+    ctx.inject(['shortcuts'], inner => {
+      const shortcuts = inner.get('shortcuts') as ShortcutsFace | undefined
+      if (shortcuts === undefined) return
+      inner.effect(() => watchEscapeSequence({
+        document,
+        owns,
+        draft,
+        idle: sessionId => sessions.binding(sessionId as SessionId)?.session.getSnapshot().running !== true
+          && pending?.getSnapshot().get(sessionId) === undefined,
+        openRewindMenu: sessionId => { rewindMenu.open(sessionId) },
+        stopSequenceMs: () => shortcuts.stopSequenceMs,
+        observeFixedInput: listener => shortcuts.observeFixedInput(listener),
+      }), 'dsh-claude: Esc Esc rewind menu')
+      const searchBound = !desktop()
+      const rows: FixedRow[] = [
+        { id: 'dsh-claude.recall', label: () => t('shortcutRecall'), presses: [{ code: 'ArrowUp', modifiers: [] }, { code: 'ArrowDown', modifiers: [] }] },
+        ...(searchBound ? [{ id: 'dsh-claude.historySearch', label: () => t('shortcutHistorySearch'), presses: [{ code: 'KeyR', modifiers: ['control'] }] } as FixedRow] : []),
+        { id: 'dsh-claude.rewindMenu', label: () => t('shortcutRewindMenu'), presses: [{ code: 'Escape', modifiers: [] }, { code: 'Escape', modifiers: [] }] },
+      ]
+      inner.effect(() => registerFixedRows(shortcuts, rows, detail => { diagnostics.report('boot-check', detail) }), 'dsh-claude: composer shortcut rows')
+    })
   }
 
   if (sessions !== undefined && workspaces !== undefined && connectWorkspace !== undefined && conversation !== undefined && connection !== undefined && remote !== undefined) {

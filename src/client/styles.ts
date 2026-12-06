@@ -3762,6 +3762,46 @@ export const rewindModalMessage: CSSProperties = {
   lineHeight: '20px',
 }
 
+export const promptListSearch: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  marginBottom: 8,
+  padding: '6px 10px',
+  border: '1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent))',
+  borderRadius: 8,
+  background: 'var(--dsw-alias-bg-layer-1)',
+  color: 'var(--dsw-alias-label-primary)',
+  font: 'inherit',
+  fontSize: 13,
+  outline: 'none',
+}
+
+export const promptList: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 2,
+  maxHeight: 320,
+  overflowY: 'auto',
+  outline: 'none',
+}
+
+export const promptListRow: CSSProperties = {
+  padding: '6px 10px',
+  borderRadius: 6,
+  overflow: 'hidden',
+  whiteSpace: 'nowrap',
+  textOverflow: 'ellipsis',
+  color: 'var(--dsw-alias-label-secondary)',
+  fontSize: 13,
+  lineHeight: '20px',
+  cursor: 'pointer',
+}
+
+export const promptListRowActive: CSSProperties = {
+  background: 'var(--dsw-alias-bg-layer-2)',
+  color: 'var(--dsw-alias-label-primary)',
+}
+
 export const permissionSelectClass = 'dshClaudePermissionSelect'
 export const permissionSelectTriggerClass = 'dshClaudePermissionSelectTrigger'
 export const permissionSelectIconClass = 'dshClaudePermissionSelectIcon'
