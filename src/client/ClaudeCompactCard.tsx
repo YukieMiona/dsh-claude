@@ -80,10 +80,12 @@ export function ClaudeCompactCard({ sessionId, useProjection, useClaudeProjectio
     compact().then(() => { setDismissedStep(step) }, () => undefined).finally(() => { setSending(false) })
   }
   return (
+    <div style={styles.floatSeat}>
     <div data-claude-compact-card="" role="status" style={styles.compactCard}>
       <span style={styles.compactCardLabel}>{t('compactCardContext', { percent: percent! })}</span>
       <button type="button" style={styles.button} onClick={send}>{t('compactCardAction')}</button>
       <button type="button" style={styles.compactCardClose} aria-label={t('compactCardDismiss')} onClick={() => { setDismissedStep(step) }}>×</button>
+    </div>
     </div>
   )
 }

@@ -139,6 +139,9 @@ describe('working line above the composer', () => {
     expect(line.textContent).toBe('✻Running Bash·1:00')
     // Centred in the dock like the repository bar, not at the stack's left edge.
     expect(line.style.margin).toBe('0px auto')
+    // Floats: showing it never moves the chat or the composer.
+    expect(line.style.position).toBe('absolute')
+    expect(line.parentElement!.style.height).toBe('0px')
     expect(line.style.maxWidth).toContain('--dsh-composer-card-max-width')
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(line.textContent).toBe('✻Running Bash·1:02')

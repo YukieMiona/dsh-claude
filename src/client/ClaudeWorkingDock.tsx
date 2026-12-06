@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudeClientProjection } from './projection.ts'
-import { workingDock as dockStyle } from './styles.ts'
+import { floatSeat, workingDock as dockStyle } from './styles.ts'
 import { elapsedClock, phaseLabel, workingState } from './working-line.ts'
 
 export interface ClaudeWorkingDockInjected {
@@ -87,11 +87,13 @@ export function ClaudeWorkingDock({ sessionId, useClaudeProjection, useSessions,
   return (
     // The inline display would beat the `hidden` attribute, so hiding is in
     // the style itself.
-    <div ref={anchor} data-claude-working-dock="" hidden={!shown} style={shown ? dockStyle : hiddenStyle}>
-      <span aria-hidden="true" style={glyphStyle}>✻</span>
-      <span style={labelStyle}>{phaseLabel(state.phase, t)}</span>
-      <span aria-hidden="true">·</span>
-      <span style={clockStyle}>{elapsedClock(now - state.startedAt)}</span>
+    <div style={floatSeat}>
+      <div ref={anchor} data-claude-working-dock="" hidden={!shown} style={shown ? dockStyle : hiddenStyle}>
+        <span aria-hidden="true" style={glyphStyle}>✻</span>
+        <span style={labelStyle}>{phaseLabel(state.phase, t)}</span>
+        <span aria-hidden="true">·</span>
+        <span style={clockStyle}>{elapsedClock(now - state.startedAt)}</span>
+      </div>
     </div>
   )
 }
