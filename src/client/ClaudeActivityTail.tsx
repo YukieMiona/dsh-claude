@@ -37,5 +37,5 @@ function turnClosing(turn: TurnTailOwnerProps['turn'], t: ClaudeActivityTailInje
   const start = turn.start?.time
   const end = turn.end?.time
   if (start === undefined || end === undefined) return undefined
-  return closingLine(closingReason(turn.end?.data.reason.kind), end - start, end, t)
+  return closingLine(closingReason(turn.end?.data.reason.kind), end - start, t)
 }

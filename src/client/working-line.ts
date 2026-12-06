@@ -64,8 +64,13 @@ function phaseOf(activity: ClaudeActivityEvent): WorkingPhase | undefined {
       return { kind: 'working' }
     case 'text':
       return { kind: 'writing' }
-    case 'tool-call':
-    case 'subagent': {
+    // A task record (taskId, no tool name) is the CLI's board entry for a
+    // call already named by its tool-call record; a long foreground Bash gets
+    // one too (seen live 2026-12-05), so it must not rename the line.
+    case 'subagent':
+      if (activity.toolName === undefined && activity.taskId !== undefined) return undefined
+      // falls through
+    case 'tool-call': {
       const done = activity.phase === 'completed' || activity.phase === 'failed' || activity.phase === 'denied'
       if (done) return { kind: 'working' }
       const name = activity.toolName ?? (activity.kind === 'subagent' ? 'Agent' : undefined)
@@ -111,13 +116,6 @@ export function closingDuration(ms: number, t: Translate): string {
   return t('durationMinutes', { m: minutes, s: String(total % 60).padStart(2, '0') })
 }
 
-/** The local wall-clock time as `21:02`. 24-hour in every language, so the
- *  line does not mix the browser's AM/PM into the plugin's language. */
-export function clockTime(at: number): string {
-  const date = new Date(at)
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
-
 export type ClosingReason = 'completed' | 'stopped' | 'failed'
 
 /** How the Host names a turn's end (`end.data.reason.kind`), as the Host's
@@ -128,9 +126,10 @@ export function closingReason(kind: string | undefined): ClosingReason {
   return 'completed'
 }
 
-export function closingLine(reason: ClosingReason, durationMs: number, endedAt: number, t: Translate): string {
+/** The closing line: how the turn ended and how long it took. The end time
+ *  is the Host's, on the action row right under it (owner, 2026-12-05). */
+export function closingLine(reason: ClosingReason, durationMs: number, t: Translate): string {
   const duration = closingDuration(durationMs, t)
-  const time = clockTime(endedAt)
   const key = reason === 'stopped' ? 'closingStopped' : reason === 'failed' ? 'closingFailed' : 'closingDone'
-  return t(key, { duration, time })
+  return t(key, { duration })
 }

@@ -517,12 +517,12 @@ declare const en: {
   readonly workingTool: "Running {name}";
   readonly workingWaitingTasks: "Waiting for background tasks";
   readonly workingWaitingYou: "Waiting for you";
-  readonly closingDone: "Took {duration} · done {time}";
+  readonly closingDone: "Took {duration}";
   readonly durationSeconds: "{s}s";
   readonly durationMinutes: "{m}m {s}s";
   readonly durationHours: "{h}h {m}m";
-  readonly closingStopped: "Stopped after {duration} · {time}";
-  readonly closingFailed: "Failed after {duration} · {time}";
+  readonly closingStopped: "Stopped after {duration}";
+  readonly closingFailed: "Failed after {duration}";
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion

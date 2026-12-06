@@ -43,6 +43,13 @@ describe('working state of the latest turn', () => {
       .toEqual({ kind: 'working' })
   })
 
+  it('keeps naming a long foreground Bash when the CLI adds a task record for it', () => {
+    const call = at(7, { kind: 'tool-call', phase: 'started', toolName: 'Bash', toolUseId: 'u7' })
+    const task = at(7, { kind: 'subagent', phase: 'started', taskId: 'bwo2dn2qo', title: 'Run a 75-second command' })
+    expect(workingState([started(7), call, task])?.phase).toEqual({ kind: 'tool', name: 'Bash' })
+    expect(workingState([started(7), call, task, at(7, { kind: 'subagent', phase: 'completed', taskId: 'bwo2dn2qo' })])?.phase).toEqual({ kind: 'tool', name: 'Bash' })
+  })
+
   it('ignores what a subagent does inside its call', () => {
     const state = workingState([started(4), at(4, { kind: 'text', phase: 'updated' }), at(4, { kind: 'tool-call', phase: 'started', toolName: 'Read', parentToolUseId: 'agent-1' })])
     expect(state?.phase).toEqual({ kind: 'writing' })
@@ -77,11 +84,11 @@ describe('clock and closing text', () => {
     expect(closingReason(undefined)).toBe('completed')
   })
 
-  it('writes the line with a 24-hour end time in the plugin language', () => {
-    const end = new Date(2026, 11, 5, 21, 2).getTime()
-    expect(closingLine('completed', 27_000, end, t)).toBe('Took 27s · done 21:02')
-    expect(closingLine('stopped', 10_000, end, t)).toBe('Stopped after 10s · 21:02')
-    expect(closingLine('completed', 201_000, new Date(2026, 11, 5, 9, 5).getTime(), zhT)).toBe('用时 3 分 21 秒 · 09:05 完成')
+  it('writes how the turn ended and how long it took, with no end time', () => {
+    expect(closingLine('completed', 27_000, t)).toBe('Took 27s')
+    expect(closingLine('stopped', 10_000, t)).toBe('Stopped after 10s')
+    expect(closingLine('failed', 5_000, t)).toBe('Failed after 5s')
+    expect(closingLine('completed', 201_000, zhT)).toBe('用时 3 分 21 秒')
   })
 })
 
@@ -201,10 +208,11 @@ describe('closing line under a finished turn', () => {
   const empty = { schemaVersion: 1, revision: 1, owned: true, commands: [], activities: [] } as ClaudeClientProjection
   const useClaudeProjection = (<T,>(select: (value: ClaudeClientProjection) => T) => select(empty)) as never
 
-  it('draws the length and end time of every Claude turn, without usage', () => {
+  it('draws the length of every Claude turn, without usage', () => {
     const html = renderToStaticMarkup(<ClaudeActivityTail turn={turn(new Map([['claudeCode', { turn: 3 }]]), 'completed') as never} useClaudeProjection={useClaudeProjection} t={t} />)
     expect(html).toContain('dsh-claude-turn-closing')
-    expect(html).toContain('Took 27s · done 21:02')
+    expect(html).toContain('Took 27s')
+    expect(html).not.toContain('21:02')
   })
 
   it('says a stopped turn stopped', () => {
