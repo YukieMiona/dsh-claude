@@ -518,6 +518,9 @@ declare const en: {
   readonly workingWaitingTasks: "Waiting for background tasks";
   readonly workingWaitingYou: "Waiting for you";
   readonly closingDone: "Took {duration}";
+  readonly compactCardContext: "Context {percent}%";
+  readonly compactCardAction: "Compact";
+  readonly compactCardDismiss: "Dismiss until the next 10%";
   readonly durationSeconds: "{s}s";
   readonly durationMinutes: "{m}m {s}s";
   readonly durationHours: "{h}h {m}m";

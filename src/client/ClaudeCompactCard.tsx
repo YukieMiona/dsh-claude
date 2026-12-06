@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeActivityEvent } from '../events.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
@@ -66,12 +66,18 @@ export function ClaudeCompactCard({ sessionId, useProjection, useClaudeProjectio
   const percent = contextPercent(useProjection('contextPressure'))
   const [dismissedStep, setDismissedStep] = useState<number | undefined>(undefined)
   const [sending, setSending] = useState(false)
+  // The dock entry can outlive a session switch: a dismissal is per session.
+  useEffect(() => {
+    setDismissedStep(undefined)
+    setSending(false)
+  }, [sessionId])
   if (!owned || compact === undefined || !compactCardShown({ percent, running: running || sending, compacted, dismissedStep })) return null
   const step = Math.floor(percent! / 10)
   const send = (): void => {
     setSending(true)
-    setDismissedStep(step)
-    compact().catch(() => undefined).finally(() => { setSending(false) })
+    // Hidden while it sends; dismissed only once the send went out, so a
+    // failed send brings the card back.
+    compact().then(() => { setDismissedStep(step) }, () => undefined).finally(() => { setSending(false) })
   }
   return (
     <div data-claude-compact-card="" role="status" style={styles.compactCard}>
