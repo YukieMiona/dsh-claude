@@ -465,10 +465,10 @@ describe('Claude Code model catalog', () => {
     recordClaudeModels(gatewayLineup)
     const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
     expect((await adapter.listModels('claude')).map(model => [model.id, model.name])).toEqual([
-      ['default', 'Default (recommended)'],
+      ['default', 'Claude Default (recommended)'],
       ['opencode-go/step-5[1m]', 'Step 5 · OpenCode Go'],
       ['codex/gpt-6-astra', 'GPT-6-Astra · ChatGPT'],
-      ['opus[1m]', 'Opus (1M context)'], ['opus', 'Opus'], ['fable', 'Fable'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'],
+      ['opus[1m]', 'Claude Opus (1M context)'], ['opus', 'Claude Opus'], ['fable', 'Claude Fable'], ['sonnet', 'Claude Sonnet'], ['haiku', 'Claude Haiku'],
     ])
   })
 
@@ -493,14 +493,16 @@ describe('Claude Code model catalog', () => {
     const models = await adapter.listModels('claude')
     expect(models.every(model => model.inputModalities?.join(',') === 'text,image')).toBe(true)
     expect(models.map(model => ({ id: model.id, name: model.name }))).toEqual([
-      { id: 'default', name: 'Default (recommended)' },
-      { id: 'nextthing', name: 'Nextthing' },
+      // Named "Claude …" so dsh-claude-style draws the vendor mark and the
+      // family line, which it matches on the word.
+      { id: 'default', name: 'Claude Default (recommended)' },
+      { id: 'nextthing', name: 'Claude Nextthing' },
       // The stable aliases this lineup did not list stay selectable after it.
-      { id: 'opus[1m]', name: 'Opus (1M context)' },
-      { id: 'opus', name: 'Opus' },
-      { id: 'fable', name: 'Fable' },
-      { id: 'sonnet', name: 'Sonnet' },
-      { id: 'haiku', name: 'Haiku' },
+      { id: 'opus[1m]', name: 'Claude Opus (1M context)' },
+      { id: 'opus', name: 'Claude Opus' },
+      { id: 'fable', name: 'Claude Fable' },
+      { id: 'sonnet', name: 'Claude Sonnet' },
+      { id: 'haiku', name: 'Claude Haiku' },
     ])
   })
 
