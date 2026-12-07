@@ -207,6 +207,8 @@ interface ClaudeWorkflowAgent {
   readonly lastToolName?: string;
   readonly tokens?: number;
   readonly toolCalls?: number;
+  /** The CLI's id for the agent; names its transcript file. */
+  readonly agentId?: string;
 }
 /** A Workflow run's phases and agents. Each CLI progress message carries the
  *  whole list (`workflow_progress`), so a newer one replaces an older one. */
@@ -246,6 +248,17 @@ type ClaudeActivityInput = Omit<ClaudeActivityEvent, 'turn' | 'step' | 'ordinal'
   summary?: unknown;
   detail?: unknown;
 };
+//#endregion
+//#region src/workflow-transcripts.d.ts
+declare class WorkflowTranscripts {
+  #private;
+  constructor(configDir?: string);
+  /** The lines each agent added since the last call, parsed. An agent whose
+   *  file is not there yet is left out. */
+  read(claudeSessionId: string, agentIds: readonly string[]): Promise<Map<string, unknown[]>>;
+  /** Forget the agents of a run that ended. */
+  forget(agentIds: readonly string[]): void;
+}
 //#endregion
 //#region src/plan-feedback.d.ts
 /** One note the reviewer left on a plan: what they said, and the passage they
@@ -645,6 +658,7 @@ declare class ClaudeSupervisor {
     };
     /** Mirror of detached tasks into the Host's background-job list. */
     hostJobs?: ClaudeHostJobs;
+    workflowTranscripts?: WorkflowTranscripts;
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined;
     /** Whether the Host itself is shutting down or unloading this plugin.

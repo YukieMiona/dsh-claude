@@ -31,6 +31,7 @@ import {
   type ClaudeTaskInfo,
   type ClaudeUsage,
   MAX_WORKFLOW_RESULT_CHARS,
+  isWorkflowAgentParent,
   workflowAgentParent,
   workflowLogLines,
   workflowProgressLine,
@@ -402,6 +403,8 @@ interface SupervisorEntry {
   workflowReading?: Promise<void>
   /** Workflow agents whose rows were started or ended, by agent id. */
   workflowAgents?: Map<string, 'started' | 'ended'>
+  /** Keys of the Workflow agent rows written (#writtenWorkflowRows). */
+  workflowWritten?: Set<string>
   /** Whether the message stream has emitted system/init for session binding. */
   initialized: boolean
   expectedResume: string | undefined
@@ -557,6 +560,14 @@ function sdkUserMessage(prompt: SDKUserMessage['message']['content'], uuid: Retu
 const TASK_ACTIVITY_LABEL_CHARS = 400
 /** How often a running Workflow's agent transcripts are read. */
 const WORKFLOW_POLL_MS = 2_000
+
+/** Names one Workflow agent row, to write it once: a call or a result by its
+ *  call id, prose by its text. Undefined for the start and end rows. */
+function workflowRowKey(activity: Pick<ClaudeActivityInput, 'kind' | 'phase' | 'parentToolUseId' | 'toolUseId' | 'toolName' | 'text'>): string | undefined {
+  if (activity.kind === 'text') return `${activity.parentToolUseId ?? ''}|text|${activity.text ?? ''}`
+  if (activity.toolUseId === undefined) return undefined
+  return `${activity.parentToolUseId ?? ''}|${activity.toolName === undefined ? 'result' : 'call'}|${activity.toolUseId}`
+}
 
 /** How a Workflow agent ended, from the CLI's state word; undefined while it runs. */
 function workflowAgentEnd(state: string): 'completed' | 'failed' | undefined {
@@ -2824,8 +2835,8 @@ export class ClaudeSupervisor {
     entry.tasks.set(taskId, next)
     const settled = next.status !== 'running'
     if (next.taskType === 'local_workflow') {
+      this.#watchWorkflowAgents(entry)
       if (settled) await this.#readWorkflowAgents(entry)
-      else this.#watchWorkflowAgents(entry)
     }
     if (next.status !== 'running') {
       // `task_updated` brings the status a moment before the notification
@@ -2866,19 +2877,26 @@ export class ClaudeSupervisor {
 
   async #readWorkflowAgentsOnce(entry: SupervisorEntry): Promise<void> {
     const workflows = [...entry.tasks.values()].filter(task => task.taskType === 'local_workflow')
-    if (!workflows.some(task => task.status === 'running') && entry.workflowPoll !== undefined) {
+    const marks = entry.workflowAgents ??= new Map()
+    // Once per process, before anything is written: seeds `marks` too.
+    if (entry.workflowWritten === undefined && workflows.some(task => (task.workflow?.agents.length ?? 0) > 0)) {
+      entry.workflowWritten = await this.#writtenWorkflowRows(entry.sessionId, marks)
+    }
+    const agents = workflows.flatMap(task => (task.workflow?.agents ?? [])
+      .filter((agent): agent is ClaudeWorkflowAgent & { agentId: string } => agent.agentId !== undefined && marks.get(agent.agentId) !== 'ended')
+      .map(agent => ({ agent, taskStatus: task.status })))
+    // Keep reading while an agent has no end row: a run that settled while no
+    // turn was open still gets its last rows when the next turn opens.
+    if (agents.length === 0 && !workflows.some(task => task.status === 'running') && entry.workflowPoll !== undefined) {
       clearInterval(entry.workflowPoll)
       entry.workflowPoll = undefined
     }
     // Rows belong to a turn; with none open there is nowhere to put them.
     const active = entry.active
-    if (active === undefined || entry.claudeSessionId === undefined) return
-    const marks = entry.workflowAgents ??= new Map()
-    const agents = workflows.flatMap(task => (task.workflow?.agents ?? [])
-      .filter((agent): agent is ClaudeWorkflowAgent & { agentId: string } => agent.agentId !== undefined && marks.get(agent.agentId) !== 'ended')
-      .map(agent => ({ agent, taskStatus: task.status })))
-    if (agents.length === 0) return
-    const lines = await this.#workflowTranscripts.read(entry.claudeSessionId, agents.map(({ agent }) => agent.agentId))
+    const claudeSessionId = entry.claudeSessionId
+    if (agents.length === 0 || active === undefined || claudeSessionId === undefined) return
+    const written = entry.workflowWritten ??= new Set()
+    const lines = await this.#workflowTranscripts.read(claudeSessionId, agents.map(({ agent }) => agent.agentId))
     for (const { agent, taskStatus } of agents) {
       const parentToolUseId = workflowAgentParent(agent.agentId)
       if (!marks.has(agent.agentId)) {
@@ -2892,15 +2910,20 @@ export class ClaudeSupervisor {
           ...(agent.model === undefined ? {} : { summary: agent.model }),
         })
       }
-      for (const line of lines.get(agent.agentId) ?? []) {
-        if (line === null || typeof line !== 'object') continue
-        const record = line as Record<string, unknown>
-        if (record.type !== 'assistant' && record.type !== 'user') continue
-        for (const message of normalizeSdkMessage({ ...record, parent_tool_use_id: parentToolUseId } as unknown as SDKMessage)) {
-          await this.#appendWorkflowAgentMessage(active, message)
-        }
-      }
       const ended = workflowAgentEnd(agent.state) ?? (taskStatus === 'running' ? undefined : taskStatus === 'completed' ? 'completed' : 'failed')
+      let batch = lines.get(agent.agentId)
+      while (batch !== undefined) {
+        for (const line of batch) {
+          if (line === null || typeof line !== 'object') continue
+          const record = line as Record<string, unknown>
+          if (record.type !== 'assistant' && record.type !== 'user') continue
+          for (const message of normalizeSdkMessage({ ...record, parent_tool_use_id: parentToolUseId } as unknown as SDKMessage)) {
+            await this.#appendWorkflowAgentMessage(active, message, written)
+          }
+        }
+        // One read takes at most 512 KB; an agent that ended gets the rest now.
+        batch = ended === undefined ? undefined : (await this.#workflowTranscripts.read(claudeSessionId, [agent.agentId])).get(agent.agentId)
+      }
       if (ended !== undefined) {
         marks.set(agent.agentId, 'ended')
         this.#workflowTranscripts.forget([agent.agentId])
@@ -2916,11 +2939,30 @@ export class ClaudeSupervisor {
     }
   }
 
-  async #appendWorkflowAgentMessage(active: ActiveTurn, message: NormalizedSdkMessage): Promise<void> {
+  /** What earlier processes wrote for Workflow agents. A DSH restart or a new
+   *  Claude process reads each transcript from its start again; these keys
+   *  keep it from writing the same rows twice. Seeds `marks` as well. */
+  async #writtenWorkflowRows(sessionId: string, marks: Map<string, 'started' | 'ended'>): Promise<Set<string>> {
+    const written = new Set<string>()
+    const projection = await this.#sidecar.read(sessionId).catch(() => undefined)
+    for (const activity of projection?.activities ?? []) {
+      if (!isWorkflowAgentParent(activity.parentToolUseId)) continue
+      const key = workflowRowKey(activity)
+      if (key !== undefined) written.add(key)
+      if (activity.kind === 'subagent' && activity.toolUseId === undefined && activity.taskId !== undefined) {
+        const ended = activity.phase === 'completed' || activity.phase === 'failed'
+        if (ended || !marks.has(activity.taskId)) marks.set(activity.taskId, ended ? 'ended' : 'started')
+      }
+    }
+    return written
+  }
+
+  async #appendWorkflowAgentMessage(active: ActiveTurn, message: NormalizedSdkMessage, written: Set<string>): Promise<void> {
+    let input: ClaudeActivityInput | undefined
     if (message.kind === 'assistant-text' && message.parentToolUseId !== undefined) {
-      await this.#appendActivity(active, { kind: 'text', phase: 'completed', parentToolUseId: message.parentToolUseId, text: message.text })
+      input = { kind: 'text', phase: 'completed', parentToolUseId: message.parentToolUseId, text: message.text }
     } else if (message.kind === 'tool-call' && message.parentToolUseId !== undefined) {
-      await this.#appendActivity(active, {
+      input = {
         kind: 'subagent',
         phase: 'started',
         toolUseId: message.toolUseId,
@@ -2929,9 +2971,9 @@ export class ClaudeSupervisor {
         title: message.toolName,
         summary: `Subagent called ${message.toolName}`,
         detail: message.input,
-      })
+      }
     } else if (message.kind === 'tool-result' && message.parentToolUseId !== undefined) {
-      await this.#appendActivity(active, {
+      input = {
         kind: 'subagent',
         phase: message.isError ? 'failed' : 'completed',
         toolUseId: message.toolUseId,
@@ -2939,9 +2981,17 @@ export class ClaudeSupervisor {
         title: message.isError ? 'Tool failed' : 'Tool completed',
         detail: message.output,
         isError: message.isError,
-      })
+      }
     }
+    if (input === undefined) return
+    const key = workflowRowKey(input)
+    if (key !== undefined) {
+      if (written.has(key)) return
+      written.add(key)
+    }
+    await this.#appendActivity(active, input)
   }
+
 
   /** Fold the background-task level signal into the board (REPLACE semantics
    *  for the backgrounded flag: only the listed tasks are detached). */

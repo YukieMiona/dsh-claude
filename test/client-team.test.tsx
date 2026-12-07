@@ -63,6 +63,21 @@ function activities(): ClaudeActivityEvent[] {
 }
 
 describe('deriveTeam', () => {
+  it('lists a Workflow agent whose start row was trimmed, and reads its rows across turns in log order', () => {
+    const parent = 'workflow-agent:a9'
+    const rows: ClaudeActivityEvent[] = [
+      { ...call('w-read', 'Read', { file_path: 'src/a.ts' }, parent), turn: 3, step: 1, ordinal: 150 },
+      { ...result('w-read', 'export const a = 1', parent), turn: 4, step: 1, ordinal: 7 },
+      { ...prose('Done reading.', parent), turn: 4, step: 1, ordinal: 8 },
+    ]
+    const member = deriveTeam(rows, []).members.find(item => item.toolUseId === parent)
+    expect(member).toMatchObject({ taskId: 'a9', name: 'a9', status: 'ended' })
+    expect(teammateTranscript(rows, 'a9', parent).map(item => item.kind === 'text' ? item.text : item.tools.map(tool => [tool.toolName, tool.output]))).toEqual([
+      [['Read', 'export const a = 1']],
+      'Done reading.',
+    ])
+  })
+
   it('counts teammates and every subagent, named or not, but not background commands', () => {
     const team = deriveTeam(activities(), teammates)
     expect(team.members).toEqual([
