@@ -314,8 +314,9 @@ interface ActiveTurn {
   cursor: ClaudeActivityCursor
   /** Where each running task's progress line sits, by step and task id. */
   progressOrdinals: Map<string, number>
-  /** Rows of this turn already placed by a row record (`rowIdentity`). */
-  placedRows: Set<string>
+  /** Rows of this turn placed by a row record (`rowIdentity`), with the
+   *  ordinal of the record that placed each. */
+  placedRows: Map<string, number>
   /** Last complete text block recorded per subagent call: the CLI re-sends a
    *  message's blocks as each one completes, and one copy is enough. */
   subagentText: Map<string, string>
@@ -679,6 +680,16 @@ export function rowIdentity(activity: ClaudeActivityInput, step: number, ordinal
   if (activity.kind === 'warning' || activity.kind === 'error' || activity.kind === 'permission') return `${String(step)}:${String(ordinal)}`
   if (activity.kind === 'steering' && typeof activity.summary === 'string' && activity.summary.length > 0) return `${String(step)}:${String(ordinal)}`
   return undefined
+}
+
+/** Whether the record at `ordinal` is drawn at a row record. The first record
+ *  of a row writes one (`anchor`). A task's progress ping reuses its row's
+ *  ordinal and replaces the stored record whole, so every record at the
+ *  placed ordinal carries the flag, not only the first. */
+export function placeRow(placed: Map<string, number>, identity: string | undefined, ordinal: number, anchor: () => boolean): boolean {
+  if (identity === undefined) return false
+  if (!placed.has(identity) && anchor()) placed.set(identity, ordinal)
+  return placed.get(identity) === ordinal
 }
 
 /** Root tool calls that change what Claude Code's own scheduler holds. */
@@ -1657,7 +1668,7 @@ export class ClaudeSupervisor {
       agent: request.agent,
       cursor,
       progressOrdinals: new Map(),
-      placedRows: new Set(),
+      placedRows: new Map(),
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
       segment: [],
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
@@ -3294,11 +3305,7 @@ export class ClaudeSupervisor {
     // A row the plugin draws under the native renderer gets a record where it
     // first shows, so it keeps its place in the chat (client claude-call node).
     const identity = active.native && !nativeStamp ? rowIdentity(activity, active.cursor.step, ordinal) : undefined
-    let placedRow = false
-    if (identity !== undefined && !active.placedRows.has(identity) && active.rows?.anchorRow(ordinal) === true) {
-      active.placedRows.add(identity)
-      placedRow = true
-    }
+    const placedRow = placeRow(active.placedRows, identity, ordinal, () => active.rows?.anchorRow(ordinal) === true)
     await this.#sidecar.appendActivity(active.agent.id as string, {
       ...activity,
       ...(placedRow ? { anchored: true as const } : {}),

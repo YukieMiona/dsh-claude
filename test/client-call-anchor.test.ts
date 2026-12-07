@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ClaudeActivityEvent } from '../src/events.ts'
 import { anchoredCalls, anchoredRows, claudeCallDefinition, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from '../src/client/conversation-sidecar.ts'
-import { rowIdentity } from '../src/supervisor.ts'
+import { placeRow, rowIdentity } from '../src/supervisor.ts'
 
 let ordinal = 0
 const act = (fields: Partial<ClaudeActivityEvent>): ClaudeActivityEvent =>
@@ -64,5 +64,20 @@ describe('plugin-drawn calls in call order', () => {
     expect(rowIdentity({ kind: 'warning', title: 'x' } as never, 1, 5)).toBe('1:5')
     expect(rowIdentity({ kind: 'thinking', summary: 'x' } as never, 1, 5)).toBeUndefined()
     expect(rowIdentity({ kind: 'tool-call', toolUseId: 'u' } as never, 1, 5)).toBeUndefined()
+  })
+
+  it('keeps the flag on every ping that reuses a placed row ordinal, even when an update came first', () => {
+    const placed = new Map<string, number>()
+    let records = 0
+    const anchor = () => { records += 1; return true }
+    // A task that runs on into a new step: its first record there is a ping.
+    expect(placeRow(placed, '3:task:T', 12, anchor)).toBe(true)
+    expect(placeRow(placed, '3:task:T', 12, anchor)).toBe(true)
+    expect(placeRow(placed, '3:task:T', 12, anchor)).toBe(true)
+    expect(records).toBe(1)
+    // Another record of the same row at a new ordinal is not the placed one.
+    expect(placeRow(placed, '3:task:T', 15, anchor)).toBe(false)
+    expect(placeRow(placed, undefined, 16, anchor)).toBe(false)
+    expect(placeRow(new Map(), 'x', 1, () => false)).toBe(false)
   })
 })

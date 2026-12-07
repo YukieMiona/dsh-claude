@@ -200,6 +200,10 @@ export function apply(ctx: Context): void {
   // deleted); the Host throws then, and at boot that failed the whole plugin.
   const openSession = (id: SessionId): void => {
     try {
+      // A new navigation aborts the Host's own start-up restore when it is
+      // still waiting on the network, so the restore cannot replace this
+      // session with the previous tab afterwards.
+      ;(ctx.get('layout') as { beginNavigation?: () => AbortSignal } | undefined)?.beginNavigation?.()
       uiWorkspace?.openSession?.(id)
     } catch (error) {
       console.warn(`dsh-claude: cannot open session ${id}: ${error instanceof Error ? error.message : String(error)}`)
