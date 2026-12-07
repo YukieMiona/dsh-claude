@@ -67,9 +67,13 @@ const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-c
 /** claude-style's own context card never fills in a Claude session (it reads
  *  DSH's model usage), and dsh-context's card shows the same figures: one
  *  card, not two, in the right panel. */
+/** A live text block that a row before a tool card took over settles empty,
+ *  and the Host still draws it as an empty markdown box in a 16px-gap flex
+ *  body: two of them left a 32px blank above the answer (2026-12-07). */
+const EMPTY_ANSWER_BLOCK_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-chat-flow-kind="assistant-step"] [data-text-interaction-source]:empty{display:none!important}`
 const DUPLICATE_CONTEXT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-session-panel-section="claude-style-context"]{display:none!important}`
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}`
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}`
 
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */
