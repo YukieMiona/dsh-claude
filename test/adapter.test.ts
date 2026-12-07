@@ -3,7 +3,7 @@ import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message } from '@deepseek-ai/dsh-llm'
-import { ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
+import { LIVE_PACE_MS, livePieces, ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
@@ -886,6 +886,22 @@ describe('DSH stream mapping under the native renderer', () => {
     const chunks = []
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     expect(chunks.some(chunk => chunk.type === 'text-delta')).toBe(false)
+  })
+
+  it('paces a burst of live prose and cuts a long delta on word borders', async () => {
+    const long = 'word '.repeat(40)
+    expect(livePieces('short')).toEqual(['short'])
+    expect(livePieces(long).join('')).toBe(long)
+    expect(livePieces(long).every(piece => piece.length <= 30)).toBe(true)
+    expect(livePieces('中文'.repeat(100)).join('')).toBe('中文'.repeat(100))
+    const adapter = nativeAdapter([
+      ...Array.from({ length: 6 }, () => ({ type: 'live-text' as const, text: 'ab' })),
+      { type: 'complete', text: '' },
+    ])
+    const times: number[] = []
+    for await (const chunk of adapter.stream(options())) if (chunk.type === 'text-delta') times.push(Date.now())
+    expect(times).toHaveLength(6)
+    expect(times.at(-1)! - times[0]!).toBeGreaterThanOrEqual(5 * LIVE_PACE_MS - 5)
   })
 
   it('settles the delivered prefix before an aborted finish', async () => {

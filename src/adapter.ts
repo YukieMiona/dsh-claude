@@ -121,6 +121,33 @@ function imageBlock(data: Uint8Array, mediaType: ImageMediaType): ClaudePromptBl
  *  watch a session registered fired, and its report is the prompt. */
 const PROMPT_SOURCES = new Set(['user', 'sentinel'])
 
+/** Live prose pacing. The gateway hands Claude's text deltas on in bursts
+ *  (62 deltas, about 20 of them inside 20 ms, measured 2026-12-07, with
+ *  redaction on and off), so the page drew a whole paragraph at once. Each
+ *  live piece now leaves at least this long after the one before it. */
+export const LIVE_PACE_MS = 16
+/** At most this many paced pieces per delta: a long delta is cut into
+ *  word-sized pieces, so one burst of text takes about a second at most. */
+const LIVE_MAX_PIECES = 60
+const LIVE_PIECE_CHARS = 24
+
+/** Cut one delta into pieces on word (or CJK character) borders. */
+export function livePieces(text: string): string[] {
+  if (text.length <= LIVE_PIECE_CHARS) return [text]
+  const size = Math.max(LIVE_PIECE_CHARS, Math.ceil(text.length / LIVE_MAX_PIECES))
+  const pieces: string[] = []
+  let current = ''
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text)) {
+    if (current.length > 0 && current.length + segment.length > size) {
+      pieces.push(current)
+      current = ''
+    }
+    current += segment
+  }
+  if (current.length > 0) pieces.push(current)
+  return pieces
+}
+
 /** The newest direct human message: the one a turn answers. Request-only
  *  user inputs (Host 0.1.7) carry no source and are not that durable turn. */
 function newestDirectUserMessage(messages: GenerateOptions['messages']) {
@@ -426,6 +453,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
      *  renderer), with what it holds and whether a segment ended since. */
     let live: { index: number; text: string; broken: boolean } | undefined
     /** Stream one piece of prose into the live block, opening it first. */
+    let lastLive = 0
+    /** Wait until the next live piece may leave (LIVE_PACE_MS). */
+    async function pace(): Promise<void> {
+      const wait = lastLive + LIVE_PACE_MS - Date.now()
+      if (wait > 0) await new Promise(done => { setTimeout(done, wait) })
+      lastLive = Date.now()
+    }
     function* streamLive(piece: string): Generator<StreamChunk> {
       if (piece === '') return
       if (live === undefined) {
@@ -502,11 +536,19 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         if (event.type === 'text-delta') {
           if (!native) continue
           text += event.text
-          yield* streamLive(event.text)
+          for (const piece of livePieces(event.text)) {
+            await pace()
+            yield* streamLive(piece)
+          }
           continue
         }
         if (event.type === 'live-text') {
-          if (native) yield* streamLive(event.text)
+          if (native) {
+            for (const piece of livePieces(event.text)) {
+              await pace()
+              yield* streamLive(piece)
+            }
+          }
           continue
         }
         if (event.type === 'live-reset') {

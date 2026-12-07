@@ -39,6 +39,9 @@ const ACTIVITY_CSS = [
   '.dsh-claude-tool-background:hover,.dsh-claude-tool-background:focus-visible{outline:none;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
   '.dsh-claude-tool-background:disabled{cursor:default;opacity:.6}',
   '.dsh-claude-transcript-text{color:var(--dsw-alias-label-primary);font-size:15px;line-height:24px;overflow-wrap:anywhere}',
+  // The Host answer spaces its paragraphs 12px apart; prose between tool
+  // cards had none, so two paragraphs ran together.
+  '.dsh-claude-transcript-text :is(p,ul,ol,pre,blockquote,table):not(:last-child){margin-bottom:12px}',
   '.dsh-claude-tool-group-native{overflow:visible}',
   '.dsh-claude-tool-group-native>.dsh-claude-flow-row{padding:0}',
   // DisclosureRow butts its collapsed content against the title; the expanded tool list already spaces its stats with a gap.

@@ -919,6 +919,9 @@ export const claudeCallDefinition: ConversationNodeDefinition<ClaudeCallMarker &
       anchorSeq: state.anchorSeq,
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
+      // An Agent, Workflow or question card stays in view after the turn
+      // folds, as Claude Code keeps its '⏺ Agent(...)' line.
+      groupTree: 'turn',
       data: { turn: state.turn, step: state.step, ...(state.toolUseId === undefined ? {} : { toolUseId: state.toolUseId }), ...(state.ordinal === undefined ? {} : { ordinal: state.ordinal }) },
     }
   },
@@ -1011,9 +1014,10 @@ export const claudeProseDefinition: ConversationNodeDefinition<ClaudeProseState>
       anchorSeq: state.anchorSeq,
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
-      // Prose stands outside the step runs, as a Host reply row does;
-      // thinking joins the run with the tool cards, as Host reasoning does.
-      ...(state.block.kind === 'text' ? { groupTree: 'process' as const } : {}),
+      // Prose stays out of the turn's fold ('turn' rows are skipped by it), so
+      // Claude's reply reads through as in Claude Code; thinking joins the
+      // folded run with the tool cards, as Host reasoning does.
+      ...(state.block.kind === 'text' ? { groupTree: 'turn' as const } : {}),
       data: state.block,
     }
   },

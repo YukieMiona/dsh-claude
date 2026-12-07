@@ -16,7 +16,7 @@ describe('plugin-drawn calls in call order', () => {
     // The anchor is fixed at creation; an update leaves it where it is.
     expect(claudeCallDefinition.update({ state } as never, { event } as never)).toBe(state)
     expect(claudeCallDefinition.buildViewNode({ state, key: 'k', id: 'call:41', start: { location: { kind: 'unresolved' } } } as never))
-      .toMatchObject({ kind: 'claude-call', anchorSeq: 41, data: { turn: 2, step: 1, toolUseId: 'toolu_a' } })
+      .toMatchObject({ kind: 'claude-call', anchorSeq: 41, groupTree: 'turn', data: { turn: 2, step: 1, toolUseId: 'toolu_a' } })
   })
 
   it('draws an anchored card at its record only, and the rest in the step group', () => {

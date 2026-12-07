@@ -240,7 +240,7 @@ describe('Claude sidecar conversation projection', () => {
     // before its call's card (anchored at the call seq).
     expect(prose[0]!.anchorSeq).toBeGreaterThan(6 - 0.1)
     expect(prose[2]!.anchorSeq).toBeLessThan(9)
-    expect(prose.map(node => node.groupTree)).toEqual([undefined, 'process', 'process'])
+    expect(prose.map(node => node.groupTree)).toEqual([undefined, 'turn', 'turn'])
     // The Host assistant stand-in never received a prose row.
     expect(chat.find(node => node.kind === 'test-assistant')?.anchorSeq).toBe(5)
   })
