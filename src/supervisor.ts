@@ -2041,6 +2041,10 @@ export class ClaudeSupervisor {
     )
     const pendingMetadata = this.#cancelMetadataAdmissions(() => true)
     const entries = [...this.#entries.values()]
+    // Which sessions this unload holds, and whether each can be left in its
+    // keeper: a mid-turn session once went missing here with no trace
+    // (2026-12-07), so its turn could not be reattached.
+    keeperTrace(`unload: ${String(entries.length)} process(es)${entries.map(entry => ` ${entry.sessionId}=${entry.process instanceof KeeperClaudeProcess ? (entry.process.exitCode === null ? 'keeper' : 'keeper-exited') : 'direct'}${entry.active === undefined ? '' : '(mid-turn)'}`).join('')}`)
     this.#entries.clear()
     for (const sessionId of [...this.#loops.keys()]) this.#clearLoop(sessionId)
     this.#notifyCapacityChange()
@@ -3639,6 +3643,7 @@ export class ClaudeSupervisor {
         entry.process.detach()
         this.#logger?.warn(`dsh-claude: left Claude Code for ${entry.sessionId} running in keeper ${entry.process.dir}`)
       } catch (error) {
+        keeperTrace(`${entry.sessionId}: could not be left: ${error instanceof Error ? error.message : String(error)}`)
         this.#logger?.warn(`dsh-claude: could not leave Claude Code for ${entry.sessionId} running: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
