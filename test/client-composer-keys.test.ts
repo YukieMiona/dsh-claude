@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  caretEdge, doublePress, IDLE_WALK, mergeHistory, PromptHistory, promptsOfRecords, recallStep, searchHistory,
+  caretEdge, doublePress, extendWalk, IDLE_WALK, mergeHistory, PromptHistory, promptsOfRecords, recallStep, searchHistory,
   HISTORY_SESSION_LIMIT, type HistorySessionRow,
 } from '../src/client/prompt-history.ts'
 import { REATTACHED_TURN_LABEL, SUPERVISOR_TURN_LABELS } from '../src/turn-labels.ts'
@@ -27,6 +27,17 @@ describe('prompt history rules', () => {
     const records = [userEvent('fix the bug', 1), ...[...SUPERVISOR_TURN_LABELS].map((label, index) => userEvent(label, index + 2))]
     expect(promptsOfRecords('s', records).map(prompt => prompt.text)).toEqual(['fix the bug'])
     expect(SUPERVISOR_TURN_LABELS.has(REATTACHED_TURN_LABEL)).toBe(true)
+  })
+
+  it('moves a walk from the first batch onto the filled list at the entry it shows', () => {
+    const first = recallStep(IDLE_WALK, 'up', '', ['mine'])
+    expect(recallStep(first.walk, 'up', 'mine', first.walk.entries).set).toBeUndefined()
+    const extended = extendWalk(first.walk, ['other newer', 'mine', 'older'])
+    expect(extended.index).toBe(1)
+    expect(recallStep(extended, 'up', 'mine', extended.entries).set).toBe('older')
+    expect(extendWalk(first.walk, ['mine'])).toBe(first.walk)
+    expect(extendWalk(first.walk, undefined)).toBe(first.walk)
+    expect(extendWalk(first.walk, ['a', 'b'])).toBe(first.walk)
   })
 
   it('merges newest first, the current session first on a tie, repeats folded, bounded', () => {

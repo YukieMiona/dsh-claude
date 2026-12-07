@@ -99,6 +99,16 @@ export function recallStep(walk: RecallWalk, key: 'up' | 'down', draft: string, 
   return { walk: { ...current, index, shown: text }, set: text }
 }
 
+/** A walk read from the first batch of a list that has since filled: move
+ *  it onto the fuller list, at the entry it shows, so Up goes on to the
+ *  older prompts. The walk is returned unchanged when `latest` is no longer
+ *  or does not hold the entry shown. */
+export function extendWalk(walk: RecallWalk, latest: readonly string[] | undefined): RecallWalk {
+  if (latest === undefined || latest.length <= walk.entries.length || walk.shown === undefined) return walk
+  const index = latest.indexOf(walk.shown)
+  return index < 0 ? walk : { ...walk, entries: latest, index }
+}
+
 /** Substring match, case-insensitive, order kept (newest first). */
 export function searchHistory(entries: readonly string[], query: string): string[] {
   const needle = query.trim().toLowerCase()
