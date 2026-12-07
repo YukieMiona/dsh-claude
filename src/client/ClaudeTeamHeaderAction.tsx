@@ -60,10 +60,11 @@ const TEAM_CSS = [
   '.dsh-claude-team-task-state{color:var(--dsw-alias-label-tertiary);align-items:center;gap:6px;margin-left:auto;font-size:11px;display:inline-flex;flex:none}',
   '.dsh-claude-team-task p{color:var(--dsw-alias-label-secondary);white-space:pre-wrap;margin:5px 0;font-size:12px;line-height:18px;overflow-wrap:anywhere}',
   '.dsh-claude-team-meta{line-height:20px}.dsh-claude-team-meta>span{margin-right:10px}',
+  '.dsh-claude-workflow-phase+.dsh-claude-workflow-phase{margin-top:10px}.dsh-claude-workflow-phase>.dsh-claude-team-meta{margin:0 0 4px 4px}',
 ].join('')
 
 let cssInjected = false
-function ensureCss(): void {
+export function ensureTeamCss(): void {
   if (cssInjected || typeof document === 'undefined') return
   cssInjected = true
   const element = document.createElement('style')
@@ -72,7 +73,7 @@ function ensureCss(): void {
   document.head.appendChild(element)
 }
 
-function memberDot(status: ClaudeTeamMemberStatus): StateDotState {
+export function memberDot(status: ClaudeTeamMemberStatus): StateDotState {
   switch (status) {
     case 'ended': return 'idle'
     case 'running': return 'ongoing'
@@ -111,7 +112,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, toggleTeam, teamOpen, use
   const open = useSyncExternalStore(teamOpen.subscribe, teamOpen.getSnapshot, teamOpen.getSnapshot)
   // Every hook above this line: the slot crashes on a conditional hook.
   if (!owned || (team.members.length === 0 && team.tasks.length === 0)) return null
-  ensureCss()
+  ensureTeamCss()
   const running = team.members.some(member => member.status === 'running')
   const label = t('teamTrigger')
   return (
@@ -144,7 +145,7 @@ export interface ClaudeTeamPanelProps {
  *  works and updates as the projection does. */
 export function ClaudeTeamPanel({ t, team, openTeammate }: ClaudeTeamPanelProps) {
   const [showAll, setShowAll] = useState(false)
-  ensureCss()
+  ensureTeamCss()
   const running = team.members.some(member => member.status === 'running')
   const memberCount = team.members.length + 1
   const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)

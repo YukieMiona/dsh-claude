@@ -8,7 +8,7 @@ import * as styles from './styles.ts'
 import { teammateTranscript } from './conversation-sidecar.ts'
 import { ClaudeTranscriptFlow } from './ClaudeActivityNode.tsx'
 import { ClaudeMarkdown, useClaudeMarkdownLabels } from './markdown-labels.tsx'
-import { deriveTeam, memberStatusKey } from './team.ts'
+import { deriveTeam, memberStatusKey, teamMember } from './team.ts'
 
 export interface ClaudeTeammatePanelInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
@@ -42,7 +42,7 @@ export function ClaudeTeammatePanel({ t, closeDetails, taskId, useClaudeProjecti
   const activities = useClaudeProjection(projection => projection.activities)
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? EMPTY_TASKS)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
-  const member = team.members.find(candidate => candidate.taskId === taskId)
+  const member = teamMember(team, taskId)
   const items = useMemo(
     () => member === undefined ? [] : teammateTranscript(activities, member.taskId, member.toolUseId),
     [activities, member],

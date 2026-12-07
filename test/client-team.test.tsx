@@ -70,7 +70,7 @@ describe('deriveTeam', () => {
       { ...result('w-read', 'export const a = 1', parent), turn: 4, step: 1, ordinal: 7 },
       { ...prose('Done reading.', parent), turn: 4, step: 1, ordinal: 8 },
     ]
-    const member = deriveTeam(rows, []).members.find(item => item.toolUseId === parent)
+    const member = deriveTeam(rows, []).workflowAgents.find(item => item.toolUseId === parent)
     expect(member).toMatchObject({ taskId: 'a9', name: 'a9', status: 'ended' })
     expect(teammateTranscript(rows, 'a9', parent).map(item => item.kind === 'text' ? item.text : item.tools.map(tool => [tool.toolName, tool.output]))).toEqual([
       [['Read', 'export const a = 1']],
