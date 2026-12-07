@@ -124,6 +124,7 @@ describe('managed spawner', () => {
     expect(spec?.env).toEqual({
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '1',
       HOME: '/Users/test',
       USER: process.env.USER || 'root',
       GIT_CONFIG_GLOBAL: HOST_GIT_CONFIG_GLOBAL,
