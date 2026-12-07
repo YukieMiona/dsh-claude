@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,9 @@ import { hostLogLoader } from '../src/native-tool-rows.ts'
 import { AsyncQueue } from '../src/async-queue.ts'
 import { latestClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
+import { WorkflowTranscripts } from '../src/workflow-transcripts.ts'
+import { deriveTeam } from '../src/client/team.ts'
+import { teammateTranscript } from '../src/client/conversation-sidecar.ts'
 import type { ClaudeActivityInput } from '../src/events.ts'
 import type { ClaudeRenderMode } from '../src/constants.ts'
 import {
@@ -171,6 +174,7 @@ function supervisor(
     config,
     queryFactory: create,
     sidecar,
+    workflowTranscripts: new WorkflowTranscripts(join(root, 'claude-config')),
     ...(warnings === undefined ? {} : { logger: { warn: (message: string) => { warnings.push(message) } } }),
   })
   sidecars.set(runtime, sidecar)
@@ -2384,6 +2388,49 @@ describe('Claude supervisor', () => {
     expect(task.workflow?.agents.map(agent => agent.label)).toEqual(['review:fix', 'verify:135'])
     expect(JSON.parse(task.result!)).toEqual({ confirmed: [], refuted: [1] })
     await rm(outputFile, { force: true })
+    await runtime.dispose()
+  })
+
+  it('files each Workflow agent\'s transcript under its own parent key, so it opens as a teammate', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const runDir = join(sidecarRoots.at(-1)!, 'claude-config', 'projects', '-work', 'claude-session-1', 'subagents', 'workflows', 'wf_1')
+    await mkdir(runDir, { recursive: true })
+    await writeFile(join(runDir, 'agent-a1.jsonl'), [
+      { type: 'user', agentId: 'a1', message: { role: 'user', content: 'Review the fix.' } },
+      { type: 'assistant', agentId: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'Reading the file.' }, { type: 'tool_use', id: 'w-read', name: 'Read', input: { file_path: 'src/a.ts' } }] } },
+      { type: 'user', agentId: 'a1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w-read', content: 'export const a = 1' }] } },
+    ].map(line => JSON.stringify(line)).join('\n') + '\n')
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'run the review' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push({ type: 'system', subtype: 'task_started', task_id: 'w1', tool_use_id: 'call-1', task_type: 'local_workflow', workflow_name: 'review', description: 'review', is_backgrounded: true, session_id: 'claude-session-1' } as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', workflow_progress: [
+      { type: 'workflow_agent', index: 1, label: 'review:fix', agentId: 'a1', model: 'sonnet', state: 'done' },
+      { type: 'workflow_agent', index: 2, label: 'verify:1', agentId: 'a2', state: 'running' },
+    ], session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'system', subtype: 'task_notification', task_id: 'w1', tool_use_id: 'call-1', status: 'completed', summary: 'done', session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push(result('done'))
+    await collect(output)
+    const { activities } = await projection(runtime)
+    const parent = 'workflow-agent:a1'
+    expect(activities.filter(activity => activity.parentToolUseId === parent).map(activity => [activity.kind, activity.phase, activity.toolName ?? activity.title ?? activity.text])).toEqual([
+      ['subagent', 'started', 'review:fix'],
+      ['text', 'completed', 'Reading the file.'],
+      ['subagent', 'started', 'Read'],
+      ['subagent', 'completed', 'Tool completed'],
+      ['subagent', 'completed', 'review:fix'],
+    ])
+    const team = deriveTeam(activities, [])
+    expect(team.members.filter(member => member.role === 'teammate').map(member => [member.name, member.status, member.toolUseId])).toEqual([
+      ['review:fix', 'completed', parent],
+      ['verify:1', 'completed', 'workflow-agent:a2'],
+    ])
+    expect(teammateTranscript(activities, 'a1', parent).map(item => item.kind === 'text' ? item.text : item.tools.map(tool => [tool.toolName, tool.output]))).toEqual([
+      'Reading the file.',
+      [['Read', 'export const a = 1']],
+    ])
     await runtime.dispose()
   })
 

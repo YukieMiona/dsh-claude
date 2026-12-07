@@ -31,9 +31,12 @@ import {
   type ClaudeTaskInfo,
   type ClaudeUsage,
   MAX_WORKFLOW_RESULT_CHARS,
+  workflowAgentParent,
   workflowLogLines,
   workflowProgressLine,
+  type ClaudeWorkflowAgent,
 } from './events.ts'
+import { WorkflowTranscripts } from './workflow-transcripts.ts'
 import { createAutoModeEscalation, createPermissionBridge } from './permission.ts'
 import { PlanFeedbackGate } from './plan-feedback.ts'
 import { createUserQuestionBridge } from './user-question.ts'
@@ -393,6 +396,12 @@ interface SupervisorEntry {
   claudeSessionId: string | undefined
   active: ActiveTurn | undefined
   idleTimer: ReturnType<typeof setTimeout> | undefined
+  /** Reads the transcripts of running Workflow agents (#readWorkflowAgents). */
+  workflowPoll?: ReturnType<typeof setInterval> | undefined
+  /** The reads in order; the last one settles when all are done. */
+  workflowReading?: Promise<void>
+  /** Workflow agents whose rows were started or ended, by agent id. */
+  workflowAgents?: Map<string, 'started' | 'ended'>
   /** Whether the message stream has emitted system/init for session binding. */
   initialized: boolean
   expectedResume: string | undefined
@@ -546,6 +555,15 @@ function sdkUserMessage(prompt: SDKUserMessage['message']['content'], uuid: Retu
  *  which stopped work that had only been waiting on a check: the model
  *  reported, then sat on unshipped changes until the user wrote again. */
 const TASK_ACTIVITY_LABEL_CHARS = 400
+/** How often a running Workflow's agent transcripts are read. */
+const WORKFLOW_POLL_MS = 2_000
+
+/** How a Workflow agent ended, from the CLI's state word; undefined while it runs. */
+function workflowAgentEnd(state: string): 'completed' | 'failed' | undefined {
+  if (state === 'done' || state === 'completed' || state === 'succeeded') return 'completed'
+  if (['failed', 'error', 'crashed', 'refused', 'killed', 'stopped', 'cancelled'].includes(state)) return 'failed'
+  return undefined
+}
 const TASK_ACTIVITY_DETAIL_CHARS = 2_000
 
 /** A task record as it is stored: its label kept short, and the raw SDK frame
@@ -730,6 +748,7 @@ export class ClaudeSupervisor {
    *  is what makes it findable afterwards. */
   readonly #logger: { warn(message: string): void } | undefined
   readonly #hostJobs: ClaudeHostJobs | undefined
+  readonly #workflowTranscripts: WorkflowTranscripts
   readonly #resolveAgent: (sessionId: string) => Agent | undefined
   readonly #hostStopping: () => boolean
   readonly #saveLoop: ((sessionId: string, loop: SavedLoop | undefined) => void) | undefined
@@ -772,6 +791,7 @@ export class ClaudeSupervisor {
     logger?: { warn(message: string): void }
     /** Mirror of detached tasks into the Host's background-job list. */
     hostJobs?: ClaudeHostJobs
+    workflowTranscripts?: WorkflowTranscripts
     /** Resolve an agent across sessions, decoupled from single-process lifecycles. */
     resolveAgent?: (sessionId: string) => Agent | undefined
     /** Whether the Host itself is shutting down or unloading this plugin.
@@ -802,6 +822,7 @@ export class ClaudeSupervisor {
     this.#permissionSelector = dependencies.permissionSelector ?? (async () => 'plugin')
     this.#logger = dependencies.logger
     this.#hostJobs = dependencies.hostJobs
+    this.#workflowTranscripts = dependencies.workflowTranscripts ?? new WorkflowTranscripts()
     this.#resolveAgent = dependencies.resolveAgent ?? (() => undefined)
     this.#hostStopping = dependencies.hostStopping ?? (() => false)
     this.#saveLoop = dependencies.saveLoop
@@ -2802,6 +2823,10 @@ export class ClaudeSupervisor {
     if (next.result !== undefined && previous?.result === undefined) this.#hostJobs?.log(entry.sessionId, taskId, ['', next.result])
     entry.tasks.set(taskId, next)
     const settled = next.status !== 'running'
+    if (next.taskType === 'local_workflow') {
+      if (settled) await this.#readWorkflowAgents(entry)
+      else this.#watchWorkflowAgents(entry)
+    }
     if (next.status !== 'running') {
       // `task_updated` brings the status a moment before the notification
       // that names the output file (seen live 2026-12-05): wait for it.
@@ -2819,6 +2844,103 @@ export class ClaudeSupervisor {
     }
     await this.#scheduleTasksSnapshot(entry, settled)
     if (settled) await this.#continueAfterTasks(entry)
+  }
+
+  #watchWorkflowAgents(entry: SupervisorEntry): void {
+    if (entry.workflowPoll !== undefined) return
+    entry.workflowPoll = setInterval(() => { void this.#readWorkflowAgents(entry) }, WORKFLOW_POLL_MS)
+    entry.workflowPoll.unref?.()
+  }
+
+  /** Copy what Workflow agents did since the last read into the activity log,
+   *  under one parent key per agent, so each opens as a teammate. The CLI
+   *  streams none of it (see workflow-transcripts.ts). Reads run one at a time;
+   *  the returned promise settles when this one is done. */
+  #readWorkflowAgents(entry: SupervisorEntry): Promise<void> {
+    const next = (entry.workflowReading ?? Promise.resolve())
+      .then(() => this.#readWorkflowAgentsOnce(entry))
+      .catch((error: unknown) => { this.#logger?.warn(`dsh-claude: could not read workflow agent transcripts: ${String(error)}`) })
+    entry.workflowReading = next
+    return next
+  }
+
+  async #readWorkflowAgentsOnce(entry: SupervisorEntry): Promise<void> {
+    const workflows = [...entry.tasks.values()].filter(task => task.taskType === 'local_workflow')
+    if (!workflows.some(task => task.status === 'running') && entry.workflowPoll !== undefined) {
+      clearInterval(entry.workflowPoll)
+      entry.workflowPoll = undefined
+    }
+    // Rows belong to a turn; with none open there is nowhere to put them.
+    const active = entry.active
+    if (active === undefined || entry.claudeSessionId === undefined) return
+    const marks = entry.workflowAgents ??= new Map()
+    const agents = workflows.flatMap(task => (task.workflow?.agents ?? [])
+      .filter((agent): agent is ClaudeWorkflowAgent & { agentId: string } => agent.agentId !== undefined && marks.get(agent.agentId) !== 'ended')
+      .map(agent => ({ agent, taskStatus: task.status })))
+    if (agents.length === 0) return
+    const lines = await this.#workflowTranscripts.read(entry.claudeSessionId, agents.map(({ agent }) => agent.agentId))
+    for (const { agent, taskStatus } of agents) {
+      const parentToolUseId = workflowAgentParent(agent.agentId)
+      if (!marks.has(agent.agentId)) {
+        marks.set(agent.agentId, 'started')
+        await this.#appendActivity(active, {
+          kind: 'subagent',
+          phase: 'started',
+          parentToolUseId,
+          taskId: agent.agentId,
+          title: agent.label,
+          ...(agent.model === undefined ? {} : { summary: agent.model }),
+        })
+      }
+      for (const line of lines.get(agent.agentId) ?? []) {
+        if (line === null || typeof line !== 'object') continue
+        const record = line as Record<string, unknown>
+        if (record.type !== 'assistant' && record.type !== 'user') continue
+        for (const message of normalizeSdkMessage({ ...record, parent_tool_use_id: parentToolUseId } as unknown as SDKMessage)) {
+          await this.#appendWorkflowAgentMessage(active, message)
+        }
+      }
+      const ended = workflowAgentEnd(agent.state) ?? (taskStatus === 'running' ? undefined : taskStatus === 'completed' ? 'completed' : 'failed')
+      if (ended !== undefined) {
+        marks.set(agent.agentId, 'ended')
+        this.#workflowTranscripts.forget([agent.agentId])
+        await this.#appendActivity(active, {
+          kind: 'subagent',
+          phase: ended,
+          parentToolUseId,
+          taskId: agent.agentId,
+          title: agent.label,
+          ...(ended === 'failed' ? { isError: true } : {}),
+        })
+      }
+    }
+  }
+
+  async #appendWorkflowAgentMessage(active: ActiveTurn, message: NormalizedSdkMessage): Promise<void> {
+    if (message.kind === 'assistant-text' && message.parentToolUseId !== undefined) {
+      await this.#appendActivity(active, { kind: 'text', phase: 'completed', parentToolUseId: message.parentToolUseId, text: message.text })
+    } else if (message.kind === 'tool-call' && message.parentToolUseId !== undefined) {
+      await this.#appendActivity(active, {
+        kind: 'subagent',
+        phase: 'started',
+        toolUseId: message.toolUseId,
+        parentToolUseId: message.parentToolUseId,
+        toolName: message.toolName,
+        title: message.toolName,
+        summary: `Subagent called ${message.toolName}`,
+        detail: message.input,
+      })
+    } else if (message.kind === 'tool-result' && message.parentToolUseId !== undefined) {
+      await this.#appendActivity(active, {
+        kind: 'subagent',
+        phase: message.isError ? 'failed' : 'completed',
+        toolUseId: message.toolUseId,
+        parentToolUseId: message.parentToolUseId,
+        title: message.isError ? 'Tool failed' : 'Tool completed',
+        detail: message.output,
+        isError: message.isError,
+      })
+    }
   }
 
   /** Fold the background-task level signal into the board (REPLACE semantics
@@ -3626,6 +3748,7 @@ export class ClaudeSupervisor {
       }
     }
     if (entry.idleTimer !== undefined) clearTimeout(entry.idleTimer)
+    if (entry.workflowPoll !== undefined) clearInterval(entry.workflowPoll)
     entry.releasePump?.()
     // A Host that unloads leaves a keeper's Claude running, with a record the
     // next Host adopts (keeper plan, step 3). Any other end still ends Claude.

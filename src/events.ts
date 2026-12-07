@@ -302,6 +302,22 @@ export interface ClaudeWorkflowAgent {
   readonly lastToolName?: string
   readonly tokens?: number
   readonly toolCalls?: number
+  /** The CLI's id for the agent; names its transcript file. */
+  readonly agentId?: string
+}
+
+/** The parent call id the plugin gives a Workflow agent's rows. The CLI
+ *  streams nothing of a workflow agent's own work; the plugin reads it from
+ *  the agent's transcript and files it under this key, which no real call
+ *  has, so the teammate tab reads it the way it reads an Agent call's rows. */
+export const WORKFLOW_AGENT_PARENT_PREFIX = 'workflow-agent:'
+
+export function workflowAgentParent(agentId: string): string {
+  return `${WORKFLOW_AGENT_PARENT_PREFIX}${agentId}`
+}
+
+export function isWorkflowAgentParent(parentToolUseId: string | undefined): boolean {
+  return parentToolUseId?.startsWith(WORKFLOW_AGENT_PARENT_PREFIX) === true
 }
 
 /** A Workflow run's phases and agents. Each CLI progress message carries the
@@ -389,6 +405,7 @@ export function workflowProgressOf(value: unknown): ClaudeWorkflowProgress | und
       const lastToolName = shortText(entry.lastToolName, 64)
       const tokens = finiteCount(entry.tokens)
       const toolCalls = finiteCount(entry.toolCalls)
+      const agentId = shortText(entry.agentId, 64)
       agents.push({
         index,
         label: shortText(entry.label, MAX_WORKFLOW_LABEL_CHARS) ?? `agent ${String(index)}`,
@@ -398,6 +415,7 @@ export function workflowProgressOf(value: unknown): ClaudeWorkflowProgress | und
         ...(lastToolName === undefined ? {} : { lastToolName }),
         ...(tokens === undefined ? {} : { tokens }),
         ...(toolCalls === undefined ? {} : { toolCalls }),
+        ...(agentId === undefined ? {} : { agentId }),
       })
     }
   }

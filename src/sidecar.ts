@@ -17,6 +17,7 @@ import {
   type ClaudeSessionBoundEvent,
   type ClaudeTaskInfo,
   type ClaudeTasksEvent,
+  isWorkflowAgentParent,
 } from './events.ts'
 import { CLAUDE_ACTIVITY_EVENT, CLAUDE_PROGRESS_SUBTYPES, CLAUDE_UNKNOWN_MESSAGE_PREFIX, SDK_VERSION, claudeStatusTitle, type ClaudeRenderMode } from './constants.ts'
 import {
@@ -312,7 +313,9 @@ export function trimActivities(sorted: readonly ClaudeActivityEvent[]): ClaudeAc
   const drop = new Set<ClaudeActivityEvent>()
   const tiers: ((item: ClaudeActivityEvent) => boolean)[] = [
     item => item.kind === 'status',
-    item => item.kind === 'subagent' && item.parentToolUseId !== undefined,
+    // A Workflow agent's start and end rows stay: the team lists it by them.
+    item => item.kind === 'subagent' && item.parentToolUseId !== undefined
+      && !(isWorkflowAgentParent(item.parentToolUseId) && item.toolUseId === undefined),
   ]
   for (const tier of tiers) {
     for (const item of sorted) {

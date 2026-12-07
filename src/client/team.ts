@@ -9,7 +9,7 @@
  * carries the spawning call id and the activity log every call's input, so
  * roster, board, and mailbox are derived here without a server-side projection.
  */
-import type { ClaudeActivityEvent, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeTaskUsage } from '../events.ts'
+import { isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeTaskUsage } from '../events.ts'
 import { createdTaskId } from '../todo-bridge.ts'
 
 export const TEAMMATE_TASK_TYPE = 'in_process_teammate'
@@ -117,6 +117,47 @@ interface SpawnRecord {
   lastActive: number
 }
 
+/** The agents of Workflow runs. The plugin writes a start and an end row for
+ *  each under its own parent key, and its work under the same key (see
+ *  workflow-transcripts.ts); a running run's progress list gives the live
+ *  state. */
+function workflowMembers(
+  ordered: readonly ClaudeActivityEvent[],
+  at: (activity: ClaudeActivityEvent) => number,
+  tasks: readonly ClaudeTaskInfo[],
+): ClaudeTeamMember[] {
+  const found = new Map<string, ClaudeTeamMember>()
+  for (const activity of ordered) {
+    const parent = activity.parentToolUseId
+    if (parent === undefined || !isWorkflowAgentParent(parent)) continue
+    const lifecycle = activity.kind === 'subagent' && activity.toolUseId === undefined && activity.taskId !== undefined
+    let member = found.get(parent)
+    if (member === undefined) {
+      if (!lifecycle || activity.phase !== 'started') continue
+      const label = activity.title ?? activity.taskId!
+      member = { taskId: activity.taskId!, name: label, role: 'teammate', status: 'running', description: label, toolUseId: parent }
+      found.set(parent, member)
+    }
+    member.lastActive = at(activity)
+    if (lifecycle && (activity.phase === 'completed' || activity.phase === 'failed')) member.status = activity.phase
+    else if (activity.toolName !== undefined && activity.phase === 'started') member.lastToolName = activity.toolName
+  }
+  // A run that still works says how far each agent is. Without one, an agent
+  // with no end row ended with the process that ran it.
+  const live = new Map<string, string>()
+  for (const task of tasks) {
+    if (task.status !== 'running') continue
+    for (const agent of task.workflow?.agents ?? []) if (agent.agentId !== undefined) live.set(agent.agentId, agent.state)
+  }
+  for (const member of found.values()) {
+    if (member.status !== 'running') continue
+    const state = live.get(member.taskId)
+    if (state === undefined) member.status = 'ended'
+    else if (state === 'done') member.status = 'completed'
+  }
+  return [...found.values()]
+}
+
 /** Fold the sidecar into the team.
  *
  *  The roster comes from the Agent calls in the activity log. The task board
@@ -203,10 +244,11 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
   const boardByTask = new Map(tasks.map(task => [task.taskId, task] as const))
   const matchedTasks = new Set<string>()
   const teammates = tasks.filter(task => task.taskType === TEAMMATE_TASK_TYPE || task.taskType === SUBAGENT_TASK_TYPE)
-  if (spawns.size === 0 && teammates.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
+  const workflowAgents = workflowMembers(ordered, at, tasks)
+  if (spawns.size === 0 && teammates.length === 0 && workflowAgents.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
     return EMPTY_TEAM
   }
-  const members: ClaudeTeamMember[] = []
+  const members: ClaudeTeamMember[] = [...workflowAgents]
   for (const [toolUseId, spawn] of spawns) {
     const task = boardByCall.get(toolUseId) ?? (spawn.taskId === undefined ? undefined : boardByTask.get(spawn.taskId))
     if (task !== undefined) matchedTasks.add(task.taskId)
