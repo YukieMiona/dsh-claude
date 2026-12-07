@@ -6,7 +6,7 @@ import type { ClaudeClientProjection } from './projection.ts'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { ClaudeTurnUsage, ensureActivityCss } from './ClaudeActivityNode.tsx'
 import { panelRepositories } from './ClaudeDiffPanel.tsx'
-import { latestTurnUsage, selectClaudeTurn, turnChanges, type ClaudeTurnChanges } from './conversation-sidecar.ts'
+import { latestTurnUsage, selectClaudeTurn, turnChangesKey, type ClaudeTurnChanges } from './conversation-sidecar.ts'
 import { closingLine, closingReason } from './working-line.ts'
 
 export interface ClaudeActivityTailInjected {
@@ -24,16 +24,15 @@ export interface ClaudeActivityTailProps extends ClaudeActivityTailInjected, Pic
 export function ClaudeActivityTail({ turn, useClaudeProjection, t, openDiff }: ClaudeActivityTailProps) {
   const matched = selectClaudeTurn({ turn })
   const usage = useClaudeProjection(value => matched === null ? undefined : latestTurnUsage(value.activities, matched.turn))
-  // Selected whole and folded here: a selector that builds a fresh object per
-  // snapshot would defeat the hook's equality check.
-  const activities = useClaudeProjection(value => value.activities)
+  // A string, so the tail re-renders only when this turn's changes do.
+  const changesKey = useClaudeProjection(value => matched === null || turn.end === undefined ? '' : turnChangesKey(value.activities, matched.turn))
   const repository = useClaudeProjection(value => value.repository)
   const repositories = useClaudeProjection(value => value.repositories)
   const finished = turn.end !== undefined
   const turnNumber = matched?.turn
   const changes = useMemo(
-    () => turnNumber === undefined || !finished ? undefined : turnChanges(activities, turnNumber),
-    [activities, finished, turnNumber],
+    () => turnNumber === undefined || !finished || changesKey === '' ? undefined : JSON.parse(changesKey) as ClaudeTurnChanges,
+    [changesKey, finished, turnNumber],
   )
   if (matched === null) return null
   const closing = turnClosing(turn, t)
@@ -66,7 +65,7 @@ function TurnChangesCard({ changes, t, onOpen }: {
   const count = changes.paths.length
   const listed = changes.paths.slice(0, LISTED_FILES)
   return (
-    <button type="button" className="dsh-claude-turn-changes" onClick={onOpen}>
+    <button type="button" className="dsh-claude-turn-changes" title={t('turnChangesOpen')} onClick={onOpen}>
       <span>
         {t(count === 1 ? 'turnChangesFile' : 'turnChangesFiles', { count })}
         {' · '}

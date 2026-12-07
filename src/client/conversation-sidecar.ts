@@ -614,11 +614,17 @@ export function turnChanges(activities: readonly ClaudeActivityEvent[], turn: nu
   const failed = new Set<string>()
   for (const activity of activities) {
     if (activity.turn !== turn || activity.toolUseId === undefined) continue
+    // A subagent's calls keep only a short input; the lead's edits are the card.
+    if (activity.parentToolUseId !== undefined) continue
     if (activity.kind === 'tool-call' && activity.toolName !== undefined) calls.set(activity.toolUseId, activity)
     else if (activity.kind === 'tool-result') {
       settled.add(activity.toolUseId)
       if (activity.isError === true || activity.phase === 'failed') failed.add(activity.toolUseId)
-    } else if (activity.kind === 'permission') failed.add(activity.toolUseId)
+    } else if (activity.kind === 'permission' && (activity.phase === 'denied' || activity.phase === 'failed' || activity.isError === true || activity.phase === undefined)) {
+      // An approval request ('started') and its approval ('completed') leave
+      // the call to run; only a refusal keeps it from changing anything.
+      failed.add(activity.toolUseId)
+    }
   }
   const paths: string[] = []
   let additions = 0
@@ -640,6 +646,26 @@ export function turnChanges(activities: readonly ClaudeActivityEvent[], turn: nu
     }
   }
   return paths.length === 0 ? undefined : { paths, additions, deletions }
+}
+
+const turnChangesCache = new WeakMap<readonly ClaudeActivityEvent[], Map<number, string>>()
+
+/** The card's summary of `turn` as a string ('' when it changed nothing),
+ *  so a turn tail that selects it re-renders only when it changes. Every
+ *  turn of one activities array is worked out once, not once per tail. */
+export function turnChangesKey(activities: readonly ClaudeActivityEvent[], turn: number): string {
+  let byTurn = turnChangesCache.get(activities)
+  if (byTurn === undefined) {
+    byTurn = new Map()
+    turnChangesCache.set(activities, byTurn)
+  }
+  let key = byTurn.get(turn)
+  if (key === undefined) {
+    const changes = turnChanges(activities, turn)
+    key = changes === undefined ? '' : JSON.stringify(changes)
+    byTurn.set(turn, key)
+  }
+  return key
 }
 
 /** Fold one step's shared ordinal stream into Claude Code-style prose and tool groups. */

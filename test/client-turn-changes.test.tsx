@@ -6,7 +6,7 @@ import type { ClaudeActivityEvent } from '../src/events.ts'
 import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 import type { ClaudeClientProjection } from '../src/client/projection.ts'
 import { ClaudeActivityTail, changesRoot } from '../src/client/ClaudeActivityTail.tsx'
-import { turnChanges } from '../src/client/conversation-sidecar.ts'
+import { turnChanges, turnChangesKey } from '../src/client/conversation-sidecar.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -138,5 +138,28 @@ describe('changesRoot', () => {
     expect(changesRoot(['/w/linked/a.ts', '/w/linked/b.ts', '/w/c.ts'], repositories)).toBe('/w/linked')
     expect(changesRoot(['/elsewhere/a.ts'], repositories)).toBeUndefined()
     expect(changesRoot(['/w/linkedx/a.ts'], repositories)).toBe('/w')
+  })
+
+  it('counts an edit that was asked about and approved, and leaves out a subagent\'s edits', () => {
+    const at = (ordinal: number, fields: Record<string, unknown>) => ({ turn: 7, step: 1, ordinal, ...fields }) as never
+    const changes = turnChanges([
+      at(1, { kind: 'tool-call', toolUseId: 'e1', toolName: 'Edit', detail: JSON.stringify({ file_path: '/repo/a.ts', old_string: 'x', new_string: 'y' }) }),
+      at(2, { kind: 'permission', phase: 'started', toolUseId: 'e1' }),
+      at(3, { kind: 'permission', phase: 'completed', toolUseId: 'e1' }),
+      at(4, { kind: 'tool-result', phase: 'completed', toolUseId: 'e1' }),
+      at(5, { kind: 'subagent', toolUseId: 's1', parentToolUseId: 'agent', toolName: 'Edit', detail: JSON.stringify({ file_path: '/repo/sub.ts', old_string: 'x', new_string: 'y' }) }),
+      at(6, { kind: 'tool-call', toolUseId: 'e2', toolName: 'Edit', parentToolUseId: 'agent', detail: JSON.stringify({ file_path: '/repo/sub2.ts', old_string: 'x', new_string: 'y' }) }),
+      at(7, { kind: 'tool-result', phase: 'completed', toolUseId: 'e2', parentToolUseId: 'agent' }),
+      at(8, { kind: 'tool-call', toolUseId: 'e3', toolName: 'Edit', detail: JSON.stringify({ file_path: '/repo/denied.ts', old_string: 'x', new_string: 'y' }) }),
+      at(9, { kind: 'permission', phase: 'denied', toolUseId: 'e3' }),
+      at(10, { kind: 'tool-result', phase: 'failed', isError: true, toolUseId: 'e3' }),
+    ], 7)
+    expect(changes?.paths).toEqual(['/repo/a.ts'])
+  })
+
+  it('keeps one summary string per activities array, so tails re-render only on change', () => {
+    const list = [] as never[]
+    expect(turnChangesKey(list, 1)).toBe('')
+    expect(turnChangesKey(list, 1)).toBe(turnChangesKey(list, 1))
   })
 })
