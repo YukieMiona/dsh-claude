@@ -553,7 +553,8 @@ describe('Claude Code model catalog', () => {
     // something else: `sonnet` is the latest Sonnet, so an older concrete
     // Sonnet keeps its own spelling rather than hijacking a persisted `sonnet`.
     expect((await adapter.listModels('claude')).map(model => model.id)).toEqual([
-      'fable[1m]', 'claude-3-5-sonnet-20241022', 'default', 'opus[1m]', 'opus', 'fable', 'sonnet', 'haiku',
+      // One family's rows stand together (familyOrder).
+      'fable[1m]', 'fable', 'claude-3-5-sonnet-20241022', 'sonnet', 'default', 'opus[1m]', 'opus', 'haiku',
     ])
     expect(claudeModelValue('fable[1m]')).toBe('claude-fable-5-1[1m]')
     expect(claudeModelValue('sonnet')).toBe('sonnet')

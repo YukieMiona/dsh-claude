@@ -299,9 +299,25 @@ export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
   // The CLI labels `fable` and `fable[1m]` both "Fable". Say what differs, the
   // way it labels `opus[1m]` itself; only a clash left after that shows the id.
   const first = count(rows)
-  const widened = rows.map(row => (first.get(row.name) ?? 0) > 1 && WIDE_ROUTE.test(row.id) ? { ...row, name: `${row.name} (1M context)` } : row)
+  const widened = familyOrder(rows).map(row => (first.get(row.name) ?? 0) > 1 && WIDE_ROUTE.test(row.id) ? { ...row, name: `${row.name} (1M context)` } : row)
   const second = count(widened)
   return widened.map(row => (second.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
+}
+
+/** Rows of one model family next to each other, in the order they came,
+ *  families in the order they first appear. The CLI lists
+ *  its own picker rows and the seed adds the aliases it left out at the end,
+ *  so `Opus (1M context)` stood apart from `Opus` (2026-12-07). Gateway rows
+ *  are families of their own and keep their place. */
+export function familyOrder<T extends { readonly value: string; readonly upstream?: unknown }>(rows: readonly T[]): T[] {
+  const family = (row: T): string => row.upstream !== undefined ? `gateway:${row.value}` : claudeModelAlias(row.value).replace(WIDE_ROUTE, '')
+  const firstSeen = new Map<string, number>()
+  rows.forEach((row, index) => { if (!firstSeen.has(family(row))) firstSeen.set(family(row), index) })
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => firstSeen.get(family(left.row))! - firstSeen.get(family(right.row))!
+      || left.index - right.index)
+    .map(item => item.row)
 }
 
 /** The name a row of Claude Code's own route shows in the model picker:

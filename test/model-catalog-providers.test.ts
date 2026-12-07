@@ -6,6 +6,7 @@ import {
   claudeLineupProviders,
   claudeModelUpstream,
   claudeModelsOf,
+  familyOrder,
   claudeProviderName,
   claudeProviderRoutes,
   latestClaudeModels,
@@ -91,7 +92,8 @@ describe('provider routes of a lineup', () => {
     syncClaudeProviderRoutes({ replace }, () => undefined)
     expect(replace).not.toHaveBeenCalled()
     expect(claudeProviderRoutes()).toEqual(['claude'])
-    expect(claudeModelsOf('claude').map(model => model.id)).toEqual(latestClaudeModels().map(model => model.id))
+    // The same rows, one family's rows together.
+    expect(claudeModelsOf('claude').map(model => model.id)).toEqual(familyOrder(latestClaudeModels()).map(model => model.id))
   })
 
   it('asks for one route per upstream, in lineup order', () => {
@@ -113,7 +115,7 @@ describe('provider routes of a lineup', () => {
       'claude:codex': 'Claude Code · ChatGPT',
     })
     expect(claudeModelsOf('claude').map(model => model.id)).toEqual([
-      'default', 'opus', 'claude/claude-opus-5-5[1m]', 'claude-haiku-5-5', 'opus[1m]', 'fable', 'sonnet', 'haiku',
+      'default', 'opus', 'opus[1m]', 'claude/claude-opus-5-5[1m]', 'claude-haiku-5-5', 'haiku', 'fable', 'sonnet',
     ])
     expect(claudeModelsOf('claude:opencode-go').map(model => [model.id, model.name])).toEqual([
       ['opencode-go/step-5[1m]', 'Step 5'],
