@@ -7,7 +7,7 @@ import {
   desktopNoticesOn,
   markTitle,
   noticeTitle,
-  watchOpenRequests,
+  openWhenReady, watchOpenRequests,
   watchSessionNotices,
   type NoticeEnvironment,
   type NoticeStatusRow,
@@ -326,5 +326,58 @@ describe('watchOpenRequests', () => {
     expect(open).toHaveBeenCalledTimes(1)
     expect(open).toHaveBeenCalledWith('s2')
     stop()
+  })
+})
+
+describe('open request wait', () => {
+  function fakeList(initial: { byId: Record<string, unknown>; phase?: string }) {
+    let snapshot = initial
+    const listeners = new Set<() => void>()
+    return {
+      list: { getSnapshot: () => snapshot, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } } },
+      set(next: typeof snapshot) { snapshot = next; for (const listener of [...listeners]) listener() },
+      listeners,
+    }
+  }
+
+  it('waits past 15 s for the list to fill, then opens the session', () => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakeList({ byId: {}, phase: 'pending' })
+      const open = vi.fn()
+      const warn = vi.fn()
+      openWhenReady(fake.list, 's1', open, warn, 120_000)
+      vi.advanceTimersByTime(33_000)
+      expect(open).not.toHaveBeenCalled()
+      fake.set({ byId: { s1: {} }, phase: 'ready' })
+      expect(open).toHaveBeenCalledWith('s1')
+      expect(warn).not.toHaveBeenCalled()
+      expect(fake.listeners.size).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens at once when listed, warns once when the ready list lacks it, and gives up after the bound', () => {
+    vi.useFakeTimers()
+    try {
+      const open = vi.fn()
+      const settled = vi.fn()
+      openWhenReady(fakeList({ byId: { s1: {} }, phase: 'ready' }).list, 's1', open, vi.fn(), 120_000, settled)
+      expect(open).toHaveBeenCalledWith('s1')
+      expect(settled).toHaveBeenCalledTimes(1)
+      const warn = vi.fn()
+      const missing = fakeList({ byId: {}, phase: 'pending' })
+      openWhenReady(missing.list, 'gone', open, warn, 120_000)
+      missing.set({ byId: {}, phase: 'ready' })
+      expect(warn).toHaveBeenCalledTimes(1)
+      const late = vi.fn()
+      openWhenReady(fakeList({ byId: {}, phase: 'pending' }).list, 's2', open, late, 120_000)
+      vi.advanceTimersByTime(120_000)
+      expect(late).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

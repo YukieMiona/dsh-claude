@@ -56,7 +56,7 @@ import { assignJiraTicket, ticketContext, ticketPrompt } from './jira-api.ts'
 import { en, zh, type ClaudeCodeSettingsKey } from './locales.ts'
 import { mainSessionId } from './main-session.ts'
 import type { SessionNoticeEvent } from '../notices/contract.ts'
-import { browserNoticeEnvironment, watchOpenRequests, watchSessionNotices, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
+import { browserNoticeEnvironment, openWhenReady, watchOpenRequests, watchSessionNotices, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
 import { releaseAfterSubmission, retainForHandoff } from './session-handoff.ts'
 import { createOverlayChannel } from './ClaudePromptList.tsx'
 import { ClaudeHistorySearch } from './ClaudeHistorySearch.tsx'
@@ -128,6 +128,9 @@ const NOTICE_LABELS: Readonly<Record<SessionNoticeEvent, ClaudeCodeSettingsKey>>
   permission: 'noticePermission',
   question: 'noticeQuestion',
 }
+
+/** How long a `?dshc-open` request waits for the session list to be ready. */
+export const OPEN_REQUEST_WAIT_MS = 120_000
 
 export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'remote.session', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
 
@@ -222,28 +225,25 @@ export function apply(ctx: Context): void {
     }), 'dsh-claude: session notices')
   })
   if (typeof window !== 'undefined') {
-    // At page load the session list is still filling: opening a session it
-    // does not hold yet fails, so a request waits (at most 15 s) for its row.
+    // At page load the session list is still filling, and after a restart
+    // it fills only once the connection is up (about 33 s on this Host,
+    // measured 2026-12-06). A request waits for the list to be ready, not for
+    // a fixed time: a 15 s cap gave up first, and the Host's own restore then
+    // showed the previous tab. 120 s bounds a Host that never gets ready.
     const pendingOpens = new Set<() => void>()
     const openWhenListed = (id: string): void => {
-      const listed = (): boolean => sessions?.list.getSnapshot().byId[id as SessionId] !== undefined
-      if (sessions === undefined || listed()) {
+      if (sessions === undefined) {
         openSession(id as SessionId)
         return
       }
-      let stop = (): void => {}
-      const unsubscribe = sessions.list.subscribe(() => {
-        if (!listed()) return
-        stop()
-        openSession(id as SessionId)
+      // Declared first: a listed session settles inside openWhenReady.
+      let stop: (() => void) | undefined
+      let settled = false
+      stop = openWhenReady(sessions.list, id, ready => { openSession(ready as SessionId) }, message => { console.warn(`dsh-claude: ${message}`) }, OPEN_REQUEST_WAIT_MS, () => {
+        settled = true
+        if (stop !== undefined) pendingOpens.delete(stop)
       })
-      const timer = setTimeout(() => { stop() }, 15_000)
-      stop = () => {
-        unsubscribe()
-        clearTimeout(timer)
-        pendingOpens.delete(stop)
-      }
-      pendingOpens.add(stop)
+      if (!settled) pendingOpens.add(stop)
     }
     ctx.effect(() => () => { for (const stop of [...pendingOpens]) stop() }, 'dsh-claude: pending session opens')
     ctx.effect(() => watchOpenRequests(
