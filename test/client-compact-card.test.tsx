@@ -44,6 +44,10 @@ describe('compact card rules', () => {
     expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] .dsh-claude-panel-compact{display:none!important}')
   })
 
+  it('hides the empty answer blocks a settled live block leaves, in Claude sessions only', () => {
+    expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] [data-chat-flow-kind="assistant-step"] [data-text-interaction-source]:empty{display:none!important}')
+  })
+
   it('hides claude-style\'s empty context card in Claude sessions only', () => {
     expect(HOST_CHROME_CSS).toContain('body[data-dsh-claude-session] [data-session-panel-section="claude-style-context"]{display:none!important}')
   })
