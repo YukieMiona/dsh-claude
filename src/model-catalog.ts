@@ -304,6 +304,14 @@ export function claudeModelsOf(provider: string): readonly ClaudeModelRow[] {
   return widened.map(row => (second.get(row.name) ?? 0) > 1 ? { ...row, name: `${row.name} (${row.id})` } : row)
 }
 
+/** The name a row of Claude Code's own route shows in the model picker:
+ *  `Claude Opus (1M context)`, not `Opus (1M context)`. dsh-claude-style
+ *  draws the vendor mark and the family line for names or ids that say
+ *  "claude"; the CLI's aliases (opus, sonnet, default) say neither. */
+export function claudeBrandedName(name: string): string {
+  return /claude/iu.test(name) ? name : `Claude ${name}`
+}
+
 /** The lineup to advertise: whatever the CLI last reported, else the seed. */
 /** Whether the catalog is the CLI's reported lineup rather than the seed. */
 export function claudeLineupKnown(): boolean {

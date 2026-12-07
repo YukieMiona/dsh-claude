@@ -13,10 +13,10 @@ import {
 import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { CLAUDE_CODE_PRESET_ID, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
+import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
 import type { ClaudeSupervisor, ClaudeThinkingMode } from './supervisor.ts'
 import type { ClaudeUsage } from './events.ts'
-import { claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
+import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 
@@ -330,7 +330,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     return claudeModelsOf(provider).map(model => ({
       provider,
       id: model.id,
-      name: model.name,
+      // Gateway rows listed here keep their own vendor's name.
+      name: provider === CLAUDE_CODE_PROVIDER && model.upstream === undefined ? claudeBrandedName(model.name) : model.name,
       description: model.description,
       inputModalities: ['text', 'image'],
     }))
