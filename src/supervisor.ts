@@ -569,6 +569,22 @@ function workflowRowKey(activity: Pick<ClaudeActivityInput, 'kind' | 'phase' | '
   return `${activity.parentToolUseId ?? ''}|${activity.toolName === undefined ? 'result' : 'call'}|${activity.toolUseId}`
 }
 
+/** The task a Workflow agent was given: the first user message of its
+ *  transcript, after the CLI's preface ("... The computed task text
+ *  follows:"), whose lines the CLI indents by two spaces. */
+function workflowAgentPrompt(lines: readonly unknown[] | undefined): string | undefined {
+  for (const line of lines ?? []) {
+    if (line === null || typeof line !== 'object') continue
+    const record = line as { type?: unknown; message?: { content?: unknown } }
+    if (record.type !== 'user' || typeof record.message?.content !== 'string') continue
+    const text = record.message.content
+    const marker = text.indexOf('follows:\n')
+    const task = marker === -1 ? text : text.slice(marker + 'follows:\n'.length).replace(/^ {2}/gmu, '')
+    return redactText(task.trim(), TASK_ACTIVITY_DETAIL_CHARS)
+  }
+  return undefined
+}
+
 /** How a Workflow agent ended, from the CLI's state word; undefined while it runs. */
 function workflowAgentEnd(state: string): 'completed' | 'failed' | undefined {
   if (state === 'done' || state === 'completed' || state === 'succeeded') return 'completed'
@@ -2899,8 +2915,12 @@ export class ClaudeSupervisor {
     const lines = await this.#workflowTranscripts.read(claudeSessionId, agents.map(({ agent }) => agent.agentId))
     for (const { agent, taskStatus } of agents) {
       const parentToolUseId = workflowAgentParent(agent.agentId)
-      if (!marks.has(agent.agentId)) {
+      const ended = workflowAgentEnd(agent.state) ?? (taskStatus === 'running' ? undefined : taskStatus === 'completed' ? 'completed' : 'failed')
+      let batch = lines.get(agent.agentId)
+      // Started once its transcript has a line, which holds the task it was given.
+      if (!marks.has(agent.agentId) && (batch !== undefined || ended !== undefined)) {
         marks.set(agent.agentId, 'started')
+        const prompt = workflowAgentPrompt(batch)
         await this.#appendActivity(active, {
           kind: 'subagent',
           phase: 'started',
@@ -2908,10 +2928,10 @@ export class ClaudeSupervisor {
           taskId: agent.agentId,
           title: agent.label,
           ...(agent.model === undefined ? {} : { summary: agent.model }),
+          ...(prompt === undefined ? {} : { detail: { prompt } }),
         })
       }
-      const ended = workflowAgentEnd(agent.state) ?? (taskStatus === 'running' ? undefined : taskStatus === 'completed' ? 'completed' : 'failed')
-      let batch = lines.get(agent.agentId)
+      if (!marks.has(agent.agentId)) continue
       while (batch !== undefined) {
         for (const line of batch) {
           if (line === null || typeof line !== 'object') continue
