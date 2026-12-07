@@ -276,6 +276,57 @@ export function watchSessionNotices(options: SessionNoticeOptions): () => void {
   }
 }
 
+/** The part of the Host session list an open request reads. */
+export interface OpenRequestList {
+  getSnapshot(): { readonly byId: Readonly<Record<string, unknown>>; readonly phase?: string }
+  subscribe(listener: () => void): () => void
+}
+
+/** Open `id` once the session list holds it. The list fills only when the
+ *  connection is up (about 33 s after a restart, measured 2026-12-06), so
+ *  this waits for the list's ready phase, not for a fixed time: a 15 s cap
+ *  gave up first and the Host's own restore showed the previous tab. Once
+ *  the list is ready without the row, or after `waitMs`, it warns and stops.
+ *  @returns a function that cancels the wait. */
+export function openWhenReady(
+  list: OpenRequestList,
+  id: string,
+  open: (id: string) => void,
+  warn: (message: string) => void,
+  waitMs: number,
+  onSettled: () => void = () => {},
+): () => void {
+  let unsubscribe: (() => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let done = false
+  const stop = (): void => {
+    if (done) return
+    done = true
+    unsubscribe?.()
+    if (timer !== undefined) clearTimeout(timer)
+    onSettled()
+  }
+  const settle = (): void => {
+    if (done) return
+    const snapshot = list.getSnapshot()
+    if (snapshot.byId[id] !== undefined) {
+      stop()
+      open(id)
+    } else if (snapshot.phase === 'ready') {
+      stop()
+      warn(`cannot open session ${id}: the session list does not hold it`)
+    }
+  }
+  settle()
+  if (done) return stop
+  unsubscribe = list.subscribe(settle)
+  timer = setTimeout(() => {
+    stop()
+    warn(`cannot open session ${id}: the session list was not ready after ${String(waitMs / 1000)} s`)
+  }, waitMs)
+  return stop
+}
+
 /** Notice clicks reach the page two ways: a push opens `/?dshc-open=<id>`,
  *  and the worker posts `{ dshcOpen }` to a page that is already open. */
 export function watchOpenRequests(
