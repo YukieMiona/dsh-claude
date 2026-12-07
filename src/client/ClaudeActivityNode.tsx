@@ -13,7 +13,7 @@ import type { ClaudeActivityEvent, ClaudeUsage } from '../events.ts'
 import { PLAN_FEEDBACK_TITLE } from '../constants.ts'
 import type { ClaudeActivityChatData, ClaudeCompaction, ClaudeSubcall, ClaudeTranscriptTool, ClaudeWorkflowView } from './conversation-sidecar.ts'
 import { workflowGlyph, type ClaudeWorkflowAgent } from '../events.ts'
-import { anchoredCalls, itemsForCall, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
+import { anchoredCalls, anchoredRows, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from './conversation-sidecar.ts'
 import { ClaudeMarkdown, useClaudeMarkdownLabels, type ClaudeMarkdownLabels } from './markdown-labels.tsx'
 import { useFileMentions, type FileMentionSource } from './file-mentions.ts'
 import { selectStepActivities } from './projection.ts'
@@ -595,7 +595,7 @@ export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCal
   const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
   const tasks = useClaudeProjection(value => value.tasks?.tasks ?? EMPTY_TASKS)
   const items = useMemo(
-    () => withoutAnchored(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), anchoredCalls(activities)),
+    () => withoutAnchored(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), anchoredCalls(activities), anchoredRows(activities)),
     [activities, marker.step, marker.turn, tasks],
   )
   if (items.length === 0) return null
@@ -611,8 +611,11 @@ export function ClaudeCallNode({ node, useClaudeProjection, t, backgroundCall, f
   const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
   const tasks = useClaudeProjection(value => value.tasks?.tasks ?? EMPTY_TASKS)
   const items = useMemo(
-    () => itemsForCall(transcriptItemsForStep(activities, marker.turn, marker.step, tasks), marker.toolUseId),
-    [activities, marker.step, marker.turn, marker.toolUseId, tasks],
+    () => {
+      const items = transcriptItemsForStep(activities, marker.turn, marker.step, tasks)
+      return marker.toolUseId !== undefined ? itemsForCall(items, marker.toolUseId) : marker.ordinal !== undefined ? itemsForRow(items, marker.ordinal) : []
+    },
+    [activities, marker.step, marker.turn, marker.toolUseId, marker.ordinal, tasks],
   )
   if (items.length === 0) return null
   return <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />

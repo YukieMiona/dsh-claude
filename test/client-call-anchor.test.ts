@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ClaudeActivityEvent } from '../src/events.ts'
-import { anchoredCalls, claudeCallDefinition, itemsForCall, transcriptItemsForStep, withoutAnchored } from '../src/client/conversation-sidecar.ts'
+import { anchoredCalls, anchoredRows, claudeCallDefinition, itemsForCall, itemsForRow, transcriptItemsForStep, withoutAnchored } from '../src/client/conversation-sidecar.ts'
+import { rowIdentity } from '../src/supervisor.ts'
 
 let ordinal = 0
 const act = (fields: Partial<ClaudeActivityEvent>): ClaudeActivityEvent =>
@@ -33,5 +34,35 @@ describe('plugin-drawn calls in call order', () => {
     expect(itemsForCall(items, 'toolu_none')).toEqual([])
     // A step written before call records keeps every card in its group.
     expect(withoutAnchored(items, new Set())).toBe(items)
+  })
+
+  it('draws a row at its record by the ordinal that first showed it, and not in the step group', () => {
+    const event = { type: 'plugin:dsh-claude/call', seq: 50, time: 50, data: { turn: 2, step: 1, ordinal: 4 } }
+    const state = claudeCallDefinition.start({} as never, { event } as never)
+    expect(claudeCallDefinition.buildViewNode({ state, key: 'k', id: 'call:50', start: { location: { kind: 'unresolved' } } } as never))
+      .toMatchObject({ kind: 'claude-call', anchorSeq: 50, data: { turn: 2, step: 1, ordinal: 4 } })
+    const base = ordinal
+    const activities = [
+      act({ kind: 'subagent', taskId: 'bg1', title: 'Run the probe', anchored: true }),
+      act({ kind: 'subagent', phase: 'updated', taskId: 'bg1', title: 'Run the probe' }),
+      act({ kind: 'warning', title: 'Late warning' }),
+    ]
+    const items = transcriptItemsForStep(activities, 2, 1, [{ taskId: 'bg1', backgrounded: true } as never])
+    const rows = anchoredRows(activities)
+    expect([...rows]).toEqual([base])
+    expect(itemsForRow(items, base)).toHaveLength(1)
+    const rest = withoutAnchored(items, new Set(), rows)
+    expect(rest.map(item => item.ordinal)).toEqual([base + 2])
+    expect(itemsForRow(items, 999)).toEqual([])
+  })
+
+  it('gives one row identity per task, retry run or single warning', () => {
+    expect(rowIdentity({ kind: 'subagent', taskId: 't1' } as never, 1, 5)).toBe('1:task:t1')
+    expect(rowIdentity({ kind: 'subagent', taskId: 't1', phase: 'updated' } as never, 1, 9)).toBe('1:task:t1')
+    expect(rowIdentity({ kind: 'subagent', parentToolUseId: 'a', taskId: 't1' } as never, 1, 5)).toBeUndefined()
+    expect(rowIdentity({ kind: 'warning', title: 'Claude API retry' } as never, 1, 5)).toBe('1:retry')
+    expect(rowIdentity({ kind: 'warning', title: 'x' } as never, 1, 5)).toBe('1:5')
+    expect(rowIdentity({ kind: 'thinking', summary: 'x' } as never, 1, 5)).toBeUndefined()
+    expect(rowIdentity({ kind: 'tool-call', toolUseId: 'u' } as never, 1, 5)).toBeUndefined()
   })
 })

@@ -134,6 +134,14 @@ describe('native tool rows', () => {
     expect(rows.anchor('toolu_b', 'Bash')).toBe('none')
   })
 
+  it('places a plugin-drawn row with a record by its ordinal', () => {
+    const records: Array<{ type: string; data: object }> = []
+    const rows = new NativeToolRows(recordingSession(), cursor, source, (type, data) => { records.push({ type, data }); return records.length })
+    expect(rows.anchorRow(7)).toBe(true)
+    expect(records).toEqual([{ type: 'plugin:dsh-claude/call', data: { turn: 3, step: 1, ordinal: 7 } }])
+    expect(new NativeToolRows(recordingSession(), cursor, source).anchorRow(7)).toBe(false)
+  })
+
   it('leaves a plugin-drawn call in the step group without a record writer', () => {
     const rows = new NativeToolRows(recordingSession(), cursor, source)
     expect(rows.anchor('toolu_a', 'Workflow', [{ type: 'text', text: 'x' }])).toBe('none')
