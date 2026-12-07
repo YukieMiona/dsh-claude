@@ -9,7 +9,7 @@
  * carries the spawning call id and the activity log every call's input, so
  * roster, board, and mailbox are derived here without a server-side projection.
  */
-import { isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeTaskUsage } from '../events.ts'
+import { isWorkflowAgentParent, WORKFLOW_AGENT_PARENT_PREFIX, type ClaudeActivityEvent, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeTaskUsage } from '../events.ts'
 import { createdTaskId } from '../todo-bridge.ts'
 
 export const TEAMMATE_TASK_TYPE = 'in_process_teammate'
@@ -133,10 +133,14 @@ function workflowMembers(
     const lifecycle = activity.kind === 'subagent' && activity.toolUseId === undefined && activity.taskId !== undefined
     let member = found.get(parent)
     if (member === undefined) {
-      if (!lifecycle || activity.phase !== 'started') continue
-      const label = activity.title ?? activity.taskId!
-      member = { taskId: activity.taskId!, name: label, role: 'teammate', status: 'running', description: label, toolUseId: parent }
+      // Any row makes the member: trimming can drop its start row.
+      const agentId = parent.slice(WORKFLOW_AGENT_PARENT_PREFIX.length)
+      member = { taskId: agentId, name: agentId, role: 'teammate', status: 'running', description: agentId, toolUseId: parent }
       found.set(parent, member)
+    }
+    if (lifecycle && activity.title !== undefined) {
+      member.name = activity.title
+      member.description = activity.title
     }
     member.lastActive = at(activity)
     if (lifecycle && (activity.phase === 'completed' || activity.phase === 'failed')) member.status = activity.phase

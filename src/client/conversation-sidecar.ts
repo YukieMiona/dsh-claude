@@ -116,6 +116,12 @@ function isTaskActivity(value: ClaudeActivityEvent): boolean {
     && TASK_TOOL_NAMES.has(value.toolName)
 }
 
+/** Log order. An ordinal counts within one step, and a subagent's or a
+ *  Workflow agent's rows can span steps and turns. */
+function byPosition(left: ClaudeActivityEvent, right: ClaudeActivityEvent): number {
+  return left.turn - right.turn || left.step - right.step || left.ordinal - right.ordinal
+}
+
 export function presentable(activity: ClaudeActivityEvent): boolean {
   // A Workflow agent's work shows in its teammate tab, not in the conversation.
   if (isWorkflowAgentParent(activity.parentToolUseId)) return false
@@ -497,7 +503,7 @@ export function taskTools(
   if (parent === undefined) return []
   const tools = new Map<string, ClaudeTranscriptTool>()
   const answered = answeredQuestions(activities)
-  const ordered = [...activities].sort((left, right) => left.ordinal - right.ordinal)
+  const ordered = [...activities].sort(byPosition)
   for (const activity of ordered) {
     const own = activity.parentToolUseId === parent
     const isRoot = activity.parentToolUseId === undefined && activity.toolUseId === parent
@@ -558,7 +564,7 @@ export function teammateTranscript(
     if (group !== undefined && group.tools.length > 0) items.push({ kind: 'tools', ordinal: group.ordinal, tools: group.tools })
     group = undefined
   }
-  const own = activities.filter(activity => activity.parentToolUseId === parent).sort((left, right) => left.ordinal - right.ordinal)
+  const own = activities.filter(activity => activity.parentToolUseId === parent).sort(byPosition)
   for (const activity of own) {
     if (activity.kind === 'text') {
       flush()

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -2432,6 +2432,25 @@ describe('Claude supervisor', () => {
       [['Read', 'export const a = 1']],
     ])
     await runtime.dispose()
+
+    // A new process (a DSH restart) reads the same files from the start again.
+    const sidecar = sidecars.get(runtime)!
+    const again = supervisor(transport.create, 4, 60_000, sidecar)
+    const againDir = join(sidecarRoots.at(-1)!, 'claude-config', 'projects', '-work', 'claude-session-1', 'subagents', 'workflows', 'wf_1')
+    await mkdir(againDir, { recursive: true })
+    await writeFile(join(againDir, 'agent-a1.jsonl'), await readFile(join(runDir, 'agent-a1.jsonl')))
+    const second = await again.runTurn({ agent: owner.agent, prompt: 'run it again' })
+    const replay = transport.queries.at(-1)!
+    replay.push(init())
+    replay.push({ type: 'system', subtype: 'task_started', task_id: 'w1', tool_use_id: 'call-1', task_type: 'local_workflow', workflow_name: 'review', description: 'review', is_backgrounded: true, session_id: 'claude-session-1' } as SDKMessage)
+    replay.push({ type: 'system', subtype: 'task_progress', task_id: 'w1', tool_use_id: 'call-1', workflow_progress: [
+      { type: 'workflow_agent', index: 1, label: 'review:fix', agentId: 'a1', state: 'running' },
+    ], session_id: 'claude-session-1' } as unknown as SDKMessage)
+    replay.push({ type: 'system', subtype: 'task_notification', task_id: 'w1', tool_use_id: 'call-1', status: 'completed', summary: 'done', session_id: 'claude-session-1' } as unknown as SDKMessage)
+    replay.push(result('done'))
+    await collect(second)
+    expect((await sidecar.read('dsh-session-1')).activities.filter(activity => activity.parentToolUseId === parent)).toHaveLength(5)
+    await again.dispose()
   })
 
   it('classifies a disconnect after a permission callback as outcome unknown', async () => {
