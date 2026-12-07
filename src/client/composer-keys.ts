@@ -6,7 +6,7 @@
  *
  *  Ported in part from oh-my-claude (MIT, lcestou): recall.ts, edit-last.ts,
  *  shortcut-rows.ts. */
-import { caretEdge, doublePress, IDLE_WALK, recallStep, type PromptHistory, type RecallWalk } from './prompt-history.ts'
+import { caretEdge, doublePress, extendWalk, IDLE_WALK, recallStep, type PromptHistory, type RecallWalk } from './prompt-history.ts'
 
 /** The Host's modal and popup selector (dsh-client-ui-primitives useModalLayer). */
 const OVERLAY = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]'
@@ -85,6 +85,10 @@ export function installComposerKeys(deps: ComposerKeysDeps): () => void {
     if (key === 'up' ? !edge.first : !edge.last) return
     const live = walk.sessionId === sessionId && walk.index >= 0 && walk.shown === state.text
     if (live) {
+      // The first Up may have answered from the first batch of the list.
+      const cwd = deps.cwd(sessionId)
+      const extended = key === 'up' && cwd !== undefined ? extendWalk(walk, history.peek(cwd)) : walk
+      walk = { ...extended, sessionId }
       const move = recallStep(walk, key, state.text, walk.entries)
       if (move.set === undefined) return
       event.preventDefault()
