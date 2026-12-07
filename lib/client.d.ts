@@ -482,6 +482,10 @@ declare const en: {
   readonly shortcutHistorySearch: "Search prompt history";
   readonly shortcutRewindMenu: "Rewind to an earlier prompt";
   readonly turnUsage: "Turn usage";
+  readonly turnChangesFile: "{count} file";
+  readonly turnChangesFiles: "{count} files";
+  readonly turnChangesMore: "+{count} more";
+  readonly turnChangesOpen: "Open changes";
   readonly turnUsageTokens: "{count} tok";
   readonly turnUsageCache: "Cache hit {percent}%";
   readonly turnUsageTtft: "TTFT {duration}";
