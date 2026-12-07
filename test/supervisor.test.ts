@@ -2423,8 +2423,9 @@ describe('Claude supervisor', () => {
       ['subagent', 'completed', 'review:fix'],
     ])
     const team = deriveTeam(activities, [])
-    expect(team.members.find(member => member.taskId === 'a1')?.prompt).toBe('Review the fix.\nThen say done.')
-    expect(team.members.filter(member => member.role === 'teammate').map(member => [member.name, member.status, member.toolUseId])).toEqual([
+    expect(team.members).toEqual([])
+    expect(team.workflowAgents.find(member => member.taskId === 'a1')).toMatchObject({ prompt: 'Review the fix.\nThen say done.', workflowCall: 'call-1' })
+    expect(team.workflowAgents.map(member => [member.name, member.status, member.toolUseId])).toEqual([
       ['review:fix', 'completed', parent],
       ['verify:1', 'completed', 'workflow-agent:a2'],
     ])

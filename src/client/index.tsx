@@ -40,6 +40,7 @@ import { ClaudeRewind, EMPTY_CHAT_VIEW, type ClaudeChatSource, type ClaudeChatVi
 import { ClaudeHeroRepositoryControls, type ClaudeHeroRepositoryControlsInjected } from './ClaudeHeroRepositoryControls.tsx'
 import { ClaudeDiffHeaderAction, type ClaudeDiffHeaderActionInjected } from './ClaudeDiffHeaderAction.tsx'
 import { ClaudeTeamHeaderAction, type ClaudeTeamHeaderActionInjected } from './ClaudeTeamHeaderAction.tsx'
+import { ClaudeWorkflowsHeaderAction, type ClaudeWorkflowsHeaderActionInjected } from './ClaudeWorkflowsPanel.tsx'
 import { ClaudeAgentPresetLabel, type ClaudeAgentPresetLabelInjected } from './ClaudeAgentPresetLabel.tsx'
 import { AgentPresetRoster, type AgentPresetRosterApi } from './agent-preset-roster.ts'
 import { ClaudeProjectionStore, type ClaudeProjectionSource } from './projection.ts'
@@ -445,6 +446,17 @@ ${error.stack ?? ''}`
       teamOpen: sidebarTabs.sourceFor(CLAUDE_TAB_KINDS.team, sessionId),
     }),
   }, ClaudeTeamHeaderAction))
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions',
+    id: 'claude-workflows',
+    order: -18.5,
+    locale: namespace,
+    inject: (sessionId: string): ClaudeWorkflowsHeaderActionInjected => ({
+      t,
+      toggleWorkflows: () => { sidebarTabs.toggle(CLAUDE_TAB_KINDS.workflows, sessionId, {}) },
+      workflowsOpen: sidebarTabs.sourceFor(CLAUDE_TAB_KINDS.workflows, sessionId),
+    }),
+  }, ClaudeWorkflowsHeaderAction))
   ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
     name: 'conversation.session.header.utilities',
     id: 'claude-plan',

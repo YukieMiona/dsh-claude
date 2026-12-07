@@ -11,6 +11,7 @@ import type { ClaudeTaskInfo } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import { ClaudeTeamPanel } from './ClaudeTeamHeaderAction.tsx'
 import { deriveTeam } from './team.ts'
+import { ClaudeWorkflowsPanel, useWorkflowRuns } from './ClaudeWorkflowsPanel.tsx'
 
 /**
  * The plugin's panels as tabs of the Host's right sidebar.
@@ -34,6 +35,7 @@ export const CLAUDE_TAB_KINDS = {
   plan: 'claude-plan',
   teammate: 'claude-teammate',
   team: 'claude-team',
+  workflows: 'claude-workflows',
 } as const
 
 export type ClaudeTabKind = (typeof CLAUDE_TAB_KINDS)[keyof typeof CLAUDE_TAB_KINDS]
@@ -170,9 +172,21 @@ export function ClaudeTeamTab({ useTabInfo, noteTab, t, openTeammate, useClaudeP
   return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} />
 }
 
+/** The session's Workflow runs, beside the chat. An agent opens a Teammate tab. */
+export function ClaudeWorkflowsTab({ useTabInfo, noteTab, t, openTeammate, useClaudeProjection }: TabBodyProps<{
+  t: Translate
+  openTeammate: (taskId: string) => void
+  useClaudeProjection: SnapshotSelectorHook<ClaudeClientProjection>
+  closeDetails: () => void
+}>) {
+  useClaudeTab(useTabInfo, noteTab)
+  const runs = useWorkflowRuns(useClaudeProjection)
+  return <ClaudeWorkflowsPanel t={t} runs={runs} openAgent={openTeammate} />
+}
+
 const NO_TASKS: readonly ClaudeTaskInfo[] = []
 
-/** Declare the four tab types and their bodies; returns the per-session
+/** Declare the tab types and their bodies; returns the per-session
  *  open / close / toggle face the rest of the client drives them through. */
 export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSidebarTabOptions): ClaudeSidebarTabs {
   const { t, namespace } = options
@@ -186,6 +200,7 @@ export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSid
     [CLAUDE_TAB_KINDS.plan]: () => t('planPanelTitle'),
     [CLAUDE_TAB_KINDS.teammate]: () => t('teammatePanelTitle'),
     [CLAUDE_TAB_KINDS.team]: () => t('teamTrigger'),
+    [CLAUDE_TAB_KINDS.workflows]: () => t('workflowsTrigger'),
   }
   for (const kind of Object.values(CLAUDE_TAB_KINDS)) {
     ctx.effect(() => ctx.sidebarRightTabs.register({
@@ -229,6 +244,17 @@ export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSid
       openTeammate: (taskId: string) => { open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: taskId }) },
     }),
   }, ClaudeTeamTab))
+
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab',
+    key: CLAUDE_TAB_KINDS.workflows,
+    locale: namespace,
+    inject: (sessionId: string) => ({
+      t,
+      ...faceFor(CLAUDE_TAB_KINDS.workflows, sessionId),
+      openTeammate: (taskId: string) => { open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: taskId }) },
+    }),
+  }, ClaudeWorkflowsTab))
 
   const open = (kind: ClaudeTabKind, sessionId: string, params: ClaudeTabParams): void => {
     ctx.sidebarRight.openTabIn(sessionId as SessionId, kind, { params: params as never })

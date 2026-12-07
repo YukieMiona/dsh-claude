@@ -36,6 +36,9 @@ export interface ClaudeTeamMember {
   usage?: ClaudeTaskUsage
   /** Ordinal of the member's newest row; orders the roster by recency. */
   lastActive?: number
+  /** A Workflow agent: the Workflow call that ran it, and its phase. */
+  workflowCall?: string
+  workflowPhase?: string
 }
 
 export type ClaudeTeamTaskStatus = 'pending' | 'in_progress' | 'completed'
@@ -61,9 +64,17 @@ export interface ClaudeTeamView {
   members: readonly ClaudeTeamMember[]
   tasks: readonly ClaudeTeamTask[]
   messages: readonly ClaudeTeamMessage[]
+  /** The agents of Workflow runs. The Workflows tab lists them by run; a
+   *  teammate tab opens one the same way it opens a member. */
+  workflowAgents: readonly ClaudeTeamMember[]
 }
 
-export const EMPTY_TEAM: ClaudeTeamView = { members: [], tasks: [], messages: [] }
+export const EMPTY_TEAM: ClaudeTeamView = { members: [], tasks: [], messages: [], workflowAgents: [] }
+
+/** A member or a Workflow agent, by task id: what a teammate tab shows. */
+export function teamMember(team: ClaudeTeamView, taskId: string): ClaudeTeamMember | undefined {
+  return team.members.find(member => member.taskId === taskId) ?? team.workflowAgents.find(member => member.taskId === taskId)
+}
 
 function parseRecord(detail: string | undefined): Record<string, unknown> | undefined {
   if (detail === undefined) return undefined
@@ -143,8 +154,13 @@ function workflowMembers(
       member.description = activity.title
     }
     if (lifecycle && activity.phase === 'started') {
-      const prompt = text(parseRecord(activity.detail)?.prompt)
+      const detail = parseRecord(activity.detail)
+      const prompt = text(detail?.prompt)
       if (prompt !== undefined) member.prompt = prompt
+      const call = text(detail?.workflowCall)
+      if (call !== undefined) member.workflowCall = call
+      const phase = text(detail?.phase)
+      if (phase !== undefined) member.workflowPhase = phase
     }
     member.lastActive = at(activity)
     if (lifecycle && (activity.phase === 'completed' || activity.phase === 'failed')) member.status = activity.phase
@@ -253,10 +269,10 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
   const matchedTasks = new Set<string>()
   const teammates = tasks.filter(task => task.taskType === TEAMMATE_TASK_TYPE || task.taskType === SUBAGENT_TASK_TYPE)
   const workflowAgents = workflowMembers(ordered, at, tasks)
-  if (spawns.size === 0 && teammates.length === 0 && workflowAgents.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
-    return EMPTY_TEAM
+  if (spawns.size === 0 && teammates.length === 0 && !ordered.some(activity => activity.toolName === 'TaskCreate' || activity.toolName === 'SendMessage')) {
+    return workflowAgents.length === 0 ? EMPTY_TEAM : { ...EMPTY_TEAM, workflowAgents }
   }
-  const members: ClaudeTeamMember[] = [...workflowAgents]
+  const members: ClaudeTeamMember[] = []
   for (const [toolUseId, spawn] of spawns) {
     const task = boardByCall.get(toolUseId) ?? (spawn.taskId === undefined ? undefined : boardByTask.get(spawn.taskId))
     if (task !== undefined) matchedTasks.add(task.taskId)
@@ -375,7 +391,7 @@ export function deriveTeam(activities: readonly ClaudeActivityEvent[], tasks: re
   messages.sort((left, right) => left.ordinal - right.ordinal)
   // A create whose result never came is still a task the model asked for.
   for (const created of pendingCreates.values()) upsert(created.id, created)
-  return { members, tasks: [...board.values()], messages }
+  return { members, tasks: [...board.values()], messages, workflowAgents }
 }
 
 /** A member row's status word, from the task board's vocabulary. */

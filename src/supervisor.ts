@@ -2900,7 +2900,7 @@ export class ClaudeSupervisor {
     }
     const agents = workflows.flatMap(task => (task.workflow?.agents ?? [])
       .filter((agent): agent is ClaudeWorkflowAgent & { agentId: string } => agent.agentId !== undefined && marks.get(agent.agentId) !== 'ended')
-      .map(agent => ({ agent, taskStatus: task.status })))
+      .map(agent => ({ agent, taskStatus: task.status, call: task.toolUseId, phase: task.workflow?.phases.find(phase => phase.index === agent.phaseIndex)?.title })))
     // Keep reading while an agent has no end row: a run that settled while no
     // turn was open still gets its last rows when the next turn opens.
     if (agents.length === 0 && !workflows.some(task => task.status === 'running') && entry.workflowPoll !== undefined) {
@@ -2913,7 +2913,7 @@ export class ClaudeSupervisor {
     if (agents.length === 0 || active === undefined || claudeSessionId === undefined) return
     const written = entry.workflowWritten ??= new Set()
     const lines = await this.#workflowTranscripts.read(claudeSessionId, agents.map(({ agent }) => agent.agentId))
-    for (const { agent, taskStatus } of agents) {
+    for (const { agent, taskStatus, call, phase } of agents) {
       const parentToolUseId = workflowAgentParent(agent.agentId)
       const ended = workflowAgentEnd(agent.state) ?? (taskStatus === 'running' ? undefined : taskStatus === 'completed' ? 'completed' : 'failed')
       let batch = lines.get(agent.agentId)
@@ -2928,7 +2928,11 @@ export class ClaudeSupervisor {
           taskId: agent.agentId,
           title: agent.label,
           ...(agent.model === undefined ? {} : { summary: agent.model }),
-          ...(prompt === undefined ? {} : { detail: { prompt } }),
+          detail: {
+            ...(prompt === undefined ? {} : { prompt }),
+            ...(call === undefined ? {} : { workflowCall: call }),
+            ...(phase === undefined ? {} : { phase }),
+          },
         })
       }
       if (!marks.has(agent.agentId)) continue
