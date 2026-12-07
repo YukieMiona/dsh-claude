@@ -399,7 +399,10 @@ ${error.stack ?? ''}`
   ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
     name: 'conversation.chat.turnTail',
     id: 'claude-activity-tail',
-    inject: (): ClaudeActivityTailInjected => ({ t }),
+    inject: (sessionId: string): ClaudeActivityTailInjected => ({
+      t,
+      openDiff: initialRoot => { openDiffPanel(sessionId, initialRoot) },
+    }),
   }, ClaudeActivityTail))
   // Icon-only diff trigger in the Session header's right-aligned utility
   // group. The action row next to the title is left-aligned (it rides inside
