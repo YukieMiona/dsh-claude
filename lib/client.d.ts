@@ -495,6 +495,8 @@ declare const en: {
   readonly toolBackgrounding: "Moving…";
   readonly teamTitle: "Team";
   readonly teamTrigger: "Agent Team";
+  readonly workflowsTrigger: "Workflows";
+  readonly workflowsEmpty: "No workflow has run yet";
   readonly teamMembers: "Members";
   readonly teamLead: "Current chat";
   readonly teamLeadIdle: "Inactive";

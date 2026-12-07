@@ -11,6 +11,8 @@ import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../events.ts'
 import type { ClaudeTeamMember, ClaudeTeamMemberStatus } from './team.ts'
 
 export const WORKFLOW_TOOL_NAME = 'Workflow'
+/** The run that holds Workflow agents whose own run the log does not hold. */
+export const UNASSIGNED_RUN = 'workflow-unassigned'
 
 export interface ClaudeWorkflowPhaseView {
   /** Undefined for agents the CLI put in no phase. */
@@ -58,14 +60,21 @@ export function deriveWorkflowRuns(
       if (call !== undefined) call.failed = true
     }
   })
+  const board = new Map(tasks.flatMap(task => task.taskType === 'local_workflow' && task.toolUseId !== undefined ? [[task.toolUseId, task] as const] : []))
+  // A start row written before the run was recorded on it (or trimmed away)
+  // names no call; a live run's progress list still does.
+  const callOfAgent = new Map<string, string>()
+  for (const [toolUseId, task] of board) for (const agent of task.workflow?.agents ?? []) if (agent.agentId !== undefined) callOfAgent.set(agent.agentId, toolUseId)
   const byCall = new Map<string, ClaudeTeamMember[]>()
   for (const agent of agents) {
-    if (agent.workflowCall === undefined) continue
-    const list = byCall.get(agent.workflowCall) ?? []
+    const known = agent.workflowCall ?? callOfAgent.get(agent.taskId)
+    // An agent of no run the log holds still gets a place to open it from.
+    const call = known !== undefined && calls.has(known) ? known : UNASSIGNED_RUN
+    const list = byCall.get(call) ?? []
     list.push(agent)
-    byCall.set(agent.workflowCall, list)
+    byCall.set(call, list)
   }
-  const board = new Map(tasks.flatMap(task => task.taskType === 'local_workflow' && task.toolUseId !== undefined ? [[task.toolUseId, task] as const] : []))
+  if (byCall.has(UNASSIGNED_RUN)) calls.set(UNASSIGNED_RUN, { name: WORKFLOW_TOOL_NAME, order: -1, failed: false })
   const runs: ClaudeWorkflowRunView[] = []
   for (const [toolUseId, call] of calls) {
     const members = (byCall.get(toolUseId) ?? []).slice().sort((left, right) => (left.lastActive ?? 0) - (right.lastActive ?? 0))
