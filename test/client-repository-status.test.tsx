@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from 'react-dom/server'
+import { createRoot } from 'react-dom/client'
+import { act } from 'react-dom/test-utils'
+import { clearRepositoryDockOpen } from '../src/client/repository-dock-open.ts'
 import { composeConflictsPrompt } from '../src/client/pr-feedback-api.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeDiffPanel, actionLabel, expandDiffRows, numberDiffLines, parseUnifiedDiff, rangeCommentAnchor, repositoryActionAvailability } from '../src/client/ClaudeDiffPanel.tsx'
-import { ClaudeRepositoryStatus, PullRequestHoverCard, repositorySummary, repositoryTone, updateBranchMounted } from '../src/client/ClaudeRepositoryStatus.tsx'
+import { ClaudeRepositoryLine, ClaudeRepositoryStatus, PullRequestHoverCard, repositorySummary, repositoryTone, updateBranchMounted } from '../src/client/ClaudeRepositoryStatus.tsx'
 import { applyLinkedRepositoriesMode } from '../src/client/linked-repositories-mode.ts'
 import { nextActionToast } from '../src/client/action-toast.tsx'
 import type { ClaudeCodeSettingsKey } from '../src/client/locales.ts'
@@ -132,7 +135,10 @@ function sessionsHook(blank: boolean) {
 // The dock is one line that opens a panel holding each row and its controls.
 // The tests of those controls read them with the panel open, which is what
 // the 'expanded' setting gives a user; the dock's own tests set their mode.
-beforeEach(() => { applyLinkedRepositoriesMode('expanded') })
+beforeEach(() => {
+  applyLinkedRepositoriesMode('expanded')
+  clearRepositoryDockOpen()
+})
 
 describe('Claude repository status UI', () => {
   it('names the files the diff left out for size', () => {
@@ -202,8 +208,9 @@ describe('Claude repository status UI', () => {
     expect(statusMarkup).not.toContain('Mercaso/premier-store-os</span>')
     expect(statusMarkup).toContain('margin:0 auto')
     expect(statusMarkup).not.toContain('max-width:524px')
-    // The diff button, the merge menu, the send-later form's submit, and the dock line that opens the panel.
-    expect(statusMarkup.match(/<button/g)).toHaveLength(4)
+    // The diff button, the merge menu and the send-later form's submit; the
+    // line that opens the panel lives under the composer (ClaudeRepositoryLine).
+    expect(statusMarkup.match(/<button/g)).toHaveLength(3)
     expect(statusMarkup).toContain('aria-label="View working tree diff"')
     expect(statusMarkup).toContain('aria-label="Open merge options"')
     expect(statusMarkup).toContain('>Merge<')
@@ -699,15 +706,19 @@ describe('linked repositories view', () => {
     },
   }
 
-  const render = (value: ClaudeClientProjection, extra: { compact?: boolean } = {}): string => renderToStaticMarkup(<ClaudeRepositoryStatus
-    sessionId="session"
-    useSessions={sessionsHook(false)}
-    useClaudeProjection={hook(value)}
-    t={t}
-    openDiff={vi.fn()}
-    submitPrompt={vi.fn()}
-    {...extra}
-  />)
+  // The Host mounts both: the panel in the dock above the composer, the line
+  // in the statistics row under it.
+  const render = (value: ClaudeClientProjection, extra: { compact?: boolean } = {}): string => renderToStaticMarkup(<>
+    <ClaudeRepositoryStatus
+      sessionId="session"
+      useSessions={sessionsHook(false)}
+      useClaudeProjection={hook(value)}
+      t={t}
+      openDiff={vi.fn()}
+      submitPrompt={vi.fn()}
+    />
+    <ClaudeRepositoryLine sessionId="session" useSessions={sessionsHook(false)} useClaudeProjection={hook(value)} t={t} {...extra} />
+  </>)
 
   it('is one closed line by default: the session, a chip per other checkout, no rows', () => {
     applyLinkedRepositoriesMode('auto')
@@ -799,6 +810,60 @@ describe('linked repositories view', () => {
     expect(markup).toContain('class="dshClaudeDockLine"')
     expect(markup).not.toContain('>#101</span>')
     expect(markup).not.toContain('/extra1')
+  })
+
+  it('collapses to one line of plain text under the composer, and a click opens the panel above it', () => {
+    applyLinkedRepositoriesMode('auto')
+    // Claude Code's status line is dim text: the line draws no card.
+    expect(styles.dockLine.border).toBe(0)
+    expect(styles.dockLine.background).toBe('transparent')
+    expect(styles.dockLine.boxShadow).toBe('none')
+    expect(styles.dockLine.whiteSpace).toBe('nowrap')
+    expect(Number(styles.dockLine.height)).toBeLessThanOrEqual(24)
+    expect(styles.dockLine).not.toHaveProperty('backdropFilter')
+    expect(styles.dockChip).not.toHaveProperty('background')
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const value = { ...projection, repositories: [extraRepo1] }
+    act(() => {
+      root.render(<>
+        <div data-test-dock="">
+          <ClaudeRepositoryStatus sessionId="session" useSessions={sessionsHook(false)} useClaudeProjection={hook(value)} t={t} openDiff={vi.fn()} />
+        </div>
+        <div data-test-composer-dock="">
+          <ClaudeRepositoryLine sessionId="session" useSessions={sessionsHook(false)} useClaudeProjection={hook(value)} t={t} compact={false} />
+        </div>
+      </>)
+    })
+    const dock = container.querySelector('[data-test-dock]')!
+    const row = container.querySelector('[data-test-composer-dock]')!
+    // Closed: the dock above the composer is empty, the row holds one button.
+    expect(dock.childElementCount).toBe(0)
+    expect(row.childElementCount).toBe(1)
+    const line = row.querySelector<HTMLButtonElement>('button.dshClaudeDockLine')!
+    expect(line.getAttribute('aria-expanded')).toBe('false')
+    expect(line.style.height).toBe('22px')
+    expect(line.style.borderStyle === '' || line.style.borderStyle === 'none').toBe(true)
+    expect(line.style.backgroundColor === '' || line.style.backgroundColor === 'transparent').toBe(true)
+    const own = line.querySelector('[data-dsh-claude-own-line]')!.textContent
+    expect(own).toContain('premier-store-os')
+    expect(own).toContain('feature/status')
+    expect(own).toContain('+2')
+    expect(own).toContain('−1')
+    expect(line.querySelectorAll('button')).toHaveLength(0)
+    act(() => { line.click() })
+    expect(line.getAttribute('aria-expanded')).toBe('true')
+    const panel = dock.querySelector('.dshClaudeDockPanel')
+    expect(panel).not.toBeNull()
+    expect(panel!.querySelector('[data-dsh-claude-own-repository]')).not.toBeNull()
+    expect(panel!.querySelector('[data-dsh-claude-linked-repository="/extra1"]')).not.toBeNull()
+    // This session, other checkouts, send later.
+    expect(panel!.querySelectorAll('.dshClaudeDockSection')).toHaveLength(3)
+    act(() => { line.click() })
+    expect(dock.childElementCount).toBe(0)
+    act(() => { root.unmount() })
+    container.remove()
   })
 
   it('reduces a checkout to one colour, with what needs attention first', () => {
