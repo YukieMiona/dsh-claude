@@ -142,6 +142,23 @@ describe('native tool rows', () => {
     expect(new NativeToolRows(recordingSession(), cursor, source).anchorRow(7)).toBe(false)
   })
 
+  it('settles prose with no call after it as records pointing past its rows', () => {
+    const session = recordingSession()
+    const records: Array<{ type: string; data: Record<string, unknown>; seq: number }> = []
+    const writer = (type: string, data: object) => {
+      const [written] = session.append([['plugin:record', data]])
+      records.push({ type, data: data as Record<string, unknown>, seq: written!.seq })
+      return written!.seq
+    }
+    const rows = new NativeToolRows(session, cursor, source, writer)
+    expect(rows.settleProse([{ type: 'text', text: 'Report.' }, { type: 'text', text: 'More.' }])).toBe(true)
+    const last = session.rows.at(-1)!
+    expect(last.type).toBe('assistant/message')
+    // Each record anchors just before the seq after the last marked row.
+    expect(records.map(record => record.seq + (record.data.toCall as number))).toEqual([last.seq + 1, last.seq + 1])
+    expect(new NativeToolRows(recordingSession(), cursor, source).settleProse([{ type: 'text', text: 'x' }])).toBe(false)
+  })
+
   it('leaves a plugin-drawn call in the step group without a record writer', () => {
     const rows = new NativeToolRows(recordingSession(), cursor, source)
     expect(rows.anchor('toolu_a', 'Workflow', [{ type: 'text', text: 'x' }])).toBe('none')

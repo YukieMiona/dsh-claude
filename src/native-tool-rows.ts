@@ -258,6 +258,30 @@ export class NativeToolRows {
     return 'anchored'
   }
 
+  /** Write prose that no tool call follows yet (the turn waits on background
+   *  tasks) as records and marked rows, anchored just after the last row.
+   *  Returns whether the records were written; when not, nothing is written
+   *  and the prose stays with the caller. */
+  settleProse(prose: readonly ProseBlock[]): boolean {
+    if (!this.writing || this.#record === undefined) return false
+    const blocks = prose.filter(block => block.text.trim() !== '')
+    if (blocks.length === 0) return true
+    const { turn, step } = this.#cursor()
+    if (!this.#writeRecords(blocks, turn, step, false)) return false
+    try {
+      this.#session.append(blocks.map((block, at) => ['assistant/message', {
+        turn,
+        step,
+        message: createAssistantMessage({ content: [{ ...block }], source: { ...this.#source, [PROSE_MARK]: { at, of: blocks.length, record: true } } } as never),
+        stream: [],
+      }, { surfaceOp: 'append' }] as const))
+    } catch {
+      // The records draw the prose; only the rows for the model are lost.
+      this.#broken = true
+    }
+    return true
+  }
+
   /** Place a row the plugin draws (a background task, a warning, an error)
    *  where it first appeared, so it neither waits at the step's tail nor
    *  regroups the rows around it at each new call. Returns whether the
