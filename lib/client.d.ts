@@ -554,52 +554,12 @@ declare const en: {
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion
-//#region src/client/ClaudeToolView.d.ts
-type Translate = (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string;
-/** The part of the Host's `tool.call.toolview` owner props this view reads
- *  (dsh-client-ui-tool contract/slots.ts `ToolCallOwnerProps`). */
-interface ClaudeToolViewProps {
-  readonly toolName: string;
-  readonly callId: string;
-  readonly cwd?: string | undefined;
-  readonly home?: string | undefined;
-  /** One initially folded disclosure that the Host resets with the turn. */
-  readonly useDisclosure: () => {
-    readonly expanded: boolean;
-    readonly toggle: () => void;
-  };
-  readonly phase: 'preparing' | 'start' | 'result';
-  readonly block: {
-    readonly argsRaw?: string;
-    readonly call?: {
-      readonly name: string;
-      readonly argsRaw: string;
-    } | null;
-    readonly content?: readonly {
-      readonly type: string;
-      readonly text?: string;
-    }[];
-    readonly isError?: boolean;
-    readonly error?: {
-      readonly code: string;
-    };
-  };
-  readonly t: Translate;
-}
-//#endregion
 //#region src/client/index.d.ts
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'shell.overlay': {
       kind: 'list';
       scope: 'root';
-    };
-    /** Declared by the Host's dsh-client-ui-tool, which this package does not
-     *  build against: keyed by the row's tool name. */
-    'tool.call.toolview': {
-      kind: 'keyed';
-      scope: 'session';
-      owner: Omit<ClaudeToolViewProps, 't'>;
     };
   }
 }
