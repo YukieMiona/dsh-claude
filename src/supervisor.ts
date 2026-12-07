@@ -21,7 +21,7 @@ import type { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { AsyncQueue } from './async-queue.ts'
-import { CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
+import { API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
   turnStartTime,
@@ -314,6 +314,8 @@ interface ActiveTurn {
   cursor: ClaudeActivityCursor
   /** Where each running task's progress line sits, by step and task id. */
   progressOrdinals: Map<string, number>
+  /** Rows of this turn already placed by a row record (`rowIdentity`). */
+  placedRows: Set<string>
   /** Last complete text block recorded per subagent call: the CLI re-sends a
    *  message's blocks as each one completes, and one copy is enough. */
   subagentText: Map<string, string>
@@ -660,6 +662,23 @@ function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolR
   return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
     || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
+}
+
+/** The row a plugin-drawn activity shows as, for row records: the same rows
+ *  the client folds (conversation-sidecar.ts foldKey), so one record per row.
+ *  Undefined for records that draw no row of their own: calls and results
+ *  (cards), a subagent's calls (inside its card), thinking and status. */
+export function rowIdentity(activity: ClaudeActivityInput, step: number, ordinal: number): string | undefined {
+  if (activity.kind === 'subagent') {
+    if (activity.parentToolUseId !== undefined) return undefined
+    if (activity.taskId !== undefined) return `${String(step)}:task:${activity.taskId}`
+    if (activity.toolUseId !== undefined) return `${String(step)}:call:${activity.toolUseId}`
+    return undefined
+  }
+  if (activity.kind === 'warning' && activity.title === API_RETRY_TITLE) return `${String(step)}:retry`
+  if (activity.kind === 'warning' || activity.kind === 'error' || activity.kind === 'permission') return `${String(step)}:${String(ordinal)}`
+  if (activity.kind === 'steering' && typeof activity.summary === 'string' && activity.summary.length > 0) return `${String(step)}:${String(ordinal)}`
+  return undefined
 }
 
 /** Root tool calls that change what Claude Code's own scheduler holds. */
@@ -1638,6 +1657,7 @@ export class ClaudeSupervisor {
       agent: request.agent,
       cursor,
       progressOrdinals: new Map(),
+      placedRows: new Set(),
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
       segment: [],
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
@@ -3270,15 +3290,25 @@ export class ClaudeSupervisor {
       : undefined
     const ordinal = (progressKey === undefined ? undefined : active.progressOrdinals.get(progressKey)) ?? active.cursor.nextOrdinal++
     if (progressKey !== undefined) active.progressOrdinals.set(progressKey, ordinal)
+    const nativeStamp = active.native && !pluginDrawnUnderNative(activity, active.rows)
+    // A row the plugin draws under the native renderer gets a record where it
+    // first shows, so it keeps its place in the chat (client claude-call node).
+    const identity = active.native && !nativeStamp ? rowIdentity(activity, active.cursor.step, ordinal) : undefined
+    let placedRow = false
+    if (identity !== undefined && !active.placedRows.has(identity) && active.rows?.anchorRow(ordinal) === true) {
+      active.placedRows.add(identity)
+      placedRow = true
+    }
     await this.#sidecar.appendActivity(active.agent.id as string, {
       ...activity,
+      ...(placedRow ? { anchored: true as const } : {}),
       // Stamp the renderer this record was produced for. The Client reads it
       // back per record, so what DSH draws natively is never also drawn by the
       // plugin transcript -- and history keeps whichever renderer produced it.
       // Tool records stay unstamped unless this turn wrote the call as a Host
       // tool row (native-tool-rows.ts, with the announcing message the v4
       // format requires, issue #57); otherwise the plugin draws the card.
-      ...(active.native && !pluginDrawnUnderNative(activity, active.rows) ? { renderer: 'native' as const } : {}),
+      ...(nativeStamp ? { renderer: 'native' as const } : {}),
       turn: active.cursor.turn,
       step: active.cursor.step,
       ordinal,

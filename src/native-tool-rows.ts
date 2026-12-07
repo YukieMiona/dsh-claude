@@ -95,7 +95,11 @@ export interface ProseRecordData {
 export interface CallRecordData {
   readonly turn: number
   readonly step: number
-  readonly toolUseId: string
+  /** A plugin-drawn call card, by Claude's call id. */
+  readonly toolUseId?: string
+  /** Or a row the plugin draws (a task, warning, error), by the ordinal of
+   *  the activity that first showed it. */
+  readonly ordinal?: number
 }
 
 /** Writes one plugin record and returns its seq (`appendPluginRecord`). */
@@ -252,6 +256,22 @@ export class NativeToolRows {
     }
     this.#anchored.add(toolUseId)
     return 'anchored'
+  }
+
+  /** Place a row the plugin draws (a background task, a warning, an error)
+   *  where it first appeared, so it neither waits at the step's tail nor
+   *  regroups the rows around it at each new call. Returns whether the
+   *  record was written; when not, the row stays in the step's group. */
+  anchorRow(ordinal: number): boolean {
+    if (!this.writing || this.#record === undefined) return false
+    const { turn, step } = this.#cursor()
+    try {
+      this.#record(CALL_RECORD_TYPE, { turn, step, ordinal })
+      return true
+    } catch {
+      this.#record = undefined
+      return false
+    }
   }
 
   /** Write Claude's thinking and prose that came before a tool call as one

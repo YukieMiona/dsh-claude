@@ -84,9 +84,12 @@ export interface ClaudeActivityStepMarker {
   readonly step: number
 }
 
-/** One plugin-drawn root call (Agent, Workflow, …) placed by its call record. */
+/** One plugin-drawn root call (Agent, Workflow, …) or one plugin-drawn row
+ *  (a task, a warning) placed by its record. */
 export interface ClaudeCallMarker extends ClaudeActivityStepMarker {
-  readonly toolUseId: string
+  readonly toolUseId?: string
+  /** The ordinal of the activity that first showed the row. */
+  readonly ordinal?: number
 }
 
 interface ClaudeTurnProjectionState extends ClaudeTurnMarker {
@@ -749,17 +752,34 @@ export function anchoredCalls(activities: readonly ClaudeActivityEvent[]): Reado
   return ids
 }
 
-/** The step's items without the calls drawn at their own records. */
-export function withoutAnchored(items: readonly ClaudeTranscriptItem[], anchored: ReadonlySet<string>): readonly ClaudeTranscriptItem[] {
-  if (anchored.size === 0) return items
+/** Rows of a step that a row record places on their own, by the ordinal of
+ *  the activity that first showed each. */
+export function anchoredRows(activities: readonly ClaudeActivityEvent[]): ReadonlySet<number> {
+  const ordinals = new Set<number>()
+  for (const activity of activities) {
+    if (activity.anchored === true && activity.kind !== 'tool-call') ordinals.add(activity.ordinal)
+  }
+  return ordinals
+}
+
+/** The step's items without the calls and rows drawn at their own records. */
+export function withoutAnchored(items: readonly ClaudeTranscriptItem[], anchored: ReadonlySet<string>, rows: ReadonlySet<number> = new Set()): readonly ClaudeTranscriptItem[] {
+  if (anchored.size === 0 && rows.size === 0) return items
   const kept: ClaudeTranscriptItem[] = []
   for (const item of items) {
+    if (item.kind === 'activity' && rows.has(item.ordinal)) continue
     if (item.kind !== 'tools') { kept.push(item); continue }
     const tools = item.tools.filter(tool => !anchored.has(tool.toolUseId))
     if (tools.length === item.tools.length) kept.push(item)
     else if (tools.length > 0) kept.push(toolsItem(item.ordinal, tools))
   }
   return kept
+}
+
+/** The one row first shown by the activity of `ordinal`. */
+export function itemsForRow(items: readonly ClaudeTranscriptItem[], ordinal: number): readonly ClaudeTranscriptItem[] {
+  const row = items.find(item => item.kind === 'activity' && item.ordinal === ordinal)
+  return row === undefined ? [] : [row]
 }
 
 /** The one card of `toolUseId`, as a group of its own. */
@@ -879,9 +899,11 @@ export const claudeCallDefinition: ConversationNodeDefinition<ClaudeCallMarker &
   },
   start(_context, match) {
     const data = (match.event as unknown as { data: Record<string, unknown> }).data
-    const { turn, step, toolUseId } = data
-    if (typeof turn !== 'number' || typeof step !== 'number' || typeof toolUseId !== 'string') throw new Error('Claude call record requires turn, step and toolUseId')
-    return { turn, step, toolUseId, anchorSeq: match.event.seq }
+    const { turn, step, toolUseId, ordinal } = data
+    if (typeof turn !== 'number' || typeof step !== 'number' || (typeof toolUseId !== 'string' && typeof ordinal !== 'number')) {
+      throw new Error('Claude call record requires turn, step and a toolUseId or an ordinal')
+    }
+    return { turn, step, ...(typeof toolUseId === 'string' ? { toolUseId } : { ordinal: ordinal as number }), anchorSeq: match.event.seq }
   },
   update(context) {
     return context.state
@@ -897,7 +919,7 @@ export const claudeCallDefinition: ConversationNodeDefinition<ClaudeCallMarker &
       anchorSeq: state.anchorSeq,
       location: context.start?.location ?? { kind: 'unresolved' },
       visibility: 'visible',
-      data: { turn: state.turn, step: state.step, toolUseId: state.toolUseId },
+      data: { turn: state.turn, step: state.step, ...(state.toolUseId === undefined ? {} : { toolUseId: state.toolUseId }), ...(state.ordinal === undefined ? {} : { ordinal: state.ordinal }) },
     }
   },
 }
