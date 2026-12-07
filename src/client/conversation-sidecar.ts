@@ -593,6 +593,55 @@ export function latestTurnUsage(
   return latest
 }
 
+/** What one turn changed on disk, for the Changes card at its foot. */
+export interface ClaudeTurnChanges {
+  /** Changed paths, each once, in the order the turn first touched them. */
+  readonly paths: readonly string[]
+  readonly additions: number
+  readonly deletions: number
+}
+
+/** Sum the turn's successful root file edits: Edit, MultiEdit and Write
+ *  through editDiffs, and NotebookEdit, whose input carries the new cell
+ *  source only, so it adds lines and removes none. A call counts once a
+ *  result without an error settled it; a denied, failed or unsettled call
+ *  changed nothing. Host-drawn calls are stamped 'native' but keep their
+ *  input, so the renderer does not matter here. A subagent's own calls are
+ *  left out: their input is stored cut to a few hundred characters. */
+export function turnChanges(activities: readonly ClaudeActivityEvent[], turn: number): ClaudeTurnChanges | undefined {
+  const calls = new Map<string, ClaudeActivityEvent>()
+  const settled = new Set<string>()
+  const failed = new Set<string>()
+  for (const activity of activities) {
+    if (activity.turn !== turn || activity.toolUseId === undefined) continue
+    if (activity.kind === 'tool-call' && activity.toolName !== undefined) calls.set(activity.toolUseId, activity)
+    else if (activity.kind === 'tool-result') {
+      settled.add(activity.toolUseId)
+      if (activity.isError === true || activity.phase === 'failed') failed.add(activity.toolUseId)
+    } else if (activity.kind === 'permission') failed.add(activity.toolUseId)
+  }
+  const paths: string[] = []
+  let additions = 0
+  let deletions = 0
+  for (const [id, call] of calls) {
+    if (!settled.has(id) || failed.has(id)) continue
+    const input = inputRecord(call.detail)
+    if (call.toolName === 'NotebookEdit') {
+      const path = inputString(input, 'notebook_path')
+      if (path === undefined) continue
+      if (!paths.includes(path)) paths.push(path)
+      if (input?.edit_mode !== 'delete') additions += lineCount(inputString(input, 'new_source') ?? '')
+      continue
+    }
+    for (const diff of editDiffs(call.toolName!, input) ?? []) {
+      if (!paths.includes(diff.path)) paths.push(diff.path)
+      additions += lineCount(diff.newText)
+      deletions += diff.oldText === null ? 0 : lineCount(diff.oldText)
+    }
+  }
+  return paths.length === 0 ? undefined : { paths, additions, deletions }
+}
+
 /** Fold one step's shared ordinal stream into Claude Code-style prose and tool groups. */
 export function transcriptItemsForStep(
   activities: readonly ClaudeActivityEvent[],
