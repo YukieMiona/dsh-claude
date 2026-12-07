@@ -16,6 +16,7 @@ import * as styles from './styles.ts'
 import { useLinkedRepositoriesMode, useIsMobile } from './linked-repositories-mode.ts'
 import { CLAUDE_SESSION_ATTRIBUTE } from './markdown-theme.ts'
 import { CLAUDE_COMPOSER_BAR_ATTRIBUTE } from './boot-check.ts'
+import { useRepositoryDockOpen } from './repository-dock-open.ts'
 import { ClaudeGoalBar, ClaudeLoopBar, GoalChip, LoopCountdown } from './ClaudeLoopBar.tsx'
 import { ClaudeSendLater, SendLaterChip, type ScheduledSendItem } from './ClaudeSendLater.tsx'
 
@@ -863,54 +864,163 @@ function DockChip({ repository, t }: { repository: RepositoryStatus; t: ClaudeRe
   )
 }
 
-/**
- * Everything the session has going, above the composer, as ONE line: its own
- * checkout, a chip per other checkout it changed, and the loop countdown.
- * The line opens a panel that lists each of them in full, with its controls.
- *
- * The area used to be a stack of differently shaped bars whose count moved
- * with the session and the viewport; one line keeps the composer where it is.
- */
-export function ClaudeRepositoryStatus({ sessionId, useSessions, useClaudeProjection, t, openDiff, submitPrompt, deleteWorkspace, compact }: ClaudeRepositoryStatusProps) {
+interface DockState {
+  readonly visible: boolean
+  readonly repository: RepositoryStatus | undefined
+  readonly loop: ClaudeClientProjection['loop']
+  readonly others: readonly RepositoryStatus[]
+  readonly mode: ReturnType<typeof useLinkedRepositoriesMode>
+}
+
+/** What the line and the panel both read. `visible` is false outside a
+ *  plugin session, on a blank one, and when it has nothing going. */
+function useDockState(
+  sessionId: string,
+  useSessions: ClaudeRepositoryStatusProps['useSessions'],
+  useClaudeProjection: ClaudeRepositoryStatusProps['useClaudeProjection'],
+  sends: readonly ScheduledSendItem[] | undefined,
+): DockState {
   const blank = useSessions(value => value.byId[sessionId]?.blank === true)
+  const owned = useClaudeProjection(value => value.owned)
+  const repository = useClaudeProjection(value => value.repository)
+  const loop = useClaudeProjection(value => value.loop)
+  const repositories = useClaudeProjection(value => value.repositories)
+  const mode = useLinkedRepositoriesMode()
+  const count = (sends ?? loop?.sends ?? []).length
+  return {
+    visible: !blank && owned && (repository !== undefined || loop !== undefined || count > 0),
+    repository,
+    loop,
+    others: mode === 'hidden' ? [] : (repositories ?? []),
+    mode,
+  }
+}
+
+/** Checkouts whose pull request is merged have one thing left to do and
+ *  nothing left to watch. Listed in full they buried the rest: nine of them
+ *  made a phone's panel a screen-long scroll. */
+function splitSettled(others: readonly RepositoryStatus[]): { settled: RepositoryStatus[]; unsettled: RepositoryStatus[] } {
+  const settled = others.filter(item => item.status === 'ready' && item.pullRequest?.state === 'merged')
+  return { settled, unsettled: others.filter(item => !settled.includes(item)) }
+}
+
+export type ClaudeRepositoryLineProps = Pick<ClaudeRepositoryStatusProps, 'sessionId' | 'useSessions' | 'useClaudeProjection' | 't' | 'compact'>
+
+/**
+ * The session's repository as one line of dim text under the composer, in
+ * the Host's statistics row: repository · branch #PR +a −b, a dot per other
+ * checkout it changed, and the goal, send-later and loop chips while they run.
+ * A click opens the panel above the composer ({@link ClaudeRepositoryStatus}).
+ */
+export function ClaudeRepositoryLine({ sessionId, useSessions, useClaudeProjection, t, compact }: ClaudeRepositoryLineProps) {
+  const { visible, repository, loop, others, mode } = useDockState(sessionId, useSessions, useClaudeProjection, undefined)
+  const isMobile = useIsMobile()
+  const [open, setOpen] = useRepositoryDockOpen(sessionId, mode === 'expanded')
+  if (!visible) return null
+  const narrow = compact ?? isMobile
+  const sends = loop?.sends ?? []
+  const { settled, unsettled } = splitSettled(others)
+  const shown = unsettled.slice(0, narrow ? DOCK_CHIPS_NARROW : DOCK_CHIPS)
+  const ready = repository?.status === 'ready'
+  const diff = ready ? repository.diff : undefined
+  const pullRequest = ready ? repository.pullRequest : undefined
+  return (
+    <button
+      type="button"
+      style={styles.dockLine}
+      className="dshClaudeDockLine"
+      {...{ [CLAUDE_COMPOSER_BAR_ATTRIBUTE]: '' }}
+      data-dsh-claude-dock={open ? 'open' : 'closed'}
+      aria-expanded={open}
+      aria-label={t(open ? 'dockCollapse' : 'dockExpand')}
+      onClick={() => { setOpen(!open) }}
+    >
+      {repository === undefined ? null : !ready ? (
+        <span style={styles.dockOwn}>
+          <span style={styles.dockChipLabel}>{repository.status === 'not-repository' ? t('repositoryNotGit') : t('repositoryUnavailable')}</span>
+        </span>
+      ) : (
+        <span style={styles.dockOwn} data-dsh-claude-own-line="">
+          <span style={{ ...styles.dockDot, ...styles.dockDotTone[repositoryTone(repository)] }} />
+          {repository.remote === undefined || narrow ? null : (
+            <>
+              <span style={styles.dockRepository}>{repositoryName(repository.remote)}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
+          <span style={styles.dockChipLabel}>{branchLabel(repository, t)}</span>
+          {pullRequest === undefined ? null : <span style={styles.dockRepository}>#{pullRequest.number}</span>}
+          {diff === undefined || (diff.additions === 0 && diff.deletions === 0) ? null : (
+            <span style={styles.dockDiff}>
+              <span style={styles.repositoryItemSuccess}>+{diff.additions}</span>
+              {' '}
+              <span style={styles.repositoryItemError}>−{diff.deletions}</span>
+            </span>
+          )}
+        </span>
+      )}
+      {others.length === 0 ? null : (
+        <span style={styles.dockOthers}>
+          {shown.map(item => <DockChip key={repositoryKey(item)} repository={item} t={t} />)}
+          {unsettled.length > shown.length ? <span style={styles.dockMore}>+{unsettled.length - shown.length}</span> : null}
+          {settled.length === 0 ? null : (
+            <span style={styles.dockChip} data-dsh-claude-merged-count="">
+              <span style={{ ...styles.dockDot, ...styles.dockDotTone.merged }} />
+              <span style={styles.dockChipLabel}>{settled.length}</span>
+            </span>
+          )}
+        </span>
+      )}
+      <span style={styles.dockRight}>
+        <GoalChip loop={loop} t={t} />
+        <SendLaterChip sends={sends} t={t} />
+        <LoopCountdown loop={loop} t={t} />
+        <span style={{ ...styles.dockChevron, transform: open ? 'rotate(180deg)' : 'none' }}>
+          <IconChevronDownOutlineRegular />
+        </span>
+      </span>
+    </button>
+  )
+}
+
+/**
+ * The opened repository panel, above the composer: the session's own
+ * checkout, every other checkout it changed, the goal, send-later and the
+ * loop, each in full with its controls. {@link ClaudeRepositoryLine} under
+ * the composer opens and closes it.
+ */
+export function ClaudeRepositoryStatus({ sessionId, useSessions, useClaudeProjection, t, openDiff, submitPrompt, deleteWorkspace }: ClaudeRepositoryStatusProps) {
   const running = useSessions(value => value.byId[sessionId]?.running === true)
-  const projection = useClaudeProjection(value => value)
-  const repository = projection.repository
-  // The dock outlives its controls -- a merged PR, an updated branch and a
+  const blank = useSessions(value => value.byId[sessionId]?.blank === true)
+  const owned = useClaudeProjection(value => value.owned)
+  const projectedSends = useClaudeProjection(value => value.loop?.sends)
+  // The route answers with the new list at once; the projection catches up on
+  // its next sweep, and from then on it is the one to believe again.
+  const projectedKey = JSON.stringify(projectedSends ?? [])
+  const [localSends, setLocalSends] = useState<{ sends: ScheduledSendItem[]; over: string } | undefined>(undefined)
+  const sends = localSends !== undefined && localSends.over === projectedKey ? localSends.sends : (projectedSends ?? [])
+  const { visible, repository, loop, others, mode } = useDockState(sessionId, useSessions, useClaudeProjection, sends)
+  // The panel outlives its controls -- a merged PR, an updated branch and a
   // cleaned-up worktree all unmount the button that did the work -- so the
   // completion notice belongs here, not inside them.
   const { toast, report } = useActionToast()
-  const isMobile = useIsMobile()
-  const mode = useLinkedRepositoriesMode()
-  const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined)
+  const [open] = useRepositoryDockOpen(sessionId, mode === 'expanded')
   const [settledOpen, setSettledOpen] = useState(false)
   // Tells the stylesheet a plugin-driven session is on screen, so the prose
   // palette can reach the answer the Host draws outside this package's markup.
-  const ownedOnScreen = projection.owned && !blank
+  const ownedOnScreen = owned && !blank
   useEffect(() => {
     if (!ownedOnScreen || typeof document === 'undefined') return
     document.body.setAttribute(CLAUDE_SESSION_ATTRIBUTE, '')
     return () => { document.body.removeAttribute(CLAUDE_SESSION_ATTRIBUTE) }
   }, [ownedOnScreen])
-  const loop = projection.loop
-  // The route answers with the new list at once; the projection catches up on
-  // its next sweep, and from then on it is the one to believe again.
-  const projected = loop?.sends
-  const projectedKey = JSON.stringify(projected ?? [])
-  const [localSends, setLocalSends] = useState<{ sends: ScheduledSendItem[]; over: string } | undefined>(undefined)
-  const sends = localSends !== undefined && localSends.over === projectedKey ? localSends.sends : (projected ?? [])
-  if (blank || !projection.owned || (repository === undefined && loop === undefined && sends.length === 0)) return null
-  const narrow = compact ?? isMobile
-  const others = mode === 'hidden' ? [] : (projection.repositories ?? [])
-  const open = userOpen ?? mode === 'expanded'
+  if (!visible) return null
+  // Closed, the dock takes no row of its own: the composer stack would put
+  // its gap around an empty one.
+  if (!open) return toast === null ? null : <div style={styles.repositoryBarFrame}>{toast}</div>
   const ready = repository?.status === 'ready'
   const merged = repository?.pullRequest?.state === 'merged'
-  // Checkouts whose pull request is merged have one thing left to do and
-  // nothing left to watch. Listed in full they buried the rest: nine of them
-  // made a phone's panel a screen-long scroll.
-  const settled = others.filter(item => item.status === 'ready' && item.pullRequest?.state === 'merged')
-  const unsettled = others.filter(item => !settled.includes(item))
-  const shown = unsettled.slice(0, narrow ? DOCK_CHIPS_NARROW : DOCK_CHIPS)
+  const { settled, unsettled } = splitSettled(others)
   const linkedRow = (item: RepositoryStatus) => (
     <LinkedRepositoryBar
       key={repositoryKey(item)}
@@ -923,7 +1033,6 @@ export function ClaudeRepositoryStatus({ sessionId, useSessions, useClaudeProjec
       {...(submitPrompt === undefined ? {} : { submitPrompt })}
     />
   )
-  const diff = ready ? repository.diff : undefined
 
   const ownRow = repository === undefined ? null : !ready ? (
     <div style={styles.repositoryBar}>
@@ -948,103 +1057,56 @@ export function ClaudeRepositoryStatus({ sessionId, useSessions, useClaudeProjec
   )
 
   return (
-    <div style={styles.repositoryBarFrame} {...{ [CLAUDE_COMPOSER_BAR_ATTRIBUTE]: '' }} data-dsh-claude-dock={open ? 'open' : 'closed'}>
+    <div style={styles.repositoryBarFrame} {...{ [CLAUDE_COMPOSER_BAR_ATTRIBUTE]: '' }} data-dsh-claude-dock="open">
       <style data-dsh-claude-repository-bar-styles>{styles.repositoryAutoFixCss}</style>
       {toast}
-      {open ? (
-        <div style={styles.dockPanel} className="dshClaudeDockPanel">
-          {ownRow === null ? null : (
-            <>
-              <div style={styles.dockSection} className="dshClaudeDockSection">{t('dockThisSession')}</div>
-              {ownRow}
-            </>
-          )}
-          {others.length === 0 ? null : (
-            <>
-              <div style={styles.dockSection} className="dshClaudeDockSection">{t('dockOtherCheckouts')}</div>
-              {unsettled.map(linkedRow)}
-              {settled.length < 2 ? settled.map(linkedRow) : (
-                <>
-                  <button
-                    type="button"
-                    style={styles.dockFold}
-                    className="dshClaudeDockFold"
-                    aria-expanded={settledOpen}
-                    data-dsh-claude-merged-fold={settledOpen ? 'open' : 'closed'}
-                    onClick={() => { setSettledOpen(!settledOpen) }}
-                  >
-                    <span style={{ ...styles.dockDot, ...styles.dockDotTone.merged }} />
-                    <span style={styles.dockFoldLabel}>{t('dockMergedFold', { count: settled.length })}</span>
-                    <span style={{ display: 'inline-flex', marginLeft: 'auto', transform: settledOpen ? 'rotate(180deg)' : 'none' }}>
-                      <IconChevronDownOutlineRegular />
-                    </span>
-                  </button>
-                  {settledOpen ? settled.map(linkedRow) : null}
-                </>
-              )}
-            </>
-          )}
-          {loop?.goal === undefined ? null : (
-            <>
-              <div style={styles.dockSection} className="dshClaudeDockSection">{t('goalLabel')}</div>
-              <ClaudeGoalBar goal={loop.goal} t={t} {...(submitPrompt === undefined ? {} : { submitPrompt })} />
-            </>
-          )}
-          <div style={styles.dockSection} className="dshClaudeDockSection">{t('sendLaterLabel')}</div>
-          <ClaudeSendLater sessionId={sessionId} sends={sends} t={t} onChange={next => { setLocalSends({ sends: next, over: projectedKey }) }} />
-          {loop === undefined || (loop.wakeup === undefined && loop.jobs.length === 0) ? null : (
-            <>
-              <div style={styles.dockSection} className="dshClaudeDockSection">{t('loopBarLabel')}</div>
-              <ClaudeLoopBar loop={loop} running={running} t={t} {...(submitPrompt === undefined ? {} : { submitPrompt })} />
-            </>
-          )}
-        </div>
-      ) : null}
-      <button
-        type="button"
-        style={styles.dockLine}
-        className="dshClaudeDockLine"
-        aria-expanded={open}
-        aria-label={t(open ? 'dockCollapse' : 'dockExpand')}
-        onClick={() => { setUserOpen(!open) }}
-      >
-        <span style={styles.dockOwn}>
-          <span style={{ ...styles.repositoryPrIcon, ...(merged ? styles.repositoryPrIconMerged : {}) }}><PullRequestIcon merged={merged} /></span>
-          {repository === undefined ? null : !ready ? (
-            <span style={styles.dockChipLabel}>{repository.status === 'not-repository' ? t('repositoryNotGit') : t('repositoryUnavailable')}</span>
-          ) : (
-            <>
-              {repository.remote === undefined ? null : <span style={styles.dockRepository}>{repositoryName(repository.remote)}</span>}
-              <DockChip repository={repository} t={t} />
-              {diff === undefined || narrow || (diff.additions === 0 && diff.deletions === 0) ? null : (
-                <span style={styles.dockDiff}>
-                  <span style={styles.repositoryItemSuccess}>+{diff.additions}</span>
-                  {' '}
-                  <span style={styles.repositoryItemError}>−{diff.deletions}</span>
-                </span>
-              )}
-            </>
-          )}
-        </span>
-        <span style={styles.dockOthers}>
-          {shown.map(item => <DockChip key={repositoryKey(item)} repository={item} t={t} />)}
-          {unsettled.length > shown.length ? <span style={styles.dockMore}>+{unsettled.length - shown.length}</span> : null}
-          {settled.length === 0 ? null : (
-            <span style={styles.dockChip} data-dsh-claude-merged-count="">
-              <span style={{ ...styles.dockDot, ...styles.dockDotTone.merged }} />
-              <span style={styles.dockChipLabel}>{settled.length}</span>
-            </span>
-          )}
-        </span>
-        <span style={styles.dockRight}>
-          <GoalChip loop={loop} t={t} />
-          <SendLaterChip sends={sends} t={t} />
-          <LoopCountdown loop={loop} t={t} />
-          <span style={{ display: 'inline-flex', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s ease' }}>
-            <IconChevronDownOutlineRegular />
-          </span>
-        </span>
-      </button>
+      <div style={styles.dockPanel} className="dshClaudeDockPanel">
+        {ownRow === null ? null : (
+          <>
+            <div style={styles.dockSection} className="dshClaudeDockSection">{t('dockThisSession')}</div>
+            {ownRow}
+          </>
+        )}
+        {others.length === 0 ? null : (
+          <>
+            <div style={styles.dockSection} className="dshClaudeDockSection">{t('dockOtherCheckouts')}</div>
+            {unsettled.map(linkedRow)}
+            {settled.length < 2 ? settled.map(linkedRow) : (
+              <>
+                <button
+                  type="button"
+                  style={styles.dockFold}
+                  className="dshClaudeDockFold"
+                  aria-expanded={settledOpen}
+                  data-dsh-claude-merged-fold={settledOpen ? 'open' : 'closed'}
+                  onClick={() => { setSettledOpen(!settledOpen) }}
+                >
+                  <span style={{ ...styles.dockDot, ...styles.dockDotTone.merged }} />
+                  <span style={styles.dockFoldLabel}>{t('dockMergedFold', { count: settled.length })}</span>
+                  <span style={{ display: 'inline-flex', marginLeft: 'auto', transform: settledOpen ? 'rotate(180deg)' : 'none' }}>
+                    <IconChevronDownOutlineRegular />
+                  </span>
+                </button>
+                {settledOpen ? settled.map(linkedRow) : null}
+              </>
+            )}
+          </>
+        )}
+        {loop?.goal === undefined ? null : (
+          <>
+            <div style={styles.dockSection} className="dshClaudeDockSection">{t('goalLabel')}</div>
+            <ClaudeGoalBar goal={loop.goal} t={t} {...(submitPrompt === undefined ? {} : { submitPrompt })} />
+          </>
+        )}
+        <div style={styles.dockSection} className="dshClaudeDockSection">{t('sendLaterLabel')}</div>
+        <ClaudeSendLater sessionId={sessionId} sends={sends} t={t} onChange={next => { setLocalSends({ sends: next, over: projectedKey }) }} />
+        {loop === undefined || (loop.wakeup === undefined && loop.jobs.length === 0) ? null : (
+          <>
+            <div style={styles.dockSection} className="dshClaudeDockSection">{t('loopBarLabel')}</div>
+            <ClaudeLoopBar loop={loop} running={running} t={t} {...(submitPrompt === undefined ? {} : { submitPrompt })} />
+          </>
+        )}
+      </div>
     </div>
   )
 }
