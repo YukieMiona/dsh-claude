@@ -1,3 +1,4 @@
+import { AsyncQueue } from '../src/async-queue.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -902,6 +903,23 @@ describe('DSH stream mapping under the native renderer', () => {
     for await (const chunk of adapter.stream(options())) if (chunk.type === 'text-delta') times.push(Date.now())
     expect(times).toHaveLength(6)
     expect(times.at(-1)! - times[0]!).toBeGreaterThanOrEqual(5 * LIVE_PACE_MS - 5)
+  })
+
+  it('drains at once and drops live pieces a queued reset replaces', async () => {
+    const queue = new AsyncQueue<ClaudeTurnStreamEvent>()
+    queue.push({ type: 'live-text', text: 'word '.repeat(60) })
+    queue.push({ type: 'live-reset' })
+    queue.push({ type: 'complete', text: '' })
+    queue.close()
+    const supervisor = { contextWindow: () => undefined, runTurn: async () => queue } as unknown as ClaudeSupervisor
+    const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset, undefined, async () => 'native')
+    const started = Date.now()
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    // No pacing timers on a closed queue, and nothing of the reset prose streamed.
+    expect(Date.now() - started).toBeLessThan(5 * LIVE_PACE_MS)
+    expect(chunks.filter(chunk => chunk.type === 'text-delta')).toEqual([])
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
   })
 
   it('settles the delivered prefix before an aborted finish', async () => {

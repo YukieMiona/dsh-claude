@@ -20,6 +20,11 @@ export class AsyncQueue<T> implements AsyncIterable<T>, AsyncIterator<T> {
     return this.#closed
   }
 
+  /** Whether a value waiting in the queue matches. */
+  queued(match: (value: T) => boolean): boolean {
+    return this.#values.some(match)
+  }
+
   push(value: T): void {
     if (this.#closed) throw new AsyncQueueClosedError()
     const waiter = this.#pending.shift()

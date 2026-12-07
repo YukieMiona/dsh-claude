@@ -455,7 +455,16 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     /** Stream one piece of prose into the live block, opening it first. */
     let lastLive = 0
     /** Wait until the next live piece may leave (LIVE_PACE_MS). */
+    const queue = events as { closed?: boolean; queued?: (match: (event: { type: string }) => boolean) => boolean }
+    /** A queued live-reset: the prose is drawn elsewhere now, so the rest of
+     *  the live pieces would only show it twice for a moment. */
+    const dropLive = (): boolean => queue.queued?.(event => event.type === 'live-reset') === true
+    /** The turn is ending or stopped: drain at once, so a Stop or the
+     *  finish never waits behind the pacing timers. */
+    const hurry = (): boolean => options.signal?.aborted === true || queue.closed === true
+      || queue.queued?.(event => event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete') === true
     async function pace(): Promise<void> {
+      if (hurry()) return
       const wait = lastLive + LIVE_PACE_MS - Date.now()
       if (wait > 0) await new Promise(done => { setTimeout(done, wait) })
       lastLive = Date.now()
@@ -538,6 +547,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           text += event.text
           for (const piece of livePieces(event.text)) {
             await pace()
+            if (dropLive()) break
             yield* streamLive(piece)
           }
           continue
@@ -546,6 +556,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           if (native) {
             for (const piece of livePieces(event.text)) {
               await pace()
+              if (dropLive()) break
               yield* streamLive(piece)
             }
           }
