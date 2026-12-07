@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { act, Simulate } from 'react-dom/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeDiffPanel } from '../src/client/ClaudeDiffPanel.tsx'
+import { clearRepositoryDockOpen } from '../src/client/repository-dock-open.ts'
 import { EMPTY_CLAUDE_PROJECTION, type ClaudeClientProjection } from '../src/client/projection.ts'
 import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 
@@ -36,6 +37,7 @@ function mount(projection: ClaudeClientProjection, initialRoot?: string): HTMLEl
 }
 
 afterEach(() => {
+  clearRepositoryDockOpen()
   if (mounted === undefined) return
   act(() => { mounted?.root.unmount() })
   mounted.container.remove()
@@ -107,7 +109,7 @@ describe('Claude diff panel repository switch', () => {
 
 describe('Claude repository bar with linked checkouts', () => {
   it('lists each other checkout in the opened dock, under the session\'s own row, with its own diff and pull request', async () => {
-    const { ClaudeRepositoryStatus } = await import('../src/client/ClaudeRepositoryStatus.tsx')
+    const { ClaudeRepositoryLine, ClaudeRepositoryStatus } = await import('../src/client/ClaudeRepositoryStatus.tsx')
     const openDiff = vi.fn()
     const linked = {
       ...other,
@@ -120,14 +122,17 @@ describe('Claude repository bar with linked checkouts', () => {
     document.body.append(container)
     const root = createRoot(container)
     mounted = { root, container }
+    const hooks = {
+      useSessions: (<S,>(selector: (value: { byId: Record<string, { blank: boolean; running?: boolean }> }) => S): S => selector({ byId: { 'session-1': { blank: false } } })) as never,
+      useClaudeProjection: (<S,>(selector: (value: ClaudeClientProjection) => S): S => selector(projection)) as never,
+    }
+    // The Host mounts both: the panel in the dock above the composer, the
+    // line in the statistics row under it.
     act(() => {
-      root.render(<ClaudeRepositoryStatus
-        sessionId="session-1"
-        t={t}
-        openDiff={openDiff}
-        useSessions={(<S,>(selector: (value: { byId: Record<string, { blank: boolean; running?: boolean }> }) => S): S => selector({ byId: { 'session-1': { blank: false } } })) as never}
-        useClaudeProjection={(<S,>(selector: (value: ClaudeClientProjection) => S): S => selector(projection)) as never}
-      />)
+      root.render(<>
+        <ClaudeRepositoryStatus sessionId="session-1" t={t} openDiff={openDiff} {...hooks} />
+        <ClaudeRepositoryLine sessionId="session-1" t={t} {...hooks} />
+      </>)
     })
     // Closed, the dock is one line: a chip for the other checkout, no rows.
     expect(container.querySelector('[data-dsh-claude-dock]')?.getAttribute('data-dsh-claude-dock')).toBe('closed')
@@ -416,7 +421,7 @@ describe('merge pull request dialog', () => {
 
 describe('repository bar hook order', () => {
   it('survives a projection that turns owned after first rendering unowned', async () => {
-    const { ClaudeRepositoryStatus } = await import('../src/client/ClaudeRepositoryStatus.tsx')
+    const { ClaudeRepositoryLine, ClaudeRepositoryStatus } = await import('../src/client/ClaudeRepositoryStatus.tsx')
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)
@@ -424,13 +429,14 @@ describe('repository bar hook order', () => {
     const errors: unknown[] = []
     const consoleError = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args) })
     const render = (projection: ClaudeClientProjection): void => act(() => {
-      root.render(<ClaudeRepositoryStatus
-        sessionId="session-1"
-        t={t}
-        openDiff={vi.fn()}
-        useSessions={(<S,>(selector: (value: { byId: Record<string, { blank: boolean; running?: boolean }> }) => S): S => selector({ byId: { 'session-1': { blank: false } } })) as never}
-        useClaudeProjection={(<S,>(selector: (value: ClaudeClientProjection) => S): S => selector(projection)) as never}
-      />)
+      const hooks = {
+        useSessions: (<S,>(selector: (value: { byId: Record<string, { blank: boolean; running?: boolean }> }) => S): S => selector({ byId: { 'session-1': { blank: false } } })) as never,
+        useClaudeProjection: (<S,>(selector: (value: ClaudeClientProjection) => S): S => selector(projection)) as never,
+      }
+      root.render(<>
+        <ClaudeRepositoryStatus sessionId="session-1" t={t} openDiff={vi.fn()} {...hooks} />
+        <ClaudeRepositoryLine sessionId="session-1" t={t} {...hooks} />
+      </>)
     })
     // The first paint of a session arrives before the plugin owns it; the bar
     // returns nothing. When ownership lands, every hook must already have run.

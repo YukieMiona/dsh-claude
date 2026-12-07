@@ -26,7 +26,7 @@ import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-
 import { pluginRead, hostCallSignal } from './plugin-transport.ts'
 import { CLAUDE_GLOBAL_SETTINGS_PATH } from '../constants.ts'
 import { ClaudePlanHeaderAction, type ClaudePlanHeaderActionInjected } from './ClaudePlanHeaderAction.tsx'
-import { ClaudeRepositoryStatus, type ClaudeRepositoryStatusInjected } from './ClaudeRepositoryStatus.tsx'
+import { ClaudeRepositoryLine, ClaudeRepositoryStatus, type ClaudeRepositoryStatusInjected } from './ClaudeRepositoryStatus.tsx'
 import { ClaudeWorkingDock, type ClaudeWorkingDockInjected } from './ClaudeWorkingDock.tsx'
 import { ClaudeCompactCard, type ClaudeCompactCardInjected } from './ClaudeCompactCard.tsx'
 import { ClaudeReviewComments, type ClaudeReviewCommentsInjected } from './ClaudeReviewComments.tsx'
@@ -560,11 +560,23 @@ ${error.stack ?? ''}`
       }),
     }),
   }, ClaudeReviewComments))
+  // The repository as one line of dim text in the statistics row under the
+  // composer (the Host's usage pills sit at 0 and 1, its context meter after
+  // the slot), first in the row like Claude Code's status line. A click opens
+  // the panel registered in the dock below.
+  ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+    name: 'conversation.composer.dock',
+    id: 'claude-repository-line',
+    order: -1,
+    locale: namespace,
+    inject: (sessionId: string): { readonly t: ClaudeRepositoryStatusInjected['t']; readonly sessionId: string } => ({ t, sessionId }),
+  }, ClaudeRepositoryLine))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-repository-status',
-    // Below DSH's QueueDock (20) and above the hero controls (21), so the
-    // dock stacks comments (18) → queue (20) → repository readout.
+    // The opened repository panel. Below DSH's QueueDock (20) and above the
+    // hero controls (21), so the dock stacks comments (18) → queue (20) →
+    // repository panel.
     order: 20.5,
     locale: namespace,
     inject: (sessionId: string): ClaudeRepositoryStatusInjected => {

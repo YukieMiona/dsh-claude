@@ -154,6 +154,12 @@ describe('Claude client slot registration', () => {
     expect(reviewComments?.order).toBeLessThan(20)
     expect(repositoryStatus?.order).toBeGreaterThan(20)
     expect(repositoryStatus?.order).toBeLessThan(21)
+    expect(repositoryStatus?.name).toBe('conversation.input.dock')
+    // The collapsed line sits under the composer, first in the Host's
+    // statistics row (its usage pills hold orders 0 and 1).
+    const repositoryLine = registrations.find(entry => entry.id === 'claude-repository-line')
+    expect(repositoryLine?.name).toBe('conversation.composer.dock')
+    expect(repositoryLine?.order).toBeLessThan(0)
   })
 
   it('archives a cleaned-up workspace\'s sessions before deleting it', async () => {

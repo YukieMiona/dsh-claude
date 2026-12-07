@@ -1414,21 +1414,29 @@ export const repositoryBranch: CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
-/** The dock's single line: always this tall, whatever the session has going. */
+/** The repository line in the Host's statistics row under the composer: one
+ *  line of dim text, like Claude Code's status line, at the row's 22px. */
 export const dockLine: CSSProperties = {
-  width: '100%',
+  flex: '0 1 auto',
   minWidth: 0,
-  minHeight: 32,
+  maxWidth: '100%',
+  height: 22,
   boxSizing: 'border-box',
-  display: 'flex',
+  display: 'inline-flex',
   alignItems: 'center',
-  gap: 10,
-  padding: '4px 10px 4px 12px',
-  ...dockSurface,
-  color: 'var(--dsw-alias-label-primary)',
+  gap: 8,
+  margin: 0,
+  padding: '0 2px',
+  border: 0,
+  borderRadius: 0,
+  background: 'transparent',
+  boxShadow: 'none',
+  color: 'var(--dsw-alias-label-tertiary)',
   font: 'inherit',
-  fontSize: 13,
+  fontSize: 12,
   lineHeight: '20px',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
   textAlign: 'left',
   cursor: 'pointer',
 }
@@ -1444,11 +1452,10 @@ export const dockOwn: CSSProperties = {
 
 export const dockRepository: CSSProperties = {
   flex: 'none',
-  fontWeight: 600,
 }
 
 export const dockOthers: CSSProperties = {
-  flex: '1 1 0',
+  flex: '0 1 auto',
   minWidth: 0,
   display: 'inline-flex',
   alignItems: 'center',
@@ -1461,12 +1468,9 @@ export const dockChip: CSSProperties = {
   minWidth: 0,
   display: 'inline-flex',
   alignItems: 'center',
-  gap: 5,
-  padding: '1px 7px',
-  borderRadius: 999,
-  background: 'color-mix(in srgb, currentColor 9%, transparent)',
+  gap: 4,
   fontSize: 12,
-  lineHeight: '18px',
+  lineHeight: '20px',
   whiteSpace: 'nowrap',
 }
 
@@ -1506,11 +1510,15 @@ export const dockMore: CSSProperties = {
 
 export const dockRight: CSSProperties = {
   flex: 'none',
-  marginLeft: 'auto',
   display: 'inline-flex',
   alignItems: 'center',
   gap: 8,
-  color: 'var(--dsw-alias-label-secondary)',
+}
+
+export const dockChevron: CSSProperties = {
+  display: 'inline-flex',
+  fontSize: 12,
+  transition: 'transform 0.15s ease',
 }
 
 export const dockLoop: CSSProperties = {
@@ -1520,14 +1528,13 @@ export const dockLoop: CSSProperties = {
   fontSize: 12,
 }
 
-/** The opened dock: every checkout and the loop in full, above the line. */
+/** The opened dock: every checkout and the loop in full, above the composer. */
 export const dockPanel: CSSProperties = {
   maxHeight: 'min(320px, 50vh)',
   overflowY: 'auto',
   overscrollBehavior: 'contain',
   display: 'flex',
   flexDirection: 'column',
-  marginBottom: 6,
   padding: '4px 4px 6px',
   boxSizing: 'border-box',
   // One card for the whole panel. Its rows are flat (see the stylesheet):
@@ -1851,9 +1858,6 @@ export const repositoryAutoFixCss = `
 }
 .dshClaudeDockPanel > div[data-dsh-claude-merged] {
   background: color-mix(in srgb, #a78bfa 9%, transparent) !important;
-}
-.dshClaudeDockLine:hover {
-  background: color-mix(in srgb, var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1)) 92%, var(--dsw-alias-label-primary) 8%) !important;
 }
 @media (max-width: 640px) {
   .dshClaudeDockPanel > div {
