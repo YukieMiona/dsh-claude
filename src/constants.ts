@@ -107,22 +107,6 @@ export const PROSE_RECORD_TYPE = 'plugin:dsh-claude/prose'
  *  happened: its card anchors at this record's seq, in call order. */
 export const CALL_RECORD_TYPE = 'plugin:dsh-claude/call'
 
-/** Native tool rows of Claude sessions carry `claude:<Claude tool name>`, a
- *  name only Claude sessions write, so the plugin's `tool.call.toolview`
- *  entries draw them in Claude Code's terminal form while the Host's own
- *  `bash`, `read`, … cards stay unchanged for every other session (and for
- *  the rows of older Claude sessions, which carry the Host names). */
-export const CLAUDE_TOOL_VIEW_PREFIX = 'claude:'
-/** The Claude tools whose rows get the prefix. Each one has a toolview
- *  entry; a prefixed name without an entry would get the Host's generic card
- *  titled with the prefixed name. TodoWrite keeps the Host's `todo_write`
- *  row: the Host's plan history reads that name. */
-export const CLAUDE_TOOL_VIEW_NAMES: readonly string[] = Object.freeze([
-  'Bash', 'BashOutput', 'KillShell', 'Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit',
-  'Grep', 'Glob', 'LS', 'WebFetch', 'WebSearch', 'Skill', 'ToolSearch', 'ExitPlanMode',
-  'TaskOutput', 'TaskStop',
-])
-
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const
 export const DEFAULT_CLAUDE_RENDER_MODE: ClaudeRenderMode = 'plugin'

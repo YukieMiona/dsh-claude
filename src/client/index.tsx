@@ -62,15 +62,10 @@ import { createOverlayChannel } from './ClaudePromptList.tsx'
 import { ClaudeHistorySearch } from './ClaudeHistorySearch.tsx'
 import { historyRows, listedDirectory, PromptHistory, type DirectoryListState } from './prompt-history.ts'
 import { installComposerKeys, registerFixedRows, watchEscapeSequence, type FixedInput, type FixedRow, type FixedRowsHost } from './composer-keys.ts'
-import { ClaudeToolView, type ClaudeToolViewProps } from './ClaudeToolView.tsx'
-import { CLAUDE_TOOL_VIEW_NAMES, CLAUDE_TOOL_VIEW_PREFIX } from '../constants.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     'shell.overlay': { kind: 'list'; scope: 'root' }
-    /** Declared by the Host's dsh-client-ui-tool, which this package does not
-     *  build against: keyed by the row's tool name. */
-    'tool.call.toolview': { kind: 'keyed'; scope: 'session'; owner: Omit<ClaudeToolViewProps, 't'> }
   }
 }
 
@@ -365,14 +360,6 @@ export function apply(ctx: Context): void {
       }
     },
   }, ClaudeCallNode))
-  // Claude's root tool calls in Claude Code's terminal form. Only the
-  // `claude:` names that Claude sessions write: the Host's own `bash`, `read`,
-  // … cards stay as they are for every other session.
-  ctx.slots.inject('tool.call.toolview', function* () {
-    for (const tool of CLAUDE_TOOL_VIEW_NAMES) {
-      yield ctx.slots.register({ name: 'tool.call.toolview', key: `${CLAUDE_TOOL_VIEW_PREFIX}${tool}`, locale: namespace }, ClaudeToolView)
-    }
-  })
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'claude-prose',

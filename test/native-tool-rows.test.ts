@@ -31,9 +31,9 @@ describe('native tool rows', () => {
     expect(announce?.type).toBe('assistant/message')
     expect(announce?.opts).toEqual({ surfaceOp: 'append' })
     const message = announce?.data.message as { content: { type: string; id: string; name: string; arguments: string }[] }
-    expect(message.content).toEqual([{ type: 'tool-call', id: 'toolu_1', name: 'claude:Bash', arguments: '{"command":"ls"}' }])
+    expect(message.content).toEqual([{ type: 'tool-call', id: 'toolu_1', name: 'bash', arguments: '{"command":"ls"}' }])
     expect(announce?.data.stream).toEqual([])
-    expect(call).toMatchObject({ type: 'tool/call', data: { turn: 3, step: 1, callId: 'toolu_1', name: 'claude:Bash', arguments: '{"command":"ls"}' } })
+    expect(call).toMatchObject({ type: 'tool/call', data: { turn: 3, step: 1, callId: 'toolu_1', name: 'bash', arguments: '{"command":"ls"}' } })
   })
 
   it('answers a call with a tool/result that cites the call row', () => {
@@ -186,10 +186,9 @@ describe('native tool rows', () => {
     expect(rows.draws('Bash')).toBe(true)
   })
 
-  it('names the rows the plugin toolview draws claude:<name> and keeps other names', () => {
-    expect(hostToolName('Bash')).toBe('claude:Bash')
-    expect(hostToolName('MultiEdit')).toBe('claude:MultiEdit')
-    expect(hostToolName('TodoWrite')).toBe('todo_write')
+  it('maps Claude tools to the Host card names and keeps unknown names', () => {
+    expect(hostToolName('Bash')).toBe('bash')
+    expect(hostToolName('MultiEdit')).toBe('edit')
     expect(hostToolName('mcp__x__y')).toBe('mcp__x__y')
     expect(hostToolName('constructor')).toBe('constructor')
   })
