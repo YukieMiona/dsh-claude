@@ -3871,8 +3871,22 @@ function outputKind(blockType: string | undefined): 'thinking' | 'text' | 'tool'
 }
 
 /** Writes prose records into `session`, or undefined on a Host without them. */
+type AppendPluginRecord = (session: never, type: never, data: never) => number
+
+/** DSH 0.2.3-alpha.4 moved appendPluginRecord from dsh-session to
+ *  dsh-session-store. Without it no call or prose record was written, and
+ *  every Agent, Workflow and question card was left undrawn (2026-12-07).
+ *  Loaded by name, so a Host without the package still loads the plugin. */
+let storeAppendPluginRecord: AppendPluginRecord | undefined
+const SESSION_STORE_PACKAGE = '@deepseek-ai/dsh-session-store'
+void import(SESSION_STORE_PACKAGE)
+  .then((module: { appendPluginRecord?: unknown }) => {
+    if (typeof module.appendPluginRecord === 'function') storeAppendPluginRecord = module.appendPluginRecord as AppendPluginRecord
+  })
+  .catch(() => undefined)
+
 function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
-  const append = (dshSession as { appendPluginRecord?: (session: never, type: never, data: never) => number }).appendPluginRecord
+  const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
 }
 
