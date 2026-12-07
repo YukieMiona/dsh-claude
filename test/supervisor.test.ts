@@ -1314,6 +1314,32 @@ describe('Claude supervisor', () => {
     await runtime.dispose()
   })
 
+  it('keeps the turn open for a task that task_started marks backgrounded, with no background list', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'run the suite in the background' })
+    const collected = collect(output)
+    const query = transport.queries[0]!
+    const input = query.input[Symbol.asyncIterator]()
+    await input.next()
+    query.push(init())
+    query.push({ type: 'system', subtype: 'task_started', task_id: 'suite', description: 'Run the suite', task_type: 'local_bash', is_backgrounded: true, session_id: 'claude-session-1' } as SDKMessage)
+    query.push(result('The suite runs in the background.'))
+    await vi.waitFor(() => expect(runtime.snapshots()[0]?.state).toBe('running'))
+    let settled = false
+    void collected.then(() => { settled = true })
+    await new Promise(done => setTimeout(done, 50))
+    expect(settled).toBe(false)
+    query.push({ type: 'system', subtype: 'task_notification', task_id: 'suite', status: 'completed', summary: 'suite passed', session_id: 'claude-session-1' } as SDKMessage)
+    const followUp = await input.next()
+    expect(followUp.value?.message.content).toContain('all settled')
+    query.push(delta('The suite passed.'))
+    query.push({ ...result('The suite passed.') as object, user_message_uuid: (followUp.value as { uuid?: string })?.uuid } as SDKMessage)
+    await expect(collected).resolves.toEqual(expect.arrayContaining([{ type: 'complete', text: 'The suite passed.' }]))
+    await runtime.dispose()
+  })
+
   it('keeps the turn open and asks Claude for one report after all background tasks settle', async () => {
     const transport = factory()
     const owner = fakeAgent()

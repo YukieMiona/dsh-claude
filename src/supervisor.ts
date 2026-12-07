@@ -2777,7 +2777,11 @@ export class ClaudeSupervisor {
     if (summary !== undefined) next.summary = summary
     const usage = message.usage ?? previous?.usage
     if (usage !== undefined) next.usage = usage
-    if (previous?.backgrounded === true) next.backgrounded = true
+    // task_started says whether the task runs detached (is_backgrounded). The
+    // flag was parsed and then dropped here, so a backgrounded Bash that no
+    // background_tasks_changed listed did not hold its turn open, and the
+    // turn closed while it ran (2026-12-07).
+    if (previous?.backgrounded === true || message.backgrounded === true) next.backgrounded = true
     const workflowName = message.workflowName ?? previous?.workflowName
     if (workflowName !== undefined) next.workflowName = workflowName
     // Each progress message carries the whole list; one without keeps the last.
