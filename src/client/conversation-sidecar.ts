@@ -327,11 +327,11 @@ function compactionOf(activity: ClaudeActivityEvent): ClaudeCompaction {
   }
 }
 
-export function lineCount(text: string): number {
+function lineCount(text: string): number {
   return text.length === 0 ? 0 : text.split(/\r?\n/u).length
 }
 
-export function editDiffs(toolName: string, input: Record<string, unknown> | undefined): readonly ClaudeTranscriptDiff[] | undefined {
+function editDiffs(toolName: string, input: Record<string, unknown> | undefined): readonly ClaudeTranscriptDiff[] | undefined {
   const path = inputString(input, 'file_path')
   if (path === undefined) return undefined
   if (toolName === 'MultiEdit' && Array.isArray(input?.edits)) {

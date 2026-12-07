@@ -25,11 +25,7 @@ function conversationCapture() {
     sidebarRight: { openTabIn: () => {}, closeIn: () => {}, toggleExpanded: () => {} },
     slots: {
       onEntryError: () => dispose,
-      inject(_name: string, register: () => unknown) {
-        // The Host also takes a generator that yields one disposer per entry.
-        const made = register()
-        if (made !== null && typeof made === 'object' && Symbol.iterator in made) for (const _ of made as Iterable<unknown>) { /* run it */ }
-      },
+      inject(_name: string, register: () => unknown) { register() },
       register(options: { readonly name: string; readonly key?: string }) {
         registrations.push(options)
         return dispose
@@ -52,15 +48,6 @@ describe('Claude client slot registration', () => {
     expect(captured.registrations.some(entry => entry.key === 'claude-prose')).toBe(true)
     expect(captured.registrations.some(entry => entry.key === 'claude-call')).toBe(true)
     expect(captured.registrations.some(entry => entry.name === 'conversation.chat.turnTail')).toBe(true)
-  })
-
-  it('draws only the claude: tool rows, never the Host tool names of other sessions', () => {
-    const captured = conversationCapture()
-    apply(captured.ctx as never)
-    const keys = captured.registrations.filter(entry => entry.name === 'tool.call.toolview').map(entry => entry.key)
-    expect(keys).toContain('claude:Bash')
-    expect(keys).toContain('claude:Edit')
-    expect(keys.every(key => key?.startsWith('claude:'))).toBe(true)
   })
 
   it('mounts the custom Claude definitions through the Desktop conversation service', () => {

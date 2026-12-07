@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { redactText, safeDetail } from './events.ts'
-import { CALL_RECORD_TYPE, CLAUDE_TOOL_VIEW_NAMES, CLAUDE_TOOL_VIEW_PREFIX, PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
+import { CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE } from './constants.ts'
 
 /**
  * Claude Code's own tool calls written into the Host session log as the
@@ -25,26 +25,31 @@ import { CALL_RECORD_TYPE, CLAUDE_TOOL_VIEW_NAMES, CLAUDE_TOOL_VIEW_PREFIX, PROS
  * Host writes `step/end` as soon as the stream finishes.
  */
 
-/** Claude tools the plugin's own toolview draws (client ClaudeToolView):
- *  their rows carry `claude:<name>`, a name no other session writes, so the
- *  Host's `bash`, `read`, … cards stay as they are everywhere else. Arguments
- *  pass through unchanged. */
-const CLAUDE_VIEW_TOOLS: ReadonlySet<string> = new Set(CLAUDE_TOOL_VIEW_NAMES)
-/** TodoWrite keeps the Host's card and name: the Host's plan history reads
- *  `todo_write` rows. */
-const HOST_TODO_TOOL = 'todo_write'
+/** Claude Code tool names mapped to the names of the Host's tool cards
+ *  (dsh-client-ui-tool toolviews). The cards read Claude's own argument keys
+ *  (`command`, `file_path`, `pattern`), so arguments pass through unchanged.
+ *  A name not listed keeps Claude's name and gets the generic card. */
+export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  Bash: 'bash',
+  Read: 'read',
+  Edit: 'edit',
+  MultiEdit: 'edit',
+  Write: 'write',
+  Grep: 'grep',
+  Glob: 'glob',
+  WebFetch: 'web_fetch',
+  WebSearch: 'web_search',
+  TodoWrite: 'todo_write',
+})
 
 /** Claude tools the plugin keeps drawing: a Task or Agent card nests its
  *  subagent's calls, an AskUserQuestion card shows the answers, and the Host
  *  has no card for a Workflow (it drew a generic row with the raw script). */
 export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'AskUserQuestion', 'Workflow'])
 
-/** The row name for one Claude tool: `claude:<name>` for a tool the
- *  plugin's toolview draws, `todo_write` for TodoWrite, else Claude's name
- *  (an MCP tool), which gets the Host's generic card. */
+/** The Host card name for one Claude tool. */
 export function hostToolName(name: string): string {
-  if (CLAUDE_VIEW_TOOLS.has(name)) return `${CLAUDE_TOOL_VIEW_PREFIX}${name}`
-  return name === 'TodoWrite' ? HOST_TODO_TOOL : name
+  return Object.hasOwn(HOST_TOOL_NAMES, name) ? HOST_TOOL_NAMES[name]! : name
 }
 
 /** A tool result kept in the log is capped: the full output stays in Claude's

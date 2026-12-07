@@ -3351,9 +3351,9 @@ describe('Claude native renderer mirroring', () => {
     const rows = rowsOf(owner.events)
     expect(rows.map(row => row.type)).toEqual(['assistant/message', 'tool/call', 'tool/result'])
     expect((rows[0]!.data.message as { content: unknown[] }).content).toEqual([
-      { type: 'tool-call', id: 'tool-1', name: 'claude:Bash', arguments: '{"command":"ls -la"}' },
+      { type: 'tool-call', id: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' },
     ])
-    expect(rows[1]!.data).toMatchObject({ turn: 1, step: 1, callId: 'tool-1', name: 'claude:Bash', arguments: '{"command":"ls -la"}' })
+    expect(rows[1]!.data).toMatchObject({ turn: 1, step: 1, callId: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' })
     expect(rows[2]).toMatchObject({ surfaceOp: 'append', sourceEventSeqs: [rows[1]!.seq] })
     expect(rows[2]!.data.message).toMatchObject({ toolCallId: 'tool-1', isError: false, content: [{ type: 'text', text: 'listed' }] })
     // The Host draws the card, so the plugin transcript must not.
