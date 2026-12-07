@@ -2954,8 +2954,16 @@ export class ClaudeSupervisor {
       this.#emitProse(active, 'text', result.text)
     }
     await this.#upsertTranscriptText(active)
-    // Kept in the segment: it is part of the reply, which the final blocks
-    // (or the unmarked row of a turn that ends early) carry.
+    // The turn now waits on background tasks, maybe for a long time. Its
+    // prose so far goes to the log now, as records and marked rows: the live
+    // block is not saved, so a reload or another device showed nothing until
+    // the turn ended, and a message sent meanwhile drew above it (2026-12-07).
+    if (active.rows !== undefined && active.segment.length > 0 && active.rows.settleProse(active.segment)) {
+      active.segment.length = 0
+      active.output.push({ type: 'live-reset' })
+    }
+    // Otherwise kept in the segment: the final blocks (or the unmarked row of
+    // a turn that ends early) carry it.
     active.segmentBreak = true
     active.output.push({ type: 'segment-complete', text: active.text })
     active.sawTextDelta = false

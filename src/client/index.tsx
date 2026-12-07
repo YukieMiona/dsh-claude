@@ -577,16 +577,19 @@ ${error.stack ?? ''}`
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-working-dock',
-    // Last in the dock, so it sits right above the input bar.
-    order: 42,
+    // First in the dock: it floats upward from a seat with no height, so
+    // it lies over the foot of the chat and never over a dock bar (at the
+    // end of the dock it covered the repository bar, 2026-12-07).
+    order: 1,
     locale: namespace,
     inject: (): ClaudeWorkingDockInjected => ({ t }),
   }, ClaudeWorkingDock))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-compact-card',
-    // Under the repository readout, above the working line.
-    order: 30,
+    // Floats like the working line, from the top of the dock; the two never
+    // show at once (the card shows only between turns).
+    order: 1.1,
     locale: namespace,
     inject: (sessionId: string): ClaudeCompactCardInjected => ({
       t,
