@@ -130,6 +130,7 @@ function useClaudeTab(useTabInfo: UseSidebarRightTabInfo, noteTab: ClaudeTabFace
   const closeDetails = useCallback(() => { actions.close() }, [actions])
   return {
     closeDetails,
+    tabId,
     params: (info.tab.navigation.params ?? {}) as ClaudeTabParams,
   }
 }
@@ -152,9 +153,38 @@ export function ClaudePlanTab({ useTabInfo, noteTab, ...panel }: TabBodyProps<Cl
   return <ClaudePlanPanel {...panel} closeDetails={closeDetails} />
 }
 
+/** The Host restores an open tab after a page reload without its navigation
+ *  params, so a Teammate tab forgot whose conversation it showed ("no longer
+ *  on the task board"). The id is kept per tab in the page's storage. */
+const TEAMMATE_TAB_KEY = 'dsh-claude:teammate-tabs'
+const MAX_REMEMBERED_TEAMMATE_TABS = 50
+
+function rememberedTeammates(): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(TEAMMATE_TAB_KEY) ?? '{}')
+    return parsed !== null && typeof parsed === 'object' ? parsed as Record<string, string> : {}
+  } catch {
+    return {}
+  }
+}
+
+export function teammateOfTab(tabId: string, fromParams: string | undefined): string {
+  const remembered = rememberedTeammates()
+  if (fromParams === undefined || fromParams === '') return remembered[tabId] ?? ''
+  if (remembered[tabId] !== fromParams) {
+    const entries = Object.entries({ ...remembered, [tabId]: fromParams }).slice(-MAX_REMEMBERED_TEAMMATE_TABS)
+    try {
+      globalThis.localStorage?.setItem(TEAMMATE_TAB_KEY, JSON.stringify(Object.fromEntries(entries)))
+    } catch {
+      // Storage full or blocked: the tab still shows its teammate until a reload.
+    }
+  }
+  return fromParams
+}
+
 export function ClaudeTeammateTab({ useTabInfo, noteTab, ...panel }: TabBodyProps<Omit<ClaudeTeammatePanelProps, 'taskId'>>) {
-  const { closeDetails, params } = useClaudeTab(useTabInfo, noteTab)
-  return <ClaudeTeammatePanel {...panel} closeDetails={closeDetails} taskId={params.teammate ?? ''} />
+  const { closeDetails, params, tabId } = useClaudeTab(useTabInfo, noteTab)
+  return <ClaudeTeammatePanel {...panel} closeDetails={closeDetails} taskId={teammateOfTab(tabId, params.teammate)} />
 }
 
 /** The session's Claude Agent Team, beside the chat. A member opens its own
