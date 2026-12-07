@@ -2398,7 +2398,7 @@ describe('Claude supervisor', () => {
     const runDir = join(sidecarRoots.at(-1)!, 'claude-config', 'projects', '-work', 'claude-session-1', 'subagents', 'workflows', 'wf_1')
     await mkdir(runDir, { recursive: true })
     await writeFile(join(runDir, 'agent-a1.jsonl'), [
-      { type: 'user', agentId: 'a1', message: { role: 'user', content: 'Review the fix.' } },
+      { type: 'user', agentId: 'a1', message: { role: 'user', content: '[Workflow harness] The computed task text follows:\n  Review the fix.\n  Then say done.' } },
       { type: 'assistant', agentId: 'a1', message: { role: 'assistant', content: [{ type: 'text', text: 'Reading the file.' }, { type: 'tool_use', id: 'w-read', name: 'Read', input: { file_path: 'src/a.ts' } }] } },
       { type: 'user', agentId: 'a1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w-read', content: 'export const a = 1' }] } },
     ].map(line => JSON.stringify(line)).join('\n') + '\n')
@@ -2423,6 +2423,7 @@ describe('Claude supervisor', () => {
       ['subagent', 'completed', 'review:fix'],
     ])
     const team = deriveTeam(activities, [])
+    expect(team.members.find(member => member.taskId === 'a1')?.prompt).toBe('Review the fix.\nThen say done.')
     expect(team.members.filter(member => member.role === 'teammate').map(member => [member.name, member.status, member.toolUseId])).toEqual([
       ['review:fix', 'completed', parent],
       ['verify:1', 'completed', 'workflow-agent:a2'],

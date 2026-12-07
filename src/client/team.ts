@@ -142,6 +142,10 @@ function workflowMembers(
       member.name = activity.title
       member.description = activity.title
     }
+    if (lifecycle && activity.phase === 'started') {
+      const prompt = text(parseRecord(activity.detail)?.prompt)
+      if (prompt !== undefined) member.prompt = prompt
+    }
     member.lastActive = at(activity)
     if (lifecycle && (activity.phase === 'completed' || activity.phase === 'failed')) member.status = activity.phase
     else if (activity.toolName !== undefined && activity.phase === 'started') member.lastToolName = activity.toolName
