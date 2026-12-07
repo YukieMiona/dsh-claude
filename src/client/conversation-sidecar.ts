@@ -1,7 +1,7 @@
 import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ClaudeActivityEvent, ClaudeActivityPhase, ClaudeTaskInfo, ClaudeTaskStatus, ClaudeUsage, ClaudeWorkflowProgress } from '../events.ts'
+import { isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeActivityPhase, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeUsage, type ClaudeWorkflowProgress } from '../events.ts'
 import { API_RETRY_TITLE, CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
@@ -117,6 +117,8 @@ function isTaskActivity(value: ClaudeActivityEvent): boolean {
 }
 
 export function presentable(activity: ClaudeActivityEvent): boolean {
+  // A Workflow agent's work shows in its teammate tab, not in the conversation.
+  if (isWorkflowAgentParent(activity.parentToolUseId)) return false
   if (isTaskActivity(activity)) return true
   if (activity.kind === 'tool-call' || activity.kind === 'tool-result') return false
   if (activity.isError === true) return true
