@@ -569,8 +569,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 declare const name = "dsh-claude-client";
+/** How long a `?dshc-open` request waits for the session list to be ready. */
+declare const OPEN_REQUEST_WAIT_MS = 120000;
 declare const inject: string[];
 declare function apply(ctx: Context): void;
 //#endregion
-export { apply, inject, name };
+export { OPEN_REQUEST_WAIT_MS, apply, inject, name };
 //# sourceMappingURL=client.d.ts.map
