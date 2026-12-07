@@ -219,12 +219,17 @@ function claudeEnv(options: SpawnOptions, probe: HostSpawnProbe, trustedEnv: Rea
   // by default for every model newer than the CLI's legacy list (Opus 4.8+,
   // Opus 5.x, Fable, Sonnet 5); they feed the Host to-do dock and the team
   // board, so the plugin opts in. A user's own setting still wins.
+  // Next-prompt suggestions: without the flag the CLI offers one only on
+  // every tenth turn once earlier ones went unused, and none after eight
+  // turns with no person seen; an SDK host sends no such signal (read in the
+  // CLI 2.1.337 code, not measured).
   // `hostSpawnEnv` goes last: it never overrides a caller's
   // GIT_CONFIG_GLOBAL, and IS_SANDBOX must hold for root regardless.
   return appendToolPaths({
     ...scrubClaudeSpawnEnv({
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '1',
       HOME: process.env.HOME || '/root',
       USER: process.env.USER || 'root',
       ...options.env,
