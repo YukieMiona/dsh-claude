@@ -3887,7 +3887,13 @@ void import(SESSION_STORE_PACKAGE)
   .then((module: { appendPluginRecord?: unknown }) => {
     if (typeof module.appendPluginRecord === 'function') storeAppendPluginRecord = module.appendPluginRecord as AppendPluginRecord
   })
-  .catch(() => undefined)
+  // Only a Host older than 0.2.3-alpha.4 lacks the package, and it has the
+  // function in dsh-session. Anywhere else this is a fault worth a line.
+  .catch((error: unknown) => {
+    if (typeof (dshSession as { appendPluginRecord?: unknown }).appendPluginRecord !== 'function') {
+      console.warn(`dsh-claude: ${SESSION_STORE_PACKAGE} did not load, so no call or prose record is written: ${String(error)}`)
+    }
+  })
 
 function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord

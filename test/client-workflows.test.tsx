@@ -42,6 +42,21 @@ describe('deriveWorkflowRuns', () => {
     expect(html).toContain('title="do verify:1"')
   })
 
+  it('places an agent with no recorded run by the live board, or under an unassigned run', () => {
+    ordinal = 0
+    const activities = [
+      row({ kind: 'tool-call', toolUseId: 'wf-3', toolName: 'Workflow', detail: JSON.stringify({ name: 'live' }) }),
+      row({ parentToolUseId: 'workflow-agent:c1', taskId: 'c1', title: 'old:1' }),
+      row({ parentToolUseId: 'workflow-agent:c2', taskId: 'c2', title: 'old:2' }),
+    ]
+    const tasks: ClaudeTaskInfo[] = [{ taskId: 'w3', toolUseId: 'wf-3', taskType: 'local_workflow', status: 'running', description: 'live', workflow: { phases: [], agents: [{ index: 1, label: 'old:1', state: 'running', agentId: 'c1' }] } }]
+    const runs = deriveWorkflowRuns(activities, tasks, deriveTeam(activities, tasks).workflowAgents)
+    expect(runs.map(run => [run.toolUseId, run.phases.flatMap(phase => phase.agents.map(agent => agent.name))])).toEqual([
+      ['wf-3', ['old:1']],
+      ['workflow-unassigned', ['old:2']],
+    ])
+  })
+
   it('reads the run name from the script meta or the saved name', () => {
     expect(workflowRunName(JSON.stringify({ script: "export const meta = {\n  name: 'find-bugs',\n}" }))).toBe('find-bugs')
     expect(workflowRunName(JSON.stringify({ name: 'nightly' }))).toBe('nightly')
