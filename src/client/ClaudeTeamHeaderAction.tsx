@@ -60,7 +60,7 @@ const TEAM_CSS = [
   '.dsh-claude-team-task-state{color:var(--dsw-alias-label-tertiary);align-items:center;gap:6px;margin-left:auto;font-size:11px;display:inline-flex;flex:none}',
   '.dsh-claude-team-task p{color:var(--dsw-alias-label-secondary);white-space:pre-wrap;margin:5px 0;font-size:12px;line-height:18px;overflow-wrap:anywhere}',
   '.dsh-claude-team-meta{line-height:20px}.dsh-claude-team-meta>span{margin-right:10px}',
-  '.dsh-claude-workflow-phase+.dsh-claude-workflow-phase{margin-top:10px}.dsh-claude-workflow-phase>.dsh-claude-team-meta{margin:0 0 4px 4px}',
+  '.dsh-claude-workflows-phase+.dsh-claude-workflows-phase{margin-top:10px}.dsh-claude-workflows-phase>.dsh-claude-team-meta{margin:0 0 4px 4px}',
 ].join('')
 
 let cssInjected = false

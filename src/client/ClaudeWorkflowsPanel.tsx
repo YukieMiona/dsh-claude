@@ -71,7 +71,7 @@ export function ClaudeWorkflowsPanel({ t, runs, openAgent }: ClaudeWorkflowsPane
             <span className="dsh-claude-team-count">{run.agentCount}</span>
           </h3>
           {run.phases.map((phase, index) => (
-            <div key={phase.title ?? `phase-${String(index)}`} className="dsh-claude-workflow-phase">
+            <div key={phase.title ?? `phase-${String(index)}`} className="dsh-claude-workflows-phase">
               {phase.title === undefined ? null : <div className="dsh-claude-team-meta">{phase.title}</div>}
               <div className="dsh-claude-team-roster">
                 {phase.agents.map(agent => (

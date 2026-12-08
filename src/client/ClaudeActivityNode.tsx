@@ -1,5 +1,5 @@
 import type { ClaudeTranscriptItem } from './conversation-sidecar.ts'
-import { useCallback, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import {
   DiffBlock,
   type DiffBlockLabels,
@@ -27,7 +27,12 @@ export interface ClaudeActivityNodeInjected {
   backgroundCall?: (toolUseId: string) => Promise<string>
   /** Turns inline-code paths of existing files into Sidebar links. */
   files?: FileMentionSource
+  /** Open one Workflow agent's conversation in a Teammate tab. */
+  openAgent?: (agentId: string) => void
 }
+
+/** The opener a Workflow card's agent lines use; the chat nodes provide it. */
+export const ClaudeOpenAgentContext = createContext<((agentId: string) => void) | undefined>(undefined)
 export type ClaudeActivityNodeProps = Omit<ChatNodeViewProps<'claude-activity-step'>, 't'> & ClaudeActivityNodeInjected & { t: Translate }
 
 const EMPTY_TASKS = [] as const
@@ -116,6 +121,8 @@ const ACTIVITY_CSS = [
   '.dsh-claude-flow-subcalls{display:flex;flex-direction:column;gap:2px;margin:4px 0 4px 22px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:22px}',
   '.dsh-claude-workflow-phase{color:var(--dsw-alias-label-secondary);font-weight:600}',
   '.dsh-claude-workflow-agent{padding-left:14px}',
+  '.dsh-claude-workflow-agent-open{display:block;width:100%;margin:0;padding:0 0 0 14px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
+  '.dsh-claude-workflow-agent-open:hover,.dsh-claude-workflow-agent-open:focus-visible{outline:none;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
   '.dsh-claude-compaction{display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
   '.dsh-claude-compaction::before,.dsh-claude-compaction::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 12%, transparent))}',
   '.dsh-claude-compaction-label{flex:none;white-space:nowrap}',
@@ -149,7 +156,15 @@ export function workflowAgentLine(agent: ClaudeWorkflowAgent): string {
 
 /** The run's phases in order, each with its agents; agents the run did not
  *  place in a phase come last. */
-function WorkflowRun({ workflow }: { workflow: ClaudeWorkflowView }) {
+function WorkflowAgentLine({ agent, className }: { agent: ClaudeWorkflowAgent; className?: string }) {
+  const openAgent = useContext(ClaudeOpenAgentContext)
+  const line = workflowAgentLine(agent)
+  if (openAgent === undefined || agent.agentId === undefined) return <div className={className}>{line}</div>
+  const agentId = agent.agentId
+  return <button type="button" className="dsh-claude-workflow-agent-open" title={agent.label} onClick={() => { openAgent(agentId) }}>{line}</button>
+}
+
+export function ClaudeWorkflowRun({ workflow }: { workflow: ClaudeWorkflowView }) {
   if (workflow.phases.length === 0 && workflow.agents.length === 0) return null
   const phases = [...workflow.phases].sort((left, right) => left.index - right.index)
   const placed = new Set(phases.map(phase => phase.index))
@@ -163,11 +178,11 @@ function WorkflowRun({ workflow }: { workflow: ClaudeWorkflowView }) {
         <div key={`phase:${String(phase.index)}`}>
           <div className="dsh-claude-workflow-phase">{phase.title}</div>
           {agents(phase.index).map(agent => (
-            <div key={`agent:${String(agent.index)}`} className="dsh-claude-workflow-agent">{workflowAgentLine(agent)}</div>
+            <WorkflowAgentLine key={`agent:${String(agent.index)}`} agent={agent} className="dsh-claude-workflow-agent" />
           ))}
         </div>
       ))}
-      {loose.map(agent => <div key={`agent:${String(agent.index)}`}>{workflowAgentLine(agent)}</div>)}
+      {loose.map(agent => <WorkflowAgentLine key={`agent:${String(agent.index)}`} agent={agent} />)}
     </div>
   )
 }
@@ -480,7 +495,7 @@ export function ClaudeTranscriptToolItem({ tool, t, onBackground }: { tool: Clau
             ))}
           </div>
         )}
-        {tool.workflow === undefined ? null : <WorkflowRun workflow={tool.workflow} />}
+        {tool.workflow === undefined ? null : <ClaudeWorkflowRun workflow={tool.workflow} />}
         <ToolPresentation tool={tool} t={t} />
       </div>
     </details>
@@ -602,7 +617,7 @@ export function ClaudeTurnUsage({ usage, t }: { usage: ClaudeUsage; t: Translate
   )
 }
 
-export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCall, files }: ClaudeActivityNodeProps) {
+export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCall, files, openAgent }: ClaudeActivityNodeProps) {
   ensureActivityCss()
   const marker = node.data
   const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
@@ -612,13 +627,17 @@ export function ClaudeActivityNode({ node, useClaudeProjection, t, backgroundCal
     [activities, marker.step, marker.turn, tasks],
   )
   if (items.length === 0) return null
-  return <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />
+  return (
+    <ClaudeOpenAgentContext.Provider value={openAgent}>
+      <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />
+    </ClaudeOpenAgentContext.Provider>
+  )
 }
 
 export type ClaudeCallNodeProps = Omit<ChatNodeViewProps<'claude-call'>, 't'> & ClaudeActivityNodeInjected & { t: Translate }
 
 /** One plugin-drawn call card at its call record (claudeCallDefinition). */
-export function ClaudeCallNode({ node, useClaudeProjection, t, backgroundCall, files }: ClaudeCallNodeProps) {
+export function ClaudeCallNode({ node, useClaudeProjection, t, backgroundCall, files, openAgent }: ClaudeCallNodeProps) {
   ensureActivityCss()
   const marker = node.data
   const activities = useClaudeProjection(value => selectStepActivities(value, marker.turn, marker.step))
@@ -631,7 +650,11 @@ export function ClaudeCallNode({ node, useClaudeProjection, t, backgroundCall, f
     [activities, marker.step, marker.turn, marker.toolUseId, marker.ordinal, tasks],
   )
   if (items.length === 0) return null
-  return <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />
+  return (
+    <ClaudeOpenAgentContext.Provider value={openAgent}>
+      <ClaudeTranscriptFlow items={items} t={t} {...(backgroundCall === undefined ? {} : { onBackground: backgroundCall })} {...(files === undefined ? {} : { files })} />
+    </ClaudeOpenAgentContext.Provider>
+  )
 }
 
 function ClaudeTranscriptText({ text, labels, files, t }: { text: string; labels: ClaudeMarkdownLabels; files: FileMentionSource | undefined; t: Translate }) {

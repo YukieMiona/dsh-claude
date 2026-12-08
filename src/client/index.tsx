@@ -345,6 +345,7 @@ export function apply(ctx: Context): void {
       const files = filesFor(sessionId)
       return {
         backgroundCall: toolUseId => backgroundToolCall(sessionId, toolUseId),
+        openAgent: agentId => { sidebarTabs.open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: agentId }) },
         ...(files === undefined ? {} : { files }),
       }
     },
@@ -357,6 +358,7 @@ export function apply(ctx: Context): void {
       const files = filesFor(sessionId)
       return {
         backgroundCall: toolUseId => backgroundToolCall(sessionId, toolUseId),
+        openAgent: agentId => { sidebarTabs.open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: agentId }) },
         ...(files === undefined ? {} : { files }),
       }
     },

@@ -4,6 +4,7 @@ import type { ClaudeActivityEvent, ClaudeTaskInfo } from '../src/events.ts'
 import { deriveTeam } from '../src/client/team.ts'
 import { deriveWorkflowRuns, workflowRunName } from '../src/client/workflows.ts'
 import { ClaudeWorkflowsPanel } from '../src/client/ClaudeWorkflowsPanel.tsx'
+import { ClaudeOpenAgentContext, ClaudeWorkflowRun } from '../src/client/ClaudeActivityNode.tsx'
 import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 
 const t = (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>): string =>
@@ -61,5 +62,19 @@ describe('deriveWorkflowRuns', () => {
     expect(workflowRunName(JSON.stringify({ script: "export const meta = {\n  name: 'find-bugs',\n}" }))).toBe('find-bugs')
     expect(workflowRunName(JSON.stringify({ name: 'nightly' }))).toBe('nightly')
     expect(workflowRunName(undefined)).toBeUndefined()
+  })
+})
+
+describe('Workflow card agent lines', () => {
+  const workflow = { phases: [{ index: 1, title: 'Review' }], agents: [{ index: 1, label: 'review:1', phaseIndex: 1, state: 'running', agentId: 'a1' }, { index: 2, label: 'old', phaseIndex: 1, state: 'done' }] }
+
+  it('draws an agent with an id as a button when the chat can open agents', () => {
+    const html = renderToStaticMarkup(<ClaudeOpenAgentContext.Provider value={() => undefined}><ClaudeWorkflowRun workflow={workflow} /></ClaudeOpenAgentContext.Provider>)
+    expect(html).toMatch(/<button[^>]*class="dsh-claude-workflow-agent-open"[^>]*>[^<]*review:1/u)
+    expect(html).not.toMatch(/<button[^>]*>[^<]*old/u)
+  })
+
+  it('draws plain lines without an opener', () => {
+    expect(renderToStaticMarkup(<ClaudeWorkflowRun workflow={workflow} />)).not.toContain('dsh-claude-workflow-agent-open')
   })
 })
