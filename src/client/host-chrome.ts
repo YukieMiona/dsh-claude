@@ -73,7 +73,12 @@ const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-c
 const EMPTY_ANSWER_BLOCK_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-chat-flow-kind="assistant-step"] [data-text-interaction-source]:empty{display:none!important}`
 const DUPLICATE_CONTEXT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] [data-session-panel-section="claude-style-context"]{display:none!important}`
 
-export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}`
+/** The display switches of the plugin's settings (display-switches.ts). */
+export const HIDE_TURN_DURATION_ATTRIBUTE = 'data-dsh-claude-hide-turn-duration'
+export const HIDE_WORKING_DOCK_ATTRIBUTE = 'data-dsh-claude-hide-working-dock'
+const DISPLAY_SWITCH_CSS = `body[${HIDE_TURN_DURATION_ATTRIBUTE}] .dsh-claude-turn-closing{display:none!important}body[${HIDE_WORKING_DOCK_ATTRIBUTE}] [data-claude-working-dock]{display:none!important}`
+
+export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}${DISPLAY_SWITCH_CSS}`
 
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */

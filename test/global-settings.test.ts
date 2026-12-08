@@ -232,6 +232,19 @@ describe('Claude Code global settings registry', () => {
     expect((await readGlobalSettings({ paths })).settings.find(setting => setting.key === 'linkedRepositories')).toMatchObject({ value: 'auto' })
   })
 
+  it('stores the turn duration and working dock switches, shown by default', async () => {
+    const paths = await fixture()
+    const initial = await readGlobalSettings({ paths })
+    for (const key of ['turnDuration', 'workingDock']) {
+      expect(initial.settings.find(setting => setting.key === key)).toMatchObject({ kind: 'select', value: 'shown', effect: 'immediate' })
+    }
+    await updateGlobalSettings({ turnDuration: 'hidden', workingDock: 'hidden' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ turnDuration: 'hidden', workingDock: 'hidden' })
+    await updateGlobalSettings({ turnDuration: 'shown' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ workingDock: 'hidden' })
+    await expect(updateGlobalSettings({ workingDock: 'off' }, { paths })).rejects.toThrow('Invalid value')
+  })
+
   it('serializes concurrent changes without producing malformed settings', async () => {
     const paths = await fixture()
     await Promise.all([

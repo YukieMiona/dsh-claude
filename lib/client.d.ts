@@ -68,6 +68,12 @@ declare const en: {
   readonly proseEnhanced: "On";
   readonly proseEffect: "Gives headings, bold, italics, inline code, list markers, quotes and links their own colours, and paints the code block on a dark outlined surface. This overrides the Claude-desktop palette this package matches by default. Only applies under the plugin renderer, and takes effect immediately rather than on the next turn.";
   readonly linkedRepositories: "Git status bar";
+  readonly turnDurationSetting: "Turn duration";
+  readonly turnDurationEffect: "The “✻ Took” line under each finished turn. Applies at once.";
+  readonly workingDockSetting: "Progress line when scrolled up";
+  readonly workingDockEffect: "The current step and clock above the composer while a turn runs and you read further up. Applies at once.";
+  readonly displayShown: "Shown";
+  readonly displayHidden: "Hidden";
   readonly linkedRepositoriesAuto: "One line (click to open)";
   readonly linkedRepositoriesHidden: "One line, without other checkouts";
   readonly linkedRepositoriesExpanded: "Open by default";
