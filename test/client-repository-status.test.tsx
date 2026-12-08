@@ -812,6 +812,13 @@ describe('linked repositories view', () => {
     expect(markup).not.toContain('/extra1')
   })
 
+  it('draws no line at all when the git bar is off', () => {
+    applyLinkedRepositoriesMode('off')
+    expect(render({ ...projection, repositories: [extraRepo1, extraRepo2] })).not.toContain('dshClaudeDockLine')
+    applyLinkedRepositoriesMode('auto')
+    expect(render({ ...projection, repositories: [extraRepo1, extraRepo2] })).toContain('class="dshClaudeDockLine"')
+  })
+
   it('collapses to one line of plain text under the composer, and a click opens the panel above it', () => {
     applyLinkedRepositoriesMode('auto')
     // Claude Code's status line is dim text: the line draws no card.

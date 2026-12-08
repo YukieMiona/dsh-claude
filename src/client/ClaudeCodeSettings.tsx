@@ -325,6 +325,7 @@ export const SETTING_OPTION_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>
   'workingDock:shown': 'displayShown',
   'workingDock:hidden': 'displayHidden',
   'linkedRepositories:hidden': 'linkedRepositoriesHidden',
+  'linkedRepositories:off': 'linkedRepositoriesOff',
   'linkedRepositories:expanded': 'linkedRepositoriesExpanded',
 }
 
