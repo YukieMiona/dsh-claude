@@ -76,8 +76,9 @@ declare const en: {
   readonly displayHidden: "Hidden";
   readonly linkedRepositoriesAuto: "One line (click to open)";
   readonly linkedRepositoriesHidden: "One line, without other checkouts";
+  readonly linkedRepositoriesOff: "Hidden";
   readonly linkedRepositoriesExpanded: "Open by default";
-  readonly linkedRepositoriesEffect: "The git status bar above the composer is always one line: this session's checkout, a chip for each other checkout the session changed, and the loop countdown. Clicking it opens the full details and controls. Takes effect immediately.";
+  readonly linkedRepositoriesEffect: "The git status bar above the composer is always one line: this session's checkout, a chip for each other checkout the session changed, and the loop countdown. Clicking it opens the full details and controls. With “Hidden” the line does not show. Takes effect immediately.";
   readonly worktreeBranchPrefix: "Worktree branch prefix";
   readonly worktreeBranchPrefixEffect: "Prefix changes apply to subsequently generated Worktree branches. Explicit full branch names remain unchanged.";
   readonly maxProcessesSetting: "Claude process limit";

@@ -144,9 +144,9 @@ export const API_RETRY_TITLE = 'Claude API retry'
  *  countdown) that opens a panel with every row in full.
  *
  *  'auto' starts closed; 'hidden' leaves the other checkouts out;
- *  'expanded' starts with the panel open. */
-export type ClaudeLinkedRepositoriesMode = 'auto' | 'hidden' | 'expanded'
-export const CLAUDE_LINKED_REPOSITORIES_MODES = ['auto', 'hidden', 'expanded'] as const
+ *  'expanded' starts with the panel open; 'off' shows no line and no panel. */
+export type ClaudeLinkedRepositoriesMode = 'auto' | 'hidden' | 'expanded' | 'off'
+export const CLAUDE_LINKED_REPOSITORIES_MODES = ['auto', 'hidden', 'expanded', 'off'] as const
 export const DEFAULT_CLAUDE_LINKED_REPOSITORIES_MODE: ClaudeLinkedRepositoriesMode = 'auto'
 
 export function isClaudeLinkedRepositoriesMode(value: unknown): value is ClaudeLinkedRepositoriesMode {

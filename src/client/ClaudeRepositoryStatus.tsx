@@ -888,7 +888,7 @@ function useDockState(
   const mode = useLinkedRepositoriesMode()
   const count = (sends ?? loop?.sends ?? []).length
   return {
-    visible: !blank && owned && (repository !== undefined || loop !== undefined || count > 0),
+    visible: mode !== 'off' && !blank && owned && (repository !== undefined || loop !== undefined || count > 0),
     repository,
     loop,
     others: mode === 'hidden' ? [] : (repositories ?? []),
