@@ -223,6 +223,9 @@ function claudeEnv(options: SpawnOptions, probe: HostSpawnProbe, trustedEnv: Rea
   // every tenth turn once earlier ones went unused, and none after eight
   // turns with no person seen; an SDK host sends no such signal (read in the
   // CLI 2.1.337 code, not measured).
+  // Artifacts (claude.ai/artifact pages the account owns): the CLI leaves
+  // them off under an SDK host unless this is set ("Artifacts MCP server not
+  // added: artifact_tool_off (sdk_default_off)" in its debug log, 2026-12-08).
   // `hostSpawnEnv` goes last: it never overrides a caller's
   // GIT_CONFIG_GLOBAL, and IS_SANDBOX must hold for root regardless.
   return appendToolPaths({
@@ -230,6 +233,7 @@ function claudeEnv(options: SpawnOptions, probe: HostSpawnProbe, trustedEnv: Rea
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
       CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '1',
+      CLAUDE_CODE_ARTIFACT: '1',
       HOME: process.env.HOME || '/root',
       USER: process.env.USER || 'root',
       ...options.env,
