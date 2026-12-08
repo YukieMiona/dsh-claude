@@ -354,6 +354,36 @@ const LINKED_REPOSITORIES: SelectSettingDescriptor = {
   },
 }
 
+/** A shown/hidden switch for one piece of the plugin's own chat chrome,
+ *  applied by the Client at once. Shown is the default and is not stored. */
+export const DISPLAY_SWITCH_VALUES = ['shown', 'hidden'] as const
+export type DisplaySwitch = (typeof DISPLAY_SWITCH_VALUES)[number]
+
+function displaySwitch(key: 'turnDuration' | 'workingDock'): SelectSettingDescriptor {
+  return {
+    key,
+    kind: 'select',
+    document: 'plugin',
+    effect: 'immediate',
+    async options() {
+      return DISPLAY_SWITCH_VALUES.map(value => ({ value, label: value, source: 'built-in' as const }))
+    },
+    read(document) {
+      return document[key] === 'hidden' ? 'hidden' : 'shown'
+    },
+    apply(document, value) {
+      if (value !== 'shown' && value !== 'hidden') throw new Error(`Invalid value for global setting ${key}`)
+      if (value === 'shown') delete document[key]
+      else document[key] = value
+    },
+  }
+}
+
+/** "✻ Took 7m 58s" under each finished turn. */
+const TURN_DURATION = displaySwitch('turnDuration')
+/** The running turn's step and clock above the composer while scrolled up. */
+const WORKING_DOCK = displaySwitch('workingDock')
+
 function isBoundedInteger(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
@@ -386,7 +416,7 @@ function integerSetting(
 const MAX_PROCESSES = integerSetting('maxProcesses', 1, MAX_PROCESSES_LIMIT, limits => limits.maxProcesses, 'immediate')
 const IDLE_TIMEOUT_MINUTES = integerSetting('idleTimeoutMinutes', 1, MAX_IDLE_TIMEOUT_MINUTES, limits => Math.max(1, Math.round(limits.idleTimeoutMs / 60_000)))
 
-const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES]
+const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES]
 const DESCRIPTOR_BY_KEY = new Map(DESCRIPTORS.map(descriptor => [descriptor.key, descriptor]))
 let pendingWrite: Promise<unknown> = Promise.resolve()
 

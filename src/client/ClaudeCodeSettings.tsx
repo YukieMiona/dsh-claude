@@ -5,6 +5,7 @@ import type { PlanUsageReport, PlanUsageWindow } from '../plan-usage.ts'
 import { DEFAULT_CLAUDE_PROSE_MODE, isClaudeProseMode, type ClaudeProseMode } from '../constants.ts'
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
+import { applyDisplaySwitches } from './display-switches.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import * as styles from './styles.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
@@ -295,6 +296,8 @@ export const SETTING_COPY: Readonly<Record<string, { label: ClaudeCodeSettingsKe
   renderer: { label: 'renderer', hint: 'rendererEffect' },
   prose: { label: 'prose', hint: 'proseEffect' },
   linkedRepositories: { label: 'linkedRepositories', hint: 'linkedRepositoriesEffect' },
+  turnDuration: { label: 'turnDurationSetting', hint: 'turnDurationEffect' },
+  workingDock: { label: 'workingDockSetting', hint: 'workingDockEffect' },
   worktreeBranchPrefix: { label: 'worktreeBranchPrefix', hint: 'worktreeBranchPrefixEffect' },
   maxProcesses: { label: 'maxProcessesSetting', hint: 'maxProcessesEffect' },
   idleTimeoutMinutes: { label: 'idleTimeoutSetting', hint: 'idleTimeoutEffect' },
@@ -317,6 +320,10 @@ export const SETTING_OPTION_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>
   'prose:plain': 'prosePlain',
   'prose:enhanced': 'proseEnhanced',
   'linkedRepositories:auto': 'linkedRepositoriesAuto',
+  'turnDuration:shown': 'displayShown',
+  'turnDuration:hidden': 'displayHidden',
+  'workingDock:shown': 'displayShown',
+  'workingDock:hidden': 'displayHidden',
   'linkedRepositories:hidden': 'linkedRepositoriesHidden',
   'linkedRepositories:expanded': 'linkedRepositoriesExpanded',
 }
@@ -569,6 +576,7 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
       // stylesheet that boot could not reach.
       applyClaudeMarkdownTheme(proseModeOf(payload.settings))
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
+      applyDisplaySwitches(payload.settings)
     } catch (cause) {
       setGlobalSettingsError(cardFailure(cause))
     } finally {
