@@ -19,6 +19,7 @@ import type { ClaudeUsage } from './events.ts'
 import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
+import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
 
 const THINKING_MODES = [
   { id: 'off', name: 'Off', description: 'No extended thinking.' },
@@ -295,6 +296,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   /** Reads the CLI's own `/model` rows, so the selector never has to advertise
    *  the seed vocabulary once the CLI can answer for itself. */
   readonly #probeModels: () => Promise<readonly ModelInfo[]>
+  readonly #reportTimeline: (request: TimelineReportRequest) => Promise<string>
 
   constructor(
     supervisor: ClaudeSupervisor,
@@ -305,6 +307,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     renderMode: () => Promise<ClaudeRenderMode> = async () => DEFAULT_CLAUDE_RENDER_MODE,
     summarizeTitle: (request: SessionTitleRequest) => Promise<string> = request => summarizeSessionTitle('', request),
     probeModels: () => Promise<readonly ModelInfo[]> = async () => [],
+    reportTimeline: (request: TimelineReportRequest) => Promise<string> = request => answerTimelineReport('', request),
   ) {
     super()
     this.#supervisor = supervisor
@@ -315,6 +318,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     this.#renderMode = renderMode
     this.#summarizeTitle = summarizeTitle
     this.#probeModels = probeModels
+    this.#reportTimeline = reportTimeline
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -387,9 +391,26 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 
+  /** A Timeline report from a throwaway turn (timeline-report.ts). */
+  async *#timelineStream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const report = await this.#reportTimeline({
+      ...(options.system === undefined ? {} : { system: options.system }),
+      messages: options.messages,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: report }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: report } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (options.purpose === 'session-title') {
       yield* this.#titleStream(options)
+      return
+    }
+    if (options.purpose === 'timeline-report') {
+      yield* this.#timelineStream(options)
       return
     }
     if (options.purpose !== undefined) {
@@ -652,6 +673,7 @@ export function createClaudeCodeAdapter(
   renderMode: () => Promise<ClaudeRenderMode> = async () => DEFAULT_CLAUDE_RENDER_MODE,
   summarizeTitle: (request: SessionTitleRequest) => Promise<string> = request => summarizeSessionTitle('', request),
   probeModels: () => Promise<readonly ModelInfo[]> = async () => [],
+  reportTimeline: (request: TimelineReportRequest) => Promise<string> = request => answerTimelineReport('', request),
 ): ClaudeCodeAdapter {
-  return new ClaudeCodeAdapter(supervisor, agents, attachments, presetIdFor, drainReviewComments, renderMode, summarizeTitle, probeModels)
+  return new ClaudeCodeAdapter(supervisor, agents, attachments, presetIdFor, drainReviewComments, renderMode, summarizeTitle, probeModels, reportTimeline)
 }

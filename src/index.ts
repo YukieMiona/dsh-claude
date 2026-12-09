@@ -34,6 +34,7 @@ import type { ClaudeActivityEvent } from './events.ts'
 import { comparablePath, RepositorySetupService } from './repository-setup.ts'
 import { summarizeBranchSlug } from './branch-name.ts'
 import { summarizeSessionTitle } from './session-title.ts'
+import { answerTimelineReport } from './timeline-report.ts'
 import { RepositoryActionService } from './repository-actions.ts'
 import { registerRepositorySetupRoute } from './repository-setup-routes.ts'
 import { registerRepositoryActionRoute } from './repository-action-routes.ts'
@@ -405,7 +406,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const defaultProvider = (ctx.get('agentDefaultModel') as { currentSelection(): { provider: string } } | undefined)?.currentSelection().provider
     const routes: ClaudeRouteRegistration = ctx.llm.registerAdapter(
       initialClaudeProviderRoutes(defaultProvider),
-      createClaudeCodeAdapter(supervisor, ctx.agents, ctx.attachments, agent => ctx.agentPresets.composedPreset(agent.ctx), sessionId => reviewComments.drain(sessionId), () => readRenderMode(), request => summarizeSessionTitle(supervisorConfig.executablePath, request), () => probeClaudeModels(supervisorConfig.executablePath)),
+      createClaudeCodeAdapter(supervisor, ctx.agents, ctx.attachments, agent => ctx.agentPresets.composedPreset(agent.ctx), sessionId => reviewComments.drain(sessionId), () => readRenderMode(), request => summarizeSessionTitle(supervisorConfig.executablePath, request), () => probeClaudeModels(supervisorConfig.executablePath), request => answerTimelineReport(supervisorConfig.executablePath, request)),
     )
     // A gateway's upstreams each get a provider route, and they are known only
     // from the lineup: the probe below and every session start report one.
