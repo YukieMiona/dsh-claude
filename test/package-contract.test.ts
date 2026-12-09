@@ -51,6 +51,13 @@ describe('published package contract', () => {
     const dshPeers = Object.entries(packageJson.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
     expect(dshPeers.length).toBeGreaterThan(0)
     for (const [name, range] of dshPeers) {
+      // The session store package exists only from Host 0.2.3-alpha.4, and the
+      // peer is optional: older Hosts keep `appendPluginRecord` in dsh-session.
+      if (name === '@deepseek-ai/dsh-session-store') {
+        expect(range, name).toBe('>=0.2.3-alpha.4')
+        expect(packageJson.peerDependenciesMeta?.[name]?.optional, name).toBe(true)
+        continue
+      }
       expect(range, name).toBe('>=0.1.7-rc.2')
     }
     expect(packageJson.peerDependencies['@deepseek-ai/dsh-agent-preset-registry']).toBe('>=0.1.7-rc.2')
