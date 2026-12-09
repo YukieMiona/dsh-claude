@@ -45,6 +45,7 @@ import { ClaudeSidecarRepository } from './sidecar.ts'
 import { claudePermissionMode, type ClaudePermissionMode, type ClaudePermissionSelector } from './permission-mode.ts'
 import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.ts'
 import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
+import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -171,6 +172,9 @@ export type ClaudeTurnStreamEvent =
    *  `complete` so the Host has a final answer to keep outside its fold. */
   | { type: 'answer'; text: string }
   | { type: 'complete'; text: string }
+  /** Native steps: the proxied calls of one Claude model response. The
+   *  adapter ends the DSH step with them as `tool-call` blocks. */
+  | { type: 'tool-calls'; calls: readonly StepToolCall[] }
 
 export type ClaudeThinkingMode = 'off' | 'ultracode' | EffortLevel
 
@@ -247,6 +251,9 @@ export interface ClaudeTurnRequest {
   /** The DSH message this turn answers. Lets the supervisor recognise the
    *  follow-up turns it asked the agent for itself. */
   messageId?: string
+  /** Native steps: Claude tool names whose root calls go through the DSH
+   *  loop (native-steps.ts). Empty or omitted: every call keeps the rows path. */
+  proxiedTools?: ReadonlySet<string>
 }
 
 export interface ClaudeSupervisorSnapshot {
@@ -330,6 +337,11 @@ interface ActiveTurn {
   /** Claude's root tool calls as the Host's own tool rows (native renderer,
    *  probe passed). Undefined: the plugin draws the tools. */
   rows?: NativeToolRows
+  /** Native steps: proxied calls, their results and the step gate. */
+  steps?: NativeSteps
+  /** With `steps`: the prose before the proxied calls of the response not
+   *  yet sent as a step. */
+  stepProse: ProseBlock[]
   /** With `rows`: thinking and prose since the last tool call, in order. */
   segment: ProseBlock[]
   /** A tool call or progress segment came since the last text block: the
@@ -700,11 +712,13 @@ const KEEPER_AGENT_RETRY = { attempts: 4, delayMs: 5_000 }
 /** Records the plugin draws even under the native renderer: Claude's root tool
  *  cards, their results and denials, and the subagent calls nested in them,
  *  unless the Host draws that call from its own tool rows. */
-function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolRows | undefined): boolean {
-  const drew = rows !== undefined && activity.toolUseId !== undefined && rows.drew(activity.toolUseId)
+function pluginDrawnUnderNative(activity: ClaudeActivityInput, rows: NativeToolRows | undefined, steps?: NativeSteps): boolean {
+  // A call of a native step is drawn by the Host from its own step rows.
+  const drew = activity.toolUseId !== undefined
+    && (rows?.drew(activity.toolUseId) === true || steps?.owns(activity.toolUseId) === true)
   // A permission prompt can be recorded before its call row is written, so
   // it is decided by tool name; the Host's approval dialog showed it already.
-  const permissionDrawn = rows !== undefined && (drew || rows.draws(activity.toolName))
+  const permissionDrawn = drew || rows?.draws(activity.toolName) === true
   return ((activity.kind === 'tool-call' || activity.kind === 'tool-result') && !drew)
     || (activity.kind === 'permission' && activity.toolUseId !== undefined && !permissionDrawn)
     || (activity.kind === 'subagent' && activity.parentToolUseId !== undefined)
@@ -1439,6 +1453,33 @@ export class ClaudeSupervisor {
     return 'delivered'
   }
 
+  /** Native steps: the Host started the next step of `agent`'s running
+   *  turn. Moves the turn's cursor to that step and lets the pump go on.
+   *  Returns false when no native-step turn is running for the agent. */
+  continueTurn(agent: Agent): boolean {
+    const active = this.#entries.get(agent.id as string)?.active
+    if (active === undefined || active.agent !== agent || active.steps === undefined) return false
+    try {
+      const next = currentClaudeActivityCursor(agent.session.snapshotEvents())
+      if (next.turn === active.cursor.turn && next.step !== active.cursor.step) {
+        // Mutated in place: the rows and records read this object.
+        active.cursor.step = next.step
+        active.cursor.nextOrdinal = 0
+      }
+    } catch {
+      // No open step: keep the cursor; the rows then stay in the last step.
+    }
+    active.steps.release()
+    return true
+  }
+
+  /** Native steps: Claude's result for one proxied call of `sessionId`. */
+  proxyResult(sessionId: string, toolUseId: string, signal: AbortSignal): Promise<ProxyResult> {
+    const steps = this.#entries.get(sessionId)?.active?.steps
+    if (steps === undefined) return Promise.resolve({ text: 'dsh-claude: no Claude Code turn is running for this call', isError: true })
+    return steps.wait(toolUseId, signal)
+  }
+
   runTurn(request: ClaudeTurnRequest): Promise<AsyncIterable<ClaudeTurnStreamEvent>> {
     const interruption = this.#interruptions.get(request.agent.id as string)
     if (interruption !== undefined) return interruption.then(() => this.runTurn(request))
@@ -1719,6 +1760,7 @@ export class ClaudeSupervisor {
       placedRows: new Map(),
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
       segment: [],
+      stepProse: [],
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
       promptUuid,
       ownedPromptUuids: new Set([promptUuid]),
@@ -1750,6 +1792,14 @@ export class ClaudeSupervisor {
         { provider: CLAUDE_CODE_PROVIDER, model },
         proseRecordWriter(request.agent.session),
       )
+    }
+    if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
+      active.steps = new NativeSteps(request.proxiedTools, calls => {
+        // The prose before the calls is the step's own message.
+        const prose = [...active.stepProse.splice(0), ...active.segment.splice(0)]
+        if (prose.length > 0) active.output.push({ type: 'blocks', blocks: prose })
+        active.output.push({ type: 'tool-calls', calls })
+      })
     }
     entry.active = active
     entry.state = 'running'
@@ -2307,6 +2357,10 @@ export class ClaudeSupervisor {
         if (chainUuid !== undefined) entry.lastChainUuid = chainUuid
         for (const message of normalizeSdkMessage(sdkMessage as SDKMessage)) {
           await this.#handleMessage(entry, message)
+          // Native steps: a step's calls are all answered and the Host is
+          // moving to the next step; nothing may be written until it opens.
+          const gate = entry.active?.steps?.gate()
+          if (gate !== undefined) await gate
         }
         // A keeper drops a line only now: a Host that unloads mid-message
         // leaves it for the next Host to replay.
@@ -2615,7 +2669,16 @@ export class ClaudeSupervisor {
         return
       case 'tool-call': {
         let anchored = false
-        if (message.parentToolUseId === undefined) {
+        const proxied = message.parentToolUseId === undefined
+          && active.steps?.call(message.toolUseId, message.toolName, message.input, message.messageId) === true
+        if (proxied) {
+          // The DSH loop draws this call in its own step (native-steps.ts).
+          // The prose before it is that step's message: kept apart, so a
+          // rows call later in the same response does not take it.
+          this.#closeTranscriptTextSegment(active)
+          active.stepProse.push(...active.segment.splice(0))
+          active.segmentBreak = true
+        } else if (message.parentToolUseId === undefined) {
           this.#closeTranscriptTextSegment(active)
           // Written before the sidecar record, which reads it to decide
           // who draws the card. The prose before the call goes in the same
@@ -2664,7 +2727,10 @@ export class ClaudeSupervisor {
       }
       case 'tool-result': {
         active.openCalls.delete(message.toolUseId)
-        if (message.parentToolUseId === undefined) active.rows?.result(message.toolUseId, message.content ?? message.output, message.isError)
+        if (message.parentToolUseId === undefined) {
+          active.rows?.result(message.toolUseId, message.content ?? message.output, message.isError)
+          active.steps?.result(message.toolUseId, message.content ?? message.output, message.isError)
+        }
         this.#disarmAutoBackground(active, message.toolUseId)
         if (entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)) {
           await this.#writeTodos(active, entry.taskBoard.todos())
@@ -2704,6 +2770,8 @@ export class ClaudeSupervisor {
             active.output.push({ type: 'output-started', kind: outputKind(message.blockType) })
           }
         } else {
+          // The response is complete: its proxied calls go out as one step.
+          active.steps?.endMessage()
           const outputTokens = message.outputTokens ?? 0
           if (active.requestOutputAt !== undefined && outputTokens > 0) {
             active.decodeMs += Math.max(0, Date.now() - active.requestOutputAt)
@@ -2777,6 +2845,7 @@ export class ClaudeSupervisor {
         // A denied call gets no tool result from Claude Code; its Host row is
         // answered here, or the step would end over an open call.
         active.rows?.result(message.toolUseId, message.summary ?? 'Permission denied', true)
+        active.steps?.result(message.toolUseId, message.summary ?? 'Permission denied', true)
         await this.#appendActivity(active, {
           kind: 'permission',
           phase: 'denied',
@@ -3317,6 +3386,7 @@ export class ClaudeSupervisor {
       })
       this.#writeSegment(active)
       active.rows?.settle('Claude Code failed the turn')
+      active.steps?.settle('Claude Code failed the turn')
       active.output.fail(new Error(message))
     } else {
       if (!active.sawTextDelta && active.text.length === 0 && result.text !== undefined) {
@@ -3345,6 +3415,7 @@ export class ClaudeSupervisor {
       this.#markAnswer(active)
       await this.#flushTranscript(active)
       active.rows?.settle('Claude Code finished the turn before this tool answered')
+      active.steps?.settle('Claude Code finished the turn before this tool answered')
       if (active.rows !== undefined && active.segment.length > 0) {
         active.output.push({ type: 'blocks', blocks: active.segment.splice(0) })
       }
@@ -3490,6 +3561,8 @@ export class ClaudeSupervisor {
    *  blocks (failure, Stop, exit): the row is then the step's last assistant
    *  message, which the Host draws. Kept when the write fails. */
   #writeSegment(active: ActiveTurn): void {
+    // Prose held for a step that never went out ends the turn with the rest.
+    if (active.stepProse.length > 0) active.segment.unshift(...active.stepProse.splice(0))
     if (active.rows === undefined || active.segment.length === 0) return
     if (active.rows.prose(active.segment)) {
       active.segment.length = 0
@@ -3513,7 +3586,7 @@ export class ClaudeSupervisor {
       : undefined
     const ordinal = (progressKey === undefined ? undefined : active.progressOrdinals.get(progressKey)) ?? active.cursor.nextOrdinal++
     if (progressKey !== undefined) active.progressOrdinals.set(progressKey, ordinal)
-    const nativeStamp = active.native && !pluginDrawnUnderNative(activity, active.rows)
+    const nativeStamp = active.native && !pluginDrawnUnderNative(activity, active.rows, active.steps)
     // A row the plugin draws under the native renderer gets a record where it
     // first shows, so it keeps its place in the chat (client claude-call node).
     const identity = active.native && !nativeStamp ? rowIdentity(activity, active.cursor.step, ordinal) : undefined
@@ -3562,6 +3635,7 @@ export class ClaudeSupervisor {
     if (entry.state === 'disposed') return
     this.#logger?.warn(`dsh-claude: the Host is stopping; Claude Code for ${entry.sessionId} keeps working in its keeper`)
     entry.active?.rows?.settle('DSH restarted; Claude Code keeps working and shows the rest after the restart')
+    entry.active?.steps?.settle('DSH restarted; Claude Code keeps working and shows the rest after the restart')
     if (this.#entries.get(entry.sessionId) === entry) this.#entries.delete(entry.sessionId)
     await this.#disposeEntry(entry, PLUGIN_UNLOADED)
   }
@@ -3660,6 +3734,7 @@ export class ClaudeSupervisor {
   async #settleOpenCalls(active: ActiveTurn, summary: string): Promise<void> {
     this.#writeSegment(active)
     active.rows?.settle(summary)
+    active.steps?.settle(summary)
     const open = [...active.openCalls]
     active.openCalls.clear()
     for (const toolUseId of [...active.backgroundTimers.keys()]) this.#disarmAutoBackground(active, toolUseId)
@@ -3685,6 +3760,7 @@ export class ClaudeSupervisor {
     // finishes, and an open tool row under it breaks the next load.
     this.#writeSegment(active)
     active.rows?.settle('Cancelled with the turn')
+    active.steps?.settle('Cancelled with the turn')
     active.output.fail(abortFailure())
     // Stop means stop: the interrupt ends this process, and with it Claude
     // Code's schedule; the plugin must not bring the loop back either.
@@ -3853,6 +3929,7 @@ export class ClaudeSupervisor {
       for (const toolUseId of [...entry.active.backgroundTimers.keys()]) this.#disarmAutoBackground(entry.active, toolUseId)
       this.#writeSegment(entry.active)
       entry.active.rows?.settle('Claude Code stopped before the tool answered')
+      entry.active.steps?.settle('Claude Code stopped before the tool answered')
       entry.active.output.fail(abortFailure())
     }
     entry.process?.kill('SIGTERM')

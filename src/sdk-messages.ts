@@ -25,7 +25,16 @@ export type NormalizedSdkMessage =
   | { kind: 'text-delta'; text: string; parentToolUseId?: string }
   | { kind: 'assistant-text'; text: string; parentToolUseId?: string }
   | { kind: 'thinking'; text: string; phase: 'updated' | 'completed'; parentToolUseId?: string }
-  | { kind: 'tool-call'; toolUseId: string; toolName: string; input: unknown; parentToolUseId?: string }
+  | {
+    kind: 'tool-call'
+    toolUseId: string
+    toolName: string
+    input: unknown
+    parentToolUseId?: string
+    /** The API message the call belongs to. The SDK sends one assistant
+     *  message per content block, so calls of one model response share it. */
+    messageId?: string
+  }
   | {
     kind: 'tool-result'
     toolUseId: string
@@ -207,6 +216,7 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
   const content = envelope?.content
   if (!Array.isArray(content)) return [{ kind: 'protocol-error', title: 'Malformed Claude assistant message', detail: message }]
   const parentToolUseId = string(message.parent_tool_use_id)
+  const messageId = string(envelope?.id)
   const normalized: NormalizedSdkMessage[] = []
   for (const item of content) {
     const block = record(item)
@@ -227,6 +237,7 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
           toolName,
           input: block.input,
           ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+          ...(messageId === undefined ? {} : { messageId }),
         })
       }
     }

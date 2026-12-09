@@ -27,6 +27,7 @@ import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.
 import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
 import { mountClaudeSteering } from './steering.ts'
 import { createClaudeCodeAdapter } from './adapter.ts'
+import { nativeStepsEnabled, registerProxyTools } from './native-steps.ts'
 import { claudeBridgeDiagnostics, registerClaudeDoctorRoutes, type ClaudeBootFailure, type ClaudeBridgeDiagnostic } from './doctor-routes.ts'
 import { registerClaudeProjectionRoute } from './projection-routes.ts'
 import { RepositoryStatusService, type RepositoryStatus } from './repository-status.ts'
@@ -511,7 +512,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           undefined,
           readGatewayQuotas,
         )
-        if (dispose !== undefined) mounted.set(agent, dispose)
+        // Native steps (prototype, DSH_CLAUDE_NATIVE_STEPS=1): proxies that
+        // shadow the Host's bash, read and edit for this Claude agent only.
+        // Registered before its first step, so the step declares them.
+        const unproxy = dispose !== undefined && nativeStepsEnabled()
+          ? registerProxyTools(agent, (id, toolUseId, signal) => supervisor.proxyResult(id, toolUseId, signal))
+          : undefined
+        if (dispose !== undefined) {
+          mounted.set(agent, unproxy === undefined ? dispose : async () => {
+            unproxy()
+            await dispose()
+          })
+        }
         pending.delete(agent)
       }
       // The standing preset mount lands AFTER agent/created (the PresetTree is
