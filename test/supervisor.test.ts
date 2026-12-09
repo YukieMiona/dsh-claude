@@ -14,6 +14,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
+import { ToolCallId, createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { hostLogLoader } from '../src/native-tool-rows.ts'
 import { AsyncQueue } from '../src/async-queue.ts'
 import { latestClaudeModels, resetClaudeModels } from '../src/model-catalog.ts'
@@ -3890,5 +3891,171 @@ describe('Claude native renderer mirroring', () => {
     expect(JSON.parse(nested[0]!.detail!)).toMatchObject({ description: 'Run the parser tests' })
     expect(nested[1]!.detail!.length).toBeLessThanOrEqual(512)
     await runtime.dispose()
+  })
+})
+
+describe('Claude native steps', () => {
+  const assistantCall = (messageId: string, id: string, name: string, input: unknown) => ({
+    type: 'assistant',
+    message: { id: messageId, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+  }) as SDKMessage
+  const toolResultFor = (id: string, text: string) => ({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] },
+    tool_use_result: text,
+  }) as SDKMessage
+
+  it('sends proxied calls as one step, answers the proxy, and holds the pump until the next step', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around', proxiedTools: new Set(['Bash', 'Read']) })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('Listing first.'))
+    query.push(assistantCall('msg-1', 'tool-1', 'Bash', { command: 'ls -la' }))
+    query.push(assistantCall('msg-1', 'tool-2', 'Grep', { pattern: 'x' }))
+    query.push(toolResultFor('tool-1', 'listed'))
+    query.push(toolResultFor('tool-2', 'found'))
+
+    const iterator = output[Symbol.asyncIterator]()
+    const seen: ClaudeTurnStreamEvent[] = []
+    for (;;) {
+      const next = await iterator.next()
+      expect(next.done).toBe(false)
+      seen.push(next.value)
+      if (next.value.type === 'tool-calls') break
+    }
+    expect(seen.filter(event => event.type === 'blocks')).toEqual([{ type: 'blocks', blocks: [{ type: 'text', text: 'Listing first.' }] }])
+    expect(seen.at(-1)).toEqual({ type: 'tool-calls', calls: [{ id: 'tool-1', name: 'bash', arguments: '{"command":"ls -la"}' }] })
+    await expect(runtime.proxyResult('dsh-session-1', 'tool-1', new AbortController().signal)).resolves.toEqual({ text: 'listed', isError: false })
+    // The Host writes the proxied call itself; only the Grep call has plugin rows.
+    expect(owner.events.filter(event => event.type === 'tool/call').map(event => (event.data as { callId: string }).callId)).toEqual(['tool-2'])
+
+    // The step's calls are answered: nothing more is handled until the next step starts.
+    query.push(result('done'))
+    await new Promise(resolve => { setTimeout(resolve, 30) })
+    expect((output as unknown as { queued(match: (event: ClaudeTurnStreamEvent) => boolean): boolean }).queued(event => event.type === 'complete')).toBe(false)
+    owner.events.push(
+      { type: 'step/end', data: { turn: 1, step: 1 }, seq: owner.events.length, time: Date.now() },
+      { type: 'step/start', data: { turn: 1, step: 2 }, seq: owner.events.length + 1, time: Date.now() },
+    )
+    expect(runtime.continueTurn(owner.agent)).toBe(true)
+    const rest: ClaudeTurnStreamEvent[] = []
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done === true) break
+      rest.push(next.value)
+    }
+    expect(rest.at(-1)?.type).toBe('complete')
+    const activities = (await projection(runtime)).activities
+    expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer, activity.step]))
+      .toEqual([['tool-call', 'native', 1], ['tool-result', 'native', 1]])
+    expect(activities.some(activity => activity.step === 2)).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('writes Host rows for every call when no tool is proxied', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(assistantCall('msg-1', 'tool-1', 'Bash', { command: 'ls -la' }))
+    query.push(toolResultFor('tool-1', 'listed'))
+    query.push(result('done'))
+    const events = await collect(output)
+    expect(events.some(event => event.type === 'tool-calls')).toBe(false)
+    expect(owner.events.filter(event => event.type === 'tool/call').map(event => (event.data as { callId: string }).callId)).toEqual(['tool-1'])
+    expect(runtime.continueTurn(owner.agent)).toBe(false)
+    await runtime.dispose()
+  })
+})
+
+describe('Claude native steps: Host log', () => {
+  type Row = { type: string; data: Record<string, unknown>; seq: number; surfaceOp?: string; sourceEventSeqs?: number[] }
+
+  // A step that holds both a proxied call (rows the loop writes) and a call
+  // the plugin writes as rows must load through the installed Host.
+  it.runIf(existsSync(HOST_ENTRY))('writes a mixed step that the installed Host loads', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around', proxiedTools: new Set(['Bash']) })
+    const query = transport.queries[0]!
+    const call = (messageId: string, id: string, name: string, input: unknown) => ({
+      type: 'assistant',
+      message: { id: messageId, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+    }) as SDKMessage
+    const answer = (id: string, text: string) => ({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] },
+      tool_use_result: text,
+    }) as SDKMessage
+    const T = 1_700_000_000_000
+    const tail = (type: string, data: unknown, extra: object = {}) => {
+      owner.events.push({ type, data, seq: owner.events.length, time: T, ...extra })
+      return owner.events.length - 1
+    }
+    tail('user/message', { content: [{ type: 'text', text: 'look around' }], source: { kind: 'user' }, role: 'user', id: 'u1' }, { surfaceOp: 'append' })
+    query.push(init())
+    query.push(call('msg-1', 'tool-1', 'Bash', { command: 'ls' }))
+    query.push(call('msg-1', 'tool-2', 'Grep', { pattern: 'x' }))
+    query.push(answer('tool-1', 'listed'))
+    query.push(answer('tool-2', 'found'))
+    const iterator = output[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done === true || next.value.type === 'tool-calls') break
+    }
+    // What the loop writes for the step: its message, the call, the result.
+    tail('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: JSON.parse(JSON.stringify(createAssistantMessage({ content: [{ type: 'tool-call', id: ToolCallId('tool-1'), name: 'bash', arguments: '{"command":"ls"}' }], source: { provider: 'claude', model: 'default' } } as never))),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const callSeq = tail('tool/call', { turn: 1, step: 1, callId: 'tool-1', name: 'bash', arguments: '{"command":"ls"}' })
+    const proxied = await runtime.proxyResult('dsh-session-1', 'tool-1', new AbortController().signal)
+    tail('tool/result', {
+      turn: 1,
+      step: 1,
+      message: JSON.parse(JSON.stringify(createToolResultMessage({ callId: ToolCallId('tool-1'), content: [{ type: 'text', text: proxied.text }], isError: proxied.isError }))),
+    }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
+    tail('step/end', { turn: 1, step: 1 })
+    tail('step/start', { turn: 1, step: 2 })
+    runtime.continueTurn(owner.agent)
+    query.push(result('done'))
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done === true) break
+    }
+    tail('assistant/message', {
+      turn: 1,
+      step: 2,
+      message: { role: 'assistant', source: { kind: 'model', provider: 'claude', model: 'default' }, id: 'answer', content: [{ type: 'text', text: 'done' }] },
+      stream: [],
+    }, { surfaceOp: 'append' })
+    tail('step/end', { turn: 1, step: 2 })
+    tail('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await runtime.dispose()
+
+    const loader = (await hostLogLoader(HOST_ENTRY))!
+    const rows: Row[] = JSON.parse(JSON.stringify(owner.events.filter(event => !event.type.startsWith('plugin:'))))
+    const restore = loader.createRestore({
+      type: 'session', version: loader.currentVersion, id: 'session-00000000-0000-4000-8000-000000000002',
+      createdAt: T, cwd: '/', isSeeded: false, delegationDepth: 0, agentPreset: 'claude',
+    }, { recovery: 'strict', validation: 'transformed' })
+    for (const row of rows) {
+      const line = { ...row, time: T + row.seq }
+      loader.admitRow(line)
+      restore.decodeRow(line)
+    }
+    expect(() => loader.assertRelationships(restore.finish())).not.toThrow()
+    expect(rows.filter(row => row.type === 'tool/call').map(row => [row.data.step, row.data.callId])).toEqual([[1, 'tool-2'], [1, 'tool-1']])
   })
 })

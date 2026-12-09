@@ -1,6 +1,7 @@
 import {
   LlmAdapter,
   ReasoningEffortId,
+  ToolCallId,
   type GenerateOptions,
   type LlmModelInfo,
   type LlmProviderInfo,
@@ -14,7 +15,8 @@ import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
-import type { ClaudeSupervisor, ClaudeThinkingMode } from './supervisor.ts'
+import type { ClaudeSupervisor, ClaudeThinkingMode, ClaudeTurnStreamEvent } from './supervisor.ts'
+import { isStepContinuation, nativeStepsEnabled, proxiedClaudeTools } from './native-steps.ts'
 import type { ClaudeUsage } from './events.ts'
 import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
@@ -282,6 +284,13 @@ function resolveAgent(agents: Pick<AgentRegistry, 'currentInitiator' | 'get'>, o
   throw new Error('dsh-claude: the model request has no live owning DSH agent')
 }
 
+/** A turn paused between native steps. */
+interface PendingStep {
+  readonly events: AsyncIterable<ClaudeTurnStreamEvent>
+  /** The proxied calls the paused step ended on. */
+  readonly callIds: readonly string[]
+}
+
 export class ClaudeCodeAdapter extends LlmAdapter {
   readonly #supervisor: ClaudeSupervisor
   readonly #agents: Pick<AgentRegistry, 'currentInitiator' | 'get'>
@@ -297,6 +306,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
    *  the seed vocabulary once the CLI can answer for itself. */
   readonly #probeModels: () => Promise<readonly ModelInfo[]>
   readonly #reportTimeline: (request: TimelineReportRequest) => Promise<string>
+  /** Native steps: a turn whose last step ended on proxied tool calls, by
+   *  agent id. The next stream() of that turn drains the same events. */
+  readonly #pendingSteps = new Map<string, PendingStep>()
+  /** Read per turn; a test passes its own. */
+  readonly #nativeSteps: () => boolean
 
   constructor(
     supervisor: ClaudeSupervisor,
@@ -308,8 +322,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     summarizeTitle: (request: SessionTitleRequest) => Promise<string> = request => summarizeSessionTitle('', request),
     probeModels: () => Promise<readonly ModelInfo[]> = async () => [],
     reportTimeline: (request: TimelineReportRequest) => Promise<string> = request => answerTimelineReport('', request),
+    nativeSteps: () => boolean = () => nativeStepsEnabled(),
   ) {
     super()
+    this.#nativeSteps = nativeSteps
     this.#supervisor = supervisor
     this.#agents = agents
     this.#attachments = attachments
@@ -423,6 +439,21 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       throw new Error(`dsh-claude: provider ${options.provider} is available only to the ${CLAUDE_CODE_PRESET_ID} preset`)
     }
     const thinkingMode = thinkingModeFor(options.reasoningEffort)
+    const agentId = agent.id as string
+    const pending = this.#pendingSteps.get(agentId)
+    if (pending !== undefined) {
+      this.#pendingSteps.delete(agentId)
+      // The loop runs the next step after the proxied calls: the same Claude
+      // turn goes on. Anything else (a new prompt after a turn that ended
+      // between steps) starts a turn as before.
+      // A continuation never sends the prompt again: when the turn ended in
+      // between (Stop, failure), its events end this step the same way.
+      if (isStepContinuation(options.messages, pending.callIds)) {
+        this.#supervisor.continueTurn(agent)
+        yield* this.#drain(pending.events, true, options.signal, agentId)
+        return
+      }
+    }
     let prompt: ClaudePrompt
     try {
       prompt = await resolveDirectUserPrompt(options.messages, this.#attachments, options.signal)
@@ -451,15 +482,32 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const renderMode = await this.#renderMode()
     const native = renderMode === 'native'
     const messageId = directUserMessageId(options.messages)
+    const proxiedTools = native && this.#nativeSteps() ? proxiedClaudeTools(options.tools) : undefined
     const events = await this.#supervisor.runTurn({
       agent,
       ...(messageId === undefined ? {} : { messageId }),
+      ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
       prompt: injectReviewComments(prompt, this.#drainReviewComments(agent.id as string)),
       model: options.model,
       renderMode,
       ...(thinkingMode === undefined ? {} : { thinkingMode }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     })
+    yield* this.#drain(events, native, options.signal, agentId)
+  }
+
+  /** Turn Claude's events into the stream of one DSH step. Ends at the turn's
+   *  end, or (native steps) at a step's proxied calls, leaving the rest of
+   *  the events for the next step. */
+  async *#drain(
+    events: AsyncIterable<ClaudeTurnStreamEvent>,
+    native: boolean,
+    signal: AbortSignal | undefined,
+    agentId: string,
+  ): AsyncIterable<StreamChunk> {
+    const iterator = events[Symbol.asyncIterator]()
+    /** Set when the step ends on tool calls: the events stay open. */
+    let paused = false
     let pendingUsage: TokenUsage | undefined
     let completed = false
     let blockIndex = 0
@@ -483,8 +531,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const dropLive = (): boolean => queue.queued?.(event => event.type === 'live-reset') === true
     /** The turn is ending or stopped: drain at once, so a Stop or the
      *  finish never waits behind the pacing timers. */
-    const hurry = (): boolean => options.signal?.aborted === true || queue.closed === true
-      || queue.queued?.(event => event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete') === true
+    const hurry = (): boolean => signal?.aborted === true || queue.closed === true
+      || queue.queued?.(event => event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete' || event.type === 'tool-calls') === true
     async function pace(): Promise<void> {
       if (hurry()) return
       const wait = lastLive + LIVE_PACE_MS - Date.now()
@@ -550,7 +598,27 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       blockIndex += 1
     }
     try {
-      for await (const event of events) {
+      while (true) {
+        const next = await iterator.next()
+        if (next.done === true) break
+        const event = next.value
+        if (event.type === 'tool-calls') {
+          // Native steps: the step ends on Claude's calls; the loop runs the
+          // proxies, and its next step resumes these events.
+          yield* flushText()
+          yield* endLive('')
+          yield* closeOpened()
+          for (const call of event.calls) {
+            yield { type: 'block-start', index: blockIndex, blockType: 'tool-call' }
+            yield { type: 'block-end', index: blockIndex, block: { type: 'tool-call', id: ToolCallId(call.id), name: call.name, arguments: call.arguments } }
+            blockIndex += 1
+          }
+          if (pendingUsage !== undefined) yield { type: 'usage', usage: pendingUsage }
+          this.#pendingSteps.set(agentId, { events, callIds: event.calls.map(call => call.id) })
+          paused = true
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+          return
+        }
         if (event.type === 'usage') {
           pendingUsage = tokenUsage(event.usage)
           continue
@@ -659,6 +727,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return
       }
       throw error
+    } finally {
+      // As `for await` did: a step that stops early ends the events. A step
+      // that ended on tool calls keeps them for the next one.
+      if (!paused) await iterator.return?.()
     }
     if (!completed) throw new Error('dsh-claude: Claude turn stream ended without a result')
   }

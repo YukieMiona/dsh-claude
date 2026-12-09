@@ -1,0 +1,319 @@
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { callArguments, hostToolName, resultText } from './native-tool-rows.ts'
+
+/**
+ * Native steps (prototype, off by default): Claude's Bash, Read and Edit
+ * calls go through the DSH agent loop, so the Host writes one step per
+ * Claude model response, with its own reasoning, prose and tool cards.
+ *
+ * Claude Code still runs every tool itself. The adapter ends the step's
+ * stream with the calls as `tool-call` blocks; the loop then executes them
+ * through per-agent proxy tools (`bash`, `read`, `edit`) that only wait for
+ * Claude's own result of that call. The next `stream()` call of the same
+ * turn resumes the Claude output where the step stopped.
+ *
+ * Other tools (Agent, Task, Workflow, AskUserQuestion, MCP, ...) keep the
+ * NativeToolRows path.
+ */
+
+/** Set to `1` to turn native steps on. Read at each turn start. */
+export const NATIVE_STEPS_ENV = 'DSH_CLAUDE_NATIVE_STEPS'
+
+export function nativeStepsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[NATIVE_STEPS_ENV] === '1'
+}
+
+/** Claude tools whose calls become DSH tool calls. */
+export const NATIVE_STEP_TOOLS: ReadonlySet<string> = new Set(['Bash', 'Read', 'Edit'])
+
+/** The description of every proxy tool. The adapter proxies a tool only when
+ *  the step's request declares it with this text: then the loop's ToolStep
+ *  holds the proxy, not the Host's own tool, and nothing runs twice. Claude
+ *  never sees it (Claude Code uses its own tool list). */
+export const PROXY_TOOL_DESCRIPTION = 'dsh-claude proxy: returns the result of a call that Claude Code already ran.'
+
+/** How long the pump waits for the next step after a step's calls were all
+ *  answered. The loop normally starts the next step within milliseconds; the
+ *  limit applies when it does not (a tool batch failed or ended the turn). */
+export const STEP_GATE_TIMEOUT_MS = 30_000
+
+export interface StepToolCall {
+  /** Claude's tool_use id. */
+  readonly id: string
+  /** The Host card name (`bash`, `read`, `edit`). */
+  readonly name: string
+  /** JSON text of Claude's input. */
+  readonly arguments: string
+}
+
+export interface ProxyResult {
+  readonly text: string
+  readonly isError: boolean
+}
+
+/** Claude tool names the step request declares proxies for. */
+export function proxiedClaudeTools(tools: GenerateOptions['tools']): ReadonlySet<string> {
+  const declared = new Set((tools ?? []).filter(tool => tool.description === PROXY_TOOL_DESCRIPTION).map(tool => tool.name))
+  return new Set([...NATIVE_STEP_TOOLS].filter(name => declared.has(hostToolName(name))))
+}
+
+/** Whether this request continues a turn whose step ended on `callIds`: the
+ *  history holds the assistant message with those calls and a tool result for
+ *  each, and no new direct user message after them. */
+export function isStepContinuation(messages: GenerateOptions['messages'], callIds: readonly string[]): boolean {
+  if (callIds.length === 0) return false
+  const wanted = new Set(callIds)
+  let callsAt = -1
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (message.role !== 'assistant') continue
+    if (message.content.some(block => block.type === 'tool-call' && wanted.has(block.id as string))) {
+      callsAt = index
+      break
+    }
+  }
+  if (callsAt < 0) return false
+  const answered = new Set<string>()
+  for (const message of messages.slice(callsAt + 1)) {
+    if (message.role === 'tool') {
+      const callId = (message.source as { callId?: unknown } | undefined)?.callId
+      if (typeof callId === 'string') answered.add(callId)
+      continue
+    }
+    if (message.role === 'user' && ['user', 'sentinel'].includes(String(message.source?.kind))) return false
+  }
+  return callIds.every(id => answered.has(id))
+}
+
+/** The model-facing text of Claude's result, redacted and capped as the
+ *  Host rows write it (it goes to the session log). */
+export const proxyResultText = resultText
+
+interface Waiter {
+  readonly promise: Promise<ProxyResult>
+  resolve(result: ProxyResult): void
+}
+
+function waiter(): Waiter {
+  let resolve: (result: ProxyResult) => void = () => undefined
+  const promise = new Promise<ProxyResult>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+/** The root calls of one Claude model response. */
+interface CallGroup {
+  readonly messageId: string | undefined
+  /** Proxied calls in call order. */
+  readonly proxied: StepToolCall[]
+  /** Every root call of the response, proxied or not. */
+  readonly all: Set<string>
+  readonly answered: Map<string, ProxyResult>
+  flushed: boolean
+}
+
+/**
+ * The native-step state of one Claude turn. One instance per turn.
+ *
+ * `call` takes each root tool call; a proxied one is held until the model
+ * response ends (`endMessage`, a result, or a call of the next response),
+ * then all proxied calls of the response go out through `emit` as one step.
+ * Claude's results are kept per call; when every root call of the response
+ * has its answer, the waiting proxies get theirs and the step gate closes
+ * until the next step starts (`release`), so nothing is written into a step
+ * the Host has already ended.
+ */
+export class NativeSteps {
+  readonly #proxied: ReadonlySet<string>
+  readonly #emit: (calls: readonly StepToolCall[]) => void
+  /** Groups with calls still unanswered; the last one is the current response. */
+  readonly #groups: CallGroup[] = []
+  readonly #waiters = new Map<string, Waiter>()
+  #gate: { promise: Promise<void>; open: () => void } | undefined
+  #settled: string | undefined
+
+  constructor(proxied: ReadonlySet<string>, emit: (calls: readonly StepToolCall[]) => void) {
+    this.#proxied = proxied
+    this.#emit = emit
+  }
+
+  /** Whether calls of `toolName` go through the DSH loop. */
+  proxies(toolName: string): boolean {
+    return this.#settled === undefined && this.#proxied.has(toolName)
+  }
+
+  /** Whether `toolUseId` is a call the DSH loop draws. */
+  owns(toolUseId: string | undefined): boolean {
+    return toolUseId !== undefined && this.#waiters.has(toolUseId)
+  }
+
+  /** Take one root tool call. Returns whether it is proxied: the caller then
+   *  writes no Host row for it. */
+  call(toolUseId: string, toolName: string, input: unknown, messageId?: string): boolean {
+    const proxied = this.proxies(toolName)
+    let group = this.#groups.at(-1)
+    // A call of the next response: the current one has ended. A proxied call
+    // after its response's step went out starts a step of its own.
+    const nextResponse = group !== undefined && messageId !== undefined && group.messageId !== undefined && group.messageId !== messageId
+    if (group !== undefined && (nextResponse || (proxied && group.flushed))) {
+      this.#flush()
+      group = undefined
+    }
+    if (group === undefined) {
+      group = { messageId, proxied: [], all: new Set(), answered: new Map(), flushed: false }
+      this.#groups.push(group)
+    }
+    group.all.add(toolUseId)
+    if (!proxied) return false
+    group.proxied.push({ id: toolUseId, name: hostToolName(toolName), arguments: callArguments(input) })
+    this.#waiters.set(toolUseId, waiter())
+    return true
+  }
+
+  /** The model response ended: its calls are all known. */
+  endMessage(): void {
+    this.#flush()
+  }
+
+  /** Claude's result (or a denial) for one root call. */
+  result(toolUseId: string, output: unknown, isError: boolean): void {
+    const at = this.#groups.findIndex(group => group.all.has(toolUseId))
+    if (at < 0) return
+    const group = this.#groups[at]!
+    // A result means the response is over; its calls go out first.
+    this.#flush()
+    group.answered.set(toolUseId, { text: proxyResultText(output), isError })
+    if (!this.#complete(group)) return
+    this.#groups.splice(at, 1)
+    if (group.proxied.length === 0) return
+    // Every root call of the response is answered: hand the proxies their
+    // results together, so the Host starts the next step only when no row of
+    // this one is still open.
+    for (const call of group.proxied) this.#waiters.get(call.id)?.resolve(group.answered.get(call.id)!)
+    this.#close()
+  }
+
+  /** The result of a proxied call, once Claude has it and every root call of
+   *  its response is answered. */
+  wait(toolUseId: string, signal?: AbortSignal): Promise<ProxyResult> {
+    const entry = this.#waiters.get(toolUseId)
+    if (entry === undefined) return Promise.resolve({ text: this.#settled ?? 'dsh-claude: no Claude Code call has this id', isError: true })
+    if (signal === undefined) return entry.promise
+    return new Promise<ProxyResult>((resolve, reject) => {
+      const abort = (): void => {
+        const error = new Error('Cancelled with the turn')
+        error.name = 'AbortError'
+        reject(error)
+      }
+      if (signal.aborted) {
+        abort()
+        return
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      void entry.promise.then(result => {
+        signal.removeEventListener('abort', abort)
+        resolve(result)
+      })
+    })
+  }
+
+  /** What the pump waits on before it handles the next message: the next
+   *  step's start, the turn's end, or STEP_GATE_TIMEOUT_MS. */
+  gate(): Promise<void> | undefined {
+    return this.#gate?.promise
+  }
+
+  /** The next step started (or the turn ended): open the gate. */
+  release(): void {
+    const gate = this.#gate
+    this.#gate = undefined
+    gate?.open()
+  }
+
+  /** The turn is ending: every waiting proxy gets `summary` as a failure,
+   *  and the gate opens. */
+  settle(summary: string): void {
+    if (this.#settled !== undefined) return
+    this.#settled = summary
+    for (const entry of this.#waiters.values()) entry.resolve({ text: summary, isError: true })
+    this.#groups.length = 0
+    this.release()
+  }
+
+  #complete(group: CallGroup): boolean {
+    return [...group.all].every(id => group.answered.has(id))
+  }
+
+  #flush(): void {
+    const group = this.#groups.at(-1)
+    if (group === undefined || group.flushed || group.proxied.length === 0) return
+    group.flushed = true
+    this.#emit([...group.proxied])
+  }
+
+  #close(): void {
+    if (this.#gate !== undefined || this.#settled !== undefined) return
+    let open: () => void = () => undefined
+    const promise = new Promise<void>(resolve => { open = resolve })
+    const timer = setTimeout(() => { this.release() }, STEP_GATE_TIMEOUT_MS)
+    timer.unref?.()
+    this.#gate = {
+      promise,
+      open: () => {
+        clearTimeout(timer)
+        open()
+      },
+    }
+  }
+}
+
+/** The part of a Host tool definition the proxies fill in. */
+export interface ProxyToolDefinition {
+  readonly name: string
+  readonly description: string
+  readonly parameters: Record<string, unknown>
+  readonly output: {
+    readonly schema: Record<string, unknown>
+    render(args: unknown, value: unknown): { type: 'text'; text: string }[]
+  }
+  isConcurrencySafe(args: unknown): boolean
+  execute(args: unknown, exec: { readonly callId: string; readonly agent?: Agent; readonly signal: AbortSignal }): Promise<unknown>
+}
+
+/** Finds the waiting result of one proxied call. */
+export type ProxyResultSource = (sessionId: string, toolUseId: string, signal: AbortSignal) => Promise<ProxyResult>
+
+/** One proxy per Host card name the native steps use. Each only returns
+ *  Claude's own result; an error result throws, so the Host marks the call
+ *  failed. They ask for no approval: Claude Code already decided it. */
+export function proxyToolDefinitions(source: ProxyResultSource): ProxyToolDefinition[] {
+  const names = [...new Set([...NATIVE_STEP_TOOLS].map(hostToolName))]
+  return names.map(name => ({
+    name,
+    description: PROXY_TOOL_DESCRIPTION,
+    parameters: { type: 'object', additionalProperties: true },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : String(value) }],
+    },
+    // The proxies only wait; all of a step's calls wait together.
+    isConcurrencySafe: () => true,
+    async execute(_args, exec) {
+      if (exec.agent === undefined) throw new Error('dsh-claude: a proxy call needs its agent')
+      const result = await source(exec.agent.id as string, exec.callId as string, exec.signal)
+      if (result.isError) throw new Error(result.text)
+      return result.text
+    },
+  }))
+}
+
+/** Register the proxies in one agent's own scope, where they shadow the
+ *  Host's tools of the same name for that agent only. Returns the disposer. */
+export function registerProxyTools(agent: Agent, source: ProxyResultSource): () => void {
+  const tools = (agent.ctx as unknown as { tools?: { register(tool: unknown): () => void } }).tools
+  if (tools === undefined) return () => undefined
+  const disposers = proxyToolDefinitions(source).map(tool => tools.register(tool))
+  return () => {
+    for (const dispose of disposers) dispose()
+  }
+}

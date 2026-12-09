@@ -3,6 +3,7 @@ import z from "@deepseek-ai/schemastery";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { SubprocessRuntime } from "@deepseek-ai/dsh-subprocess";
+import "@deepseek-ai/dsh-llm";
 import { SessionEvent } from "@deepseek-ai/dsh-session";
 import { Context } from "@deepseek-ai/cordis";
 import { Agent } from "@deepseek-ai/dsh-agent";
@@ -468,6 +469,20 @@ interface NativeRowsSupport {
   readonly reason: string;
 }
 //#endregion
+//#region src/native-steps.d.ts
+interface StepToolCall {
+  /** Claude's tool_use id. */
+  readonly id: string;
+  /** The Host card name (`bash`, `read`, `edit`). */
+  readonly name: string;
+  /** JSON text of Claude's input. */
+  readonly arguments: string;
+}
+interface ProxyResult {
+  readonly text: string;
+  readonly isError: boolean;
+}
+//#endregion
 //#region src/keeper-spawn.d.ts
 interface KeeperLaunch {
   /** Where keeper directories go; one per Claude process. */
@@ -601,6 +616,12 @@ type ClaudeTurnStreamEvent = {
 } | {
   type: 'complete';
   text: string;
+} |
+/** Native steps: the proxied calls of one Claude model response. The
+ *  adapter ends the DSH step with them as `tool-call` blocks. */
+{
+  type: 'tool-calls';
+  calls: readonly StepToolCall[];
 };
 type ClaudeThinkingMode = 'off' | 'ultracode' | EffortLevel;
 interface ClaudeTurnRequest {
@@ -619,6 +640,9 @@ interface ClaudeTurnRequest {
   /** The DSH message this turn answers. Lets the supervisor recognise the
    *  follow-up turns it asked the agent for itself. */
   messageId?: string;
+  /** Native steps: Claude tool names whose root calls go through the DSH
+   *  loop (native-steps.ts). Empty or omitted: every call keeps the rows path. */
+  proxiedTools?: ReadonlySet<string>;
 }
 interface ClaudeSupervisorSnapshot {
   sessionId: string;
@@ -728,6 +752,12 @@ declare class ClaudeSupervisor {
    *  `unavailable` means there is no live turn to steer, and the caller must
    *  keep its message for a later turn rather than drop it. */
   deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content']): ClaudeSteeringOutcome;
+  /** Native steps: the Host started the next step of `agent`'s running
+   *  turn. Moves the turn's cursor to that step and lets the pump go on.
+   *  Returns false when no native-step turn is running for the agent. */
+  continueTurn(agent: Agent): boolean;
+  /** Native steps: Claude's result for one proxied call of `sessionId`. */
+  proxyResult(sessionId: string, toolUseId: string, signal: AbortSignal): Promise<ProxyResult>;
   runTurn(request: ClaudeTurnRequest): Promise<AsyncIterable<ClaudeTurnStreamEvent>>;
   limitsChanged(): void;
   disposeSession(sessionId: string, reason?: string): Promise<void>;
