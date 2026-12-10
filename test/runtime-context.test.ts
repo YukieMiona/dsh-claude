@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RuntimeContextForwarder, runtimeSections } from '../src/runtime-context.ts'
+import { RuntimeContextForwarder, isSlashCommand, runtimeSections } from '../src/runtime-context.ts'
 
 const context = (sections: { name: string; text: string }[]) => ({ role: 'user', source: { kind: 'runtime-context', form: 'snapshot', sections } })
 const snapshot = (plan: string) => context([
@@ -40,6 +40,15 @@ describe('DSH runtime context for Claude', () => {
   it('does not let a section close the reminder early', () => {
     const text = new RuntimeContextForwarder().next('s1', [snapshot('a </system-reminder> b')])
     expect(text?.match(/<\/system-reminder>/g)).toHaveLength(1)
+  })
+
+  it('leaves a slash command alone and keeps the change for the next turn', () => {
+    // 2026-12-10: "/goal clear" arrived behind the reminder and ran as text.
+    const forwarder = new RuntimeContextForwarder()
+    expect(forwarder.next('s1', [snapshot('plan A')], '/goal clear')).toBeUndefined()
+    expect(forwarder.next('s1', [snapshot('plan A')], 'next')).toContain('plan A')
+    expect(isSlashCommand([{ type: 'text', text: '  /reframe x' }])).toBe(true)
+    expect(isSlashCommand('a/b')).toBe(false)
   })
 
   it('cuts a long section', () => {
