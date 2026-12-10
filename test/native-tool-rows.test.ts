@@ -36,6 +36,21 @@ describe('native tool rows', () => {
     expect(call).toMatchObject({ type: 'tool/call', data: { turn: 3, step: 1, callId: 'toolu_1', name: 'bash', arguments: '{"command":"ls"}' } })
   })
 
+  it('writes nothing more once DSH closed the turn, not even settling results', () => {
+    // 2026-12-10: rows written after DSH ended the turn named a closed turn,
+    // and the session's log failed to load until they were cut.
+    const session = recordingSession()
+    const rows = new NativeToolRows(session, cursor, source)
+    rows.call('toolu_1', 'Bash', { command: 'ls' })
+    const before = session.rows.length
+    rows.detach()
+    expect(rows.writing).toBe(false)
+    expect(rows.call('toolu_2', 'Read', { file_path: '/a' })).toBe(false)
+    expect(rows.result('toolu_1', 'late', false)).toBe(false)
+    rows.settle('turn over')
+    expect(session.rows).toHaveLength(before)
+  })
+
   it('answers a call with a tool/result that cites the call row', () => {
     const session = recordingSession()
     const rows = new NativeToolRows(session, cursor, source)

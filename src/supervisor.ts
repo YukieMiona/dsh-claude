@@ -1031,6 +1031,16 @@ export class ClaudeSupervisor {
    *  message removed for a turn that cannot take it would have to be put back,
    *  and a restored message has already lost the insertion that would wake an
    *  idle driver. */
+  /** DSH closed `turn` of the session. A Claude turn that still writes into
+   *  it (DSH ended it on an error while Claude worked on) stops writing rows
+   *  there; Claude itself goes on. */
+  dshTurnEnded(sessionId: string, turn: number): void {
+    const active = this.#entries.get(sessionId)?.active
+    if (active === undefined || active.cursor.turn !== turn || active.rows === undefined || !active.rows.writing) return
+    active.rows.detach()
+    this.#logger?.warn(`dsh-claude: DSH ended turn ${turn} of ${sessionId} while Claude Code still runs it; no more rows go into that turn`)
+  }
+
   /** Whether a Claude turn is still running for the session, steerable or not. */
   hasRunningTurn(sessionId: string): boolean {
     const entry = this.#entries.get(sessionId)

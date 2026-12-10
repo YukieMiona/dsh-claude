@@ -346,6 +346,15 @@ export class NativeToolRows {
     }
   }
 
+  /** Stop writing without a word more: DSH closed this turn. Any row now,
+   *  settling results included, would name a closed turn, and the next load
+   *  of the log fails on it ("does not match an open turn and step",
+   *  2026-12-10: the session could not be opened until the rows were cut). */
+  detach(): void {
+    this.#closed = true
+    this.#open.clear()
+  }
+
   /** Answer every open call with `summary` as a failed result. Run before the
    *  turn's output ends; a call left open breaks the next load of the log. */
   settle(summary: string): void {
