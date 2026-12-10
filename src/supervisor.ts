@@ -4132,7 +4132,13 @@ export class ClaudeSupervisor {
           sessionId: entry.sessionId,
           model: entry.model,
           ...(entry.thinkingMode === undefined ? {} : { thinkingMode: entry.thinkingMode }),
-          midTurn: entry.active !== undefined || entry.sentPrompts.size > 0 || entry.adoption !== undefined,
+          // A turn runs, or one waits to attach. Prompts still listed in
+          // sentPrompts are not enough: steered ones whose answer folded
+          // into their turn stay there, and an idle Claude then came back
+          // as "DSH restarted while Claude Code was working", with a turn
+          // that waited for an answer that never came (2026-12-10). They
+          // still go in the record, to recognise a late answer.
+          midTurn: entry.active !== undefined || entry.adoption !== undefined,
           promptUuids,
         })
         entry.process.detach()
