@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { ReasoningEffortId, type GenerateOptions, type Message } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type GenerateOptions, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { LIVE_PACE_MS, livePieces, ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
@@ -865,6 +865,69 @@ describe('DSH stream mapping under the native renderer', () => {
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => (chunk as { text: string }).text)).toEqual(['Waiting.', '\n\nDone.'])
     expect(chunks.filter(chunk => chunk.type === 'block-end')).toEqual([{ type: 'block-end', index: 0, block: { type: 'text', text: 'Waiting.\n\nDone.' } }])
+  })
+
+  /** The flicker the owner saw (2026-12-10): a text block that streamed and
+   *  then ended empty, its text drawn again in a later block. */
+  function erasedTexts(chunks: readonly StreamChunk[]): string[] {
+    const streamed = new Map<number, string>()
+    const erased: string[] = []
+    for (const chunk of chunks) {
+      if (chunk.type === 'text-delta') streamed.set(chunk.index, (streamed.get(chunk.index) ?? '') + chunk.text)
+      if (chunk.type === 'block-end' && chunk.block.type === 'text' && chunk.block.text === '' && (streamed.get(chunk.index) ?? '') !== '') erased.push(streamed.get(chunk.index)!)
+    }
+    return erased
+  }
+
+  it('draws settled thinking ahead of the streaming answer and never erases the answer', async () => {
+    // The order a recorded step took (session d0444ce2, turn 1 step 2): the
+    // thinking settles, the answer streams, then the final blocks come. The
+    // supervisor leaves the thinking drawn live out of them.
+    const answer = 'ls 列出了三项。TCP 需要三次握手，因为双方都要确认对方的初始序列号。'
+    const adapter = nativeAdapter([
+      { type: 'output-started', kind: 'thinking' },
+      { type: 'live-reasoning', text: 'Run it, then explain.' },
+      { type: 'live-text', text: answer.slice(0, 12) },
+      { type: 'live-text', text: answer.slice(12) },
+      { type: 'blocks', blocks: [{ type: 'text', text: answer }] },
+      { type: 'complete', text: answer },
+    ])
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(erasedTexts(chunks)).toEqual([])
+    // The early block that only marked the output as started closes empty.
+    expect(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: { type: string; text: string } }).block).filter(block => block.text !== ''))
+      .toEqual([{ type: 'reasoning', text: 'Run it, then explain.' }, { type: 'text', text: answer }])
+  })
+
+  it('keeps text a later thinking block closed, and draws each block once', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-reasoning', text: 'First.' },
+      { type: 'live-text', text: 'Part one.' },
+      { type: 'live-reasoning', text: 'Second.' },
+      { type: 'live-text', text: 'Part two.' },
+      // The text a later thinking closed stays drawn: only the rest comes.
+      { type: 'blocks', blocks: [{ type: 'text', text: 'Part two.' }] },
+      { type: 'complete', text: 'Part two.' },
+    ])
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(erasedTexts(chunks)).toEqual([])
+    expect(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: { text: string } }).block.text))
+      .toEqual(['First.', 'Part one.', 'Second.', 'Part two.'])
+  })
+
+  it('keeps live thinking when the final text differs from what streamed', async () => {
+    const adapter = nativeAdapter([
+      { type: 'live-reasoning', text: 'Think.' },
+      { type: 'live-text', text: 'Draft.' },
+      { type: 'blocks', blocks: [{ type: 'text', text: 'Final.' }] },
+      { type: 'complete', text: 'Final.' },
+    ])
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: { text: string } }).block.text))
+      .toEqual(['Think.', '', 'Final.'])
   })
 
   it('clears the live block and draws final blocks that hold thinking in their order', async () => {
