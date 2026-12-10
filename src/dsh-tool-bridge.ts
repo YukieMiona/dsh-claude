@@ -15,8 +15,14 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  the first: a watch belongs to the session that registers it, and before
  *  this bridge nothing could register one for a Claude session. The Timeline
  *  task tree is the second: DSH-native models fill the panel's task tree and
- *  progress bar with it, and a Claude session left it empty (2026-12-10). */
-export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = ['sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks']
+ *  progress bar with it, and a Claude session left it empty (2026-12-10).
+ *  Delegation is the third. */
+export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
+  'sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks',
+  // DSH delegation (the preset loads it, cordis.patch.yml): children on DSH
+  // models, shown in the agent team panel.
+  'subagent', 'wait_agent', 'list_agents', 'list_subagent_models',
+]
 
 /** The model-facing fields of one Host tool, as either listing API returns them. */
 export interface DshToolSchema {
