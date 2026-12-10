@@ -127,8 +127,18 @@ const PROMPT_SOURCES = new Set(['user', 'sentinel'])
 /** Live prose pacing. The gateway hands Claude's text deltas on in bursts
  *  (62 deltas, about 20 of them inside 20 ms, measured 2026-12-07, with
  *  redaction on and off), so the page drew a whole paragraph at once. Each
- *  live piece now leaves at least this long after the one before it. */
-export const LIVE_PACE_MS = 16
+ *  live piece waits in proportion to the piece before it.
+ *
+ *  A fixed 16 ms per piece made pieces of 5 to 8 characters (the median
+ *  delta) leave at about 46 characters a second, slower than Claude writes:
+ *  a backlog built up and its last 100 to 240 characters appeared at once
+ *  when the answer settled (2026-12-10, 5 recorded turns). */
+export const LIVE_MS_PER_CHAR = 2
+/** Per character while more live prose is already queued: catch up. */
+export const LIVE_MS_PER_CHAR_BEHIND = 0.5
+/** No piece waits longer than the old fixed pace: a Stop or the finish is
+ *  checked between pieces, and a long burst still takes about a second. */
+export const LIVE_MAX_WAIT_MS = 16
 /** At most this many paced pieces per delta: a long delta is cut into
  *  word-sized pieces, so one burst of text takes about a second at most. */
 const LIVE_MAX_PIECES = 60
@@ -531,8 +541,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
      *  renderer), with what it holds and whether a segment ended since. */
     let live: { index: number; text: string; broken: boolean } | undefined
     /** Stream one piece of prose into the live block, opening it first. */
-    let lastLive = 0
-    /** Wait until the next live piece may leave (LIVE_PACE_MS). */
+    let nextLive = 0
+    /** Wait until the next live piece may leave (LIVE_MS_PER_CHAR). */
     const queue = events as { closed?: boolean; queued?: (match: (event: { type: string }) => boolean) => boolean }
     /** A queued live-reset: the prose is drawn elsewhere now, so the rest of
      *  the live pieces would only show it twice for a moment. */
@@ -541,11 +551,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
      *  finish never waits behind the pacing timers. */
     const hurry = (): boolean => signal?.aborted === true || queue.closed === true
       || queue.queued?.(event => event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete' || event.type === 'tool-calls') === true
-    async function pace(): Promise<void> {
+    async function pace(piece: string): Promise<void> {
       if (hurry()) return
-      const wait = lastLive + LIVE_PACE_MS - Date.now()
+      const wait = nextLive - Date.now()
       if (wait > 0) await new Promise(done => { setTimeout(done, wait) })
-      lastLive = Date.now()
+      const behind = queue.queued?.(event => event.type === 'live-text') === true
+      nextLive = Date.now() + Math.min(LIVE_MAX_WAIT_MS, piece.length * (behind ? LIVE_MS_PER_CHAR_BEHIND : LIVE_MS_PER_CHAR))
     }
     function* streamLive(piece: string): Generator<StreamChunk> {
       if (piece === '') return
@@ -644,7 +655,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           if (!native) continue
           text += event.text
           for (const piece of livePieces(event.text)) {
-            await pace()
+            await pace(piece)
             if (dropLive()) break
             yield* streamLive(piece)
           }
@@ -653,7 +664,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         if (event.type === 'live-text') {
           if (native) {
             for (const piece of livePieces(event.text)) {
-              await pace()
+              await pace(piece)
               if (dropLive()) break
               yield* streamLive(piece)
             }
