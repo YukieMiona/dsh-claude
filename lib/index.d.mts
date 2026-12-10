@@ -740,6 +740,8 @@ declare class ClaudeSupervisor {
    *  message removed for a turn that cannot take it would have to be put back,
    *  and a restored message has already lost the insertion that would wake an
    *  idle driver. */
+  /** Whether a Claude turn is still running for the session, steerable or not. */
+  hasRunningTurn(sessionId: string): boolean;
   canSteer(sessionId: string): boolean;
   /** Start the schedules an earlier run saved.
    *
