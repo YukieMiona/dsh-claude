@@ -1031,6 +1031,12 @@ export class ClaudeSupervisor {
    *  message removed for a turn that cannot take it would have to be put back,
    *  and a restored message has already lost the insertion that would wake an
    *  idle driver. */
+  /** Whether a Claude turn is still running for the session, steerable or not. */
+  hasRunningTurn(sessionId: string): boolean {
+    const entry = this.#entries.get(sessionId)
+    return entry?.active !== undefined && entry.state === 'running' && !entry.active.aborted
+  }
+
   canSteer(sessionId: string): boolean {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active
