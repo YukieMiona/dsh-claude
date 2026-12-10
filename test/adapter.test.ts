@@ -4,7 +4,7 @@ import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
+import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, directUserMessageId, resolveDirectUserPrompt, resolveInputs } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
@@ -105,6 +105,39 @@ describe('direct prompt resolution', () => {
       user('watch the build flag'),
       user('[sentinel] watch-1 fired: /tmp/flag changed', 'sentinel'),
     ], attachmentStore())).resolves.toBe('[sentinel] watch-1 fired: /tmp/flag changed')
+  })
+
+  it('sends a subagent notice that arrives after an answer, marked as DSH, not the older prompt', async () => {
+    // 2026-12-10: Muse finished under a Claude lead; the notice was filtered
+    // out, so Claude never read the result. A turn it starts alone must not
+    // resend the owner's earlier prompt either.
+    const answer = { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'started muse-review' }] }
+    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'Background subagent muse-review finished.' }], source: { kind: 'subagent-settled', form: 'notice', summary: 's' } }
+    const prompt = await resolveDirectUserPrompt([user('review 7afcf0c'), answer, settled] as never, attachmentStore())
+    expect(prompt).toBe('<dsh-notice source="subagent-settled">\nThis notice comes from DSH, not from the owner.\nBackground subagent muse-review finished.\n</dsh-notice>')
+  })
+
+  it('keeps every input after the last answer: the owner\'s message and a notice in one step', async () => {
+    const answer = { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }
+    const message = { id: 'n-2', role: 'user', content: [{ type: 'text', text: 'done, see report' }], source: { kind: 'agent-message', form: 'message' } }
+    const prompt = await resolveDirectUserPrompt([user('old'), answer, user('next step please'), user('context', 'plugin'), message] as never, attachmentStore())
+    expect(prompt).toBe('next step please\n\n<dsh-notice source="agent-message">\nThis notice comes from DSH, not from the owner.\ndone, see report\n</dsh-notice>')
+  })
+
+  it('names the turn by its newest direct input, so a notice cannot hide a follow-up', () => {
+    const answer = { id: 'a-1', role: 'assistant', content: [] }
+    const followup = { ...user('scheduled loop'), id: 'f-1' }
+    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'done' }], source: { kind: 'subagent-settled' } }
+    expect(directUserMessageId([answer, followup, settled] as never)).toBe('f-1')
+    expect(directUserMessageId([answer, settled] as never)).toBe('n-1')
+  })
+
+  it('steers every message that arrived between two steps, not only the newest', async () => {
+    // Muse review, 2026-12-10: the steered list has no assistant message, so
+    // the turn-input rule kept only its newest entry.
+    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'a finished' }], source: { kind: 'subagent-settled' } }
+    const prompt = await resolveInputs([user('stop after this'), settled] as never, attachmentStore())
+    expect(prompt).toMatch(/^stop after this\n\n<dsh-notice source="subagent-settled">/)
   })
 
   it('never forwards DSH system, tool, or plugin context to the Claude turn', async () => {

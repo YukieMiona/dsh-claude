@@ -21,7 +21,7 @@ export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
   'sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks',
   // DSH delegation (the preset loads it, cordis.patch.yml): children on DSH
   // models, shown in the agent team panel.
-  'subagent', 'wait_agent', 'list_agents', 'list_subagent_models',
+  'subagent', 'wait_agent', 'list_agents', 'list_subagent_models', 'send_message',
 ]
 
 /** The model-facing fields of one Host tool, as either listing API returns them. */

@@ -138,6 +138,19 @@ describe('steering bridge', () => {
     expect(pending.map(item => item.id)).toEqual(['message-1'])
   })
 
+  it('hands a subagent notice to the running turn, marked as DSH', async () => {
+    // A lead that waits for its DSH subagent reads the result in the same turn.
+    const deliverSteering = vi.fn(() => 'delivered' as const)
+    const notice = { ...userMessage('Background subagent muse-review finished.'), source: { kind: 'subagent-settled', form: 'notice', summary: 's' } } as unknown as UserMessage
+    const pending = [notice]
+    const agent = fakeAgent(pending)
+    const { insert } = mount({ canSteer: () => true, deliverSteering })
+    insert({ agent, message: notice })
+    await settle()
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', expect.stringContaining('<dsh-notice source="subagent-settled">'))
+    expect(pending).toHaveLength(0)
+  })
+
   it('ignores a message that is not the reader steering a turn', async () => {
     const deliverSteering = vi.fn(() => 'delivered' as const)
     const plugin = { ...userMessage('from a plugin'), source: { kind: 'plugin', plugin: 'other' } } as unknown as UserMessage

@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { resolveDirectUserPrompt } from './adapter.ts'
+import { isNoticeMessage } from './prompt-sources.ts'
 import type { ClaudeSupervisor } from './supervisor.ts'
 
 /** What this bridge needs from the supervisor: the entry point that reaches the
@@ -86,7 +87,9 @@ export function mountClaudeSteering(
 
   const steerable = (agent: Agent, message: UserMessage): boolean =>
     message.role === 'user'
-    && message.source.kind === 'user'
+    // The owner's words and DSH notices (a subagent finished) both reach the
+    // running turn; a sentinel wakeup still waits for the turn boundary.
+    && (message.source.kind === 'user' || isNoticeMessage(message))
     && supervisor.canSteer(agent.id as string)
     && agent.inbox.nextStep.some(pending => pending.id === message.id)
 

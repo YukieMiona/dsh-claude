@@ -22,6 +22,7 @@ import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, 
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
+import { isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
 
 const THINKING_MODES = [
   { id: 'off', name: 'Off', description: 'No extended thinking.' },
@@ -120,9 +121,6 @@ function imageBlock(data: Uint8Array, mediaType: ImageMediaType): ClaudePromptBl
   }
 }
 
-/** Message sources a turn answers. `sentinel` is a dsh-sentinel wakeup: the
- *  watch a session registered fired, and its report is the prompt. */
-const PROMPT_SOURCES = new Set(['user', 'sentinel'])
 
 /** Live prose pacing. The gateway hands Claude's text deltas on in bursts
  *  (62 deltas, about 20 of them inside 20 ms, measured 2026-12-07, with
@@ -161,28 +159,58 @@ export function livePieces(text: string): string[] {
   return pieces
 }
 
-/** The newest direct human message: the one a turn answers. Request-only
+/** Id of the message this turn answers (its newest input), so the supervisor
+ *  can recognise a follow-up turn it asked the agent for itself. Request-only
  *  user inputs (Host 0.1.7) carry no source and are not that durable turn. */
-function newestDirectUserMessage(messages: GenerateOptions['messages']) {
-  return [...messages].reverse().find(candidate => candidate.role === 'user' && PROMPT_SOURCES.has(String(candidate.source?.kind)))
-}
-
-/** Id of the message this turn answers, so the supervisor can recognise a
- *  follow-up turn it asked the agent for itself. */
 export function directUserMessageId(messages: GenerateOptions['messages']): string | undefined {
-  const id = newestDirectUserMessage(messages)?.id
+  // A follow-up the supervisor issued is a `user` message; a notice after it
+  // must not hide its id, or the scheduled turn would run a second time.
+  const inputs = turnInputs(messages)
+  const id = (inputs.findLast(message => !isNoticeMessage(message)) ?? inputs.at(-1))?.id
   return typeof id === 'string' ? id : undefined
 }
 
-/** Resolve only the newest direct human message; Claude's session owns history. */
+/** Resolve the inputs Claude has not read yet (prompt-sources.ts); Claude's
+ *  session owns the history before them. Several inputs (a message and a
+ *  subagent notice that arrived in the same step) become one prompt. */
 export async function resolveDirectUserPrompt(
   messages: GenerateOptions['messages'],
   attachments: AttachmentReader,
   signal?: AbortSignal,
 ): Promise<ClaudePrompt> {
-  const message = newestDirectUserMessage(messages)
-  if (message === undefined) {
+  return resolveInputs(turnInputs(messages), attachments, signal)
+}
+
+/** Several inputs, all of them, in order, as one prompt: the messages steered
+ *  into a running turn, or the inputs of a new one. */
+export async function resolveInputs(
+  inputs: GenerateOptions['messages'],
+  attachments: AttachmentReader,
+  signal?: AbortSignal,
+): Promise<ClaudePrompt> {
+  if (inputs.length === 0) {
     throw new Error('dsh-claude: no direct human input was present in this model step')
+  }
+  const prompts: ClaudePrompt[] = []
+  for (const message of inputs) prompts.push(await resolveMessagePrompt(message, attachments, signal))
+  if (prompts.length === 1) return prompts[0]!
+  if (prompts.every(prompt => typeof prompt === 'string')) return prompts.join('\n\n')
+  return prompts.flatMap(prompt => typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt)
+}
+
+/** One input as Claude reads it. */
+async function resolveMessagePrompt(
+  message: GenerateOptions['messages'][number],
+  attachments: AttachmentReader,
+  signal?: AbortSignal,
+): Promise<ClaudePrompt> {
+  if (isNoticeMessage(message)) {
+    const text = message.content
+      .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+      .trim()
+    return noticeText(String(message.source?.kind), text)
   }
 
   const imageRefs = message.content
@@ -465,7 +493,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // Claude as steering; only a turn that already ended takes it as a new
       // prompt below.
       const steered = next === undefined || next.steered.length === 0 ? 'none'
-        : this.#supervisor.deliverSteering(agentId, await resolveDirectUserPrompt(next.steered, this.#attachments, options.signal))
+        : this.#supervisor.deliverSteering(agentId, await resolveInputs(next.steered, this.#attachments, options.signal))
       if (next !== undefined && steered !== 'unavailable') {
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
