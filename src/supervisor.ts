@@ -159,6 +159,11 @@ export type ClaudeTurnStreamEvent =
    *  step's own block. The segment still settles it (rows or final blocks);
    *  `live-reset` clears the live block once the segment went to the log. */
   | { type: 'live-text'; text: string }
+  /** Native tool rows: one settled thinking block, drawn at once in the
+   *  step's own message, ahead of the prose that follows it. Claude settles
+   *  its thinking before the text starts; held for the final blocks, it
+   *  pushed the streamed text out and drew it again below (2026-12-10). */
+  | { type: 'live-reasoning'; text: string }
   | { type: 'live-reset' }
   /** The segment broke (a tool call) but kept its prose: a paragraph break. */
   | { type: 'live-break' }
@@ -354,6 +359,12 @@ interface ActiveTurn {
   stepProse: ProseBlock[]
   /** With `rows`: thinking and prose since the last tool call, in order. */
   segment: ProseBlock[]
+  /** Prose blocks the live message already shows for good: thinking drawn
+   *  as it settled, and the text it closed. Rows and final blocks leave
+   *  them out, so nothing draws twice. */
+  liveDrawn: Set<ProseBlock>
+  /** Text blocks the live block holds now (since it last ended). */
+  liveText: Set<ProseBlock>
   /** The main thread's provider request in flight: where its streamed prose
    *  started, and whether Claude Code kept the response. The CLI retracts a
    *  response it cannot use (a tool call written as text) and asks again;
@@ -1789,6 +1800,8 @@ export class ClaudeSupervisor {
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
       segment: [],
       stepProse: [],
+      liveDrawn: new Set(),
+      liveText: new Set(),
       request: undefined,
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
       promptUuid,
@@ -1825,7 +1838,8 @@ export class ClaudeSupervisor {
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
       active.steps = new NativeSteps(request.proxiedTools, calls => {
         // The prose before the calls is the step's own message.
-        const prose = [...active.stepProse.splice(0), ...active.segment.splice(0)]
+        const prose = [...active.stepProse.splice(0), ...active.segment.splice(0)].filter(block => !active.liveDrawn.has(block))
+        active.liveText.clear()
         if (prose.length > 0) active.output.push({ type: 'blocks', blocks: prose })
         active.output.push({ type: 'tool-calls', calls })
       })
@@ -2723,11 +2737,11 @@ export class ClaudeSupervisor {
           // PLUGIN_DRAWN_TOOLS (Task, Agent, AskUserQuestion, Workflow) get
           // a call record instead, with their prose before it, so the card
           // draws in call order; without one it stays in the step's group.
-          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, active.segment) === true
-          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, active.segment) ?? 'none'
+          const hostRow = active.rows?.call(message.toolUseId, message.toolName, message.input, rowProse(active)) === true
+          const placed = hostRow ? 'row' : active.rows?.anchor(message.toolUseId, message.toolName, rowProse(active)) ?? 'none'
           if (placed !== 'none') {
             active.segment.length = 0
-            active.output.push({ type: 'live-reset' })
+            this.#liveReset(active)
             anchored = placed === 'anchored'
           } else if (active.rows !== undefined) {
             // The prose stays in the segment; the next prose is a new block.
@@ -3278,9 +3292,9 @@ export class ClaudeSupervisor {
     // prose so far goes to the log now, as records and marked rows: the live
     // block is not saved, so a reload or another device showed nothing until
     // the turn ended, and a message sent meanwhile drew above it (2026-12-07).
-    if (active.rows !== undefined && active.segment.length > 0 && active.rows.settleProse(active.segment)) {
+    if (active.rows !== undefined && active.segment.length > 0 && active.rows.settleProse(rowProse(active))) {
       active.segment.length = 0
-      active.output.push({ type: 'live-reset' })
+      this.#liveReset(active)
     }
     // Otherwise kept in the segment: the final blocks (or the unmarked row of
     // a turn that ends early) carry it.
@@ -3464,7 +3478,8 @@ export class ClaudeSupervisor {
       active.rows?.settle('Claude Code finished the turn before this tool answered')
       active.steps?.settle('Claude Code finished the turn before this tool answered')
       if (active.rows !== undefined && active.segment.length > 0) {
-        active.output.push({ type: 'blocks', blocks: active.segment.splice(0) })
+        active.output.push({ type: 'blocks', blocks: active.segment.splice(0).filter(block => !active.liveDrawn.has(block)) })
+        active.liveText.clear()
       }
       active.output.push({ type: 'complete', text: active.text })
       active.output.close()
@@ -3594,13 +3609,21 @@ export class ClaudeSupervisor {
     active.segment.length = Math.min(active.segment.length, request.segmentLength)
     if (request.lastText !== undefined && active.segment.length > 0) {
       const last = active.segment[active.segment.length - 1]!
-      active.segment[active.segment.length - 1] = { type: last.type, text: request.lastText }
+      const restored = { type: last.type, text: request.lastText }
+      active.segment[active.segment.length - 1] = restored
+      if (active.liveDrawn.delete(last)) active.liveDrawn.add(restored)
     }
     active.text = active.text.slice(0, request.textLength)
     active.transcriptText = active.transcriptText.slice(0, request.transcriptTextLength)
     active.sawTextDelta = request.sawTextDelta
-    active.output.push({ type: 'live-reset' })
+    this.#liveReset(active)
     await this.#upsertTranscriptText(active)
+  }
+
+  /** The live block ends empty: its prose is drawn elsewhere now. */
+  #liveReset(active: ActiveTurn): void {
+    active.liveText.clear()
+    active.output.push({ type: 'live-reset' })
   }
 
   /** Send Claude's prose or thinking toward the Host. With native tool rows
@@ -3618,9 +3641,21 @@ export class ClaudeSupervisor {
     const joins = type === 'text' && last?.type === 'text' && active.segmentBreak !== true
     active.segmentBreak = false
     if (joins && last !== undefined) {
-      active.segment[active.segment.length - 1] = { type, text: last.text + text }
+      const joined = { type, text: last.text + text }
+      active.segment[active.segment.length - 1] = joined
+      if (active.liveText.delete(last)) active.liveText.add(joined)
     } else {
-      active.segment.push({ type, text })
+      const block = { type, text }
+      active.segment.push(block)
+      if (type === 'text') active.liveText.add(block)
+      if (type === 'reasoning') {
+        // The live block ends here with the text it holds: that text, and
+        // this thinking, stay in the step's own message.
+        for (const held of active.liveText) active.liveDrawn.add(held)
+        active.liveText.clear()
+        active.liveDrawn.add(block)
+        active.output.push({ type: 'live-reasoning', text })
+      }
     }
   }
 
@@ -3631,9 +3666,9 @@ export class ClaudeSupervisor {
     // Prose held for a step that never went out ends the turn with the rest.
     if (active.stepProse.length > 0) active.segment.unshift(...active.stepProse.splice(0))
     if (active.rows === undefined || active.segment.length === 0) return
-    if (active.rows.prose(active.segment)) {
+    if (active.rows.prose(rowProse(active))) {
       active.segment.length = 0
-      active.output.push({ type: 'live-reset' })
+      this.#liveReset(active)
     }
   }
 
@@ -4051,6 +4086,12 @@ export class ClaudeSupervisor {
     }
     this.#notifyCapacityChange()
   }
+}
+
+/** The segment as a row or the final blocks carry it: without what the
+ *  live message already shows, which would otherwise draw twice. */
+function rowProse(active: Pick<ActiveTurn, 'segment' | 'liveDrawn'>): ProseBlock[] {
+  return active.segment.filter(block => !active.liveDrawn.has(block))
 }
 
 /** The kind of the first output block, for `output-started`. */

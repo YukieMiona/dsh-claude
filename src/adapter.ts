@@ -660,6 +660,18 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           }
           continue
         }
+        if (event.type === 'live-reasoning') {
+          if (!native) continue
+          // Claude settled its thinking before the prose that follows it.
+          // Text already streaming stays as it is (the supervisor leaves it,
+          // and this thinking, out of the rows and final blocks); what
+          // follows starts a new block.
+          if (live !== undefined) yield* endLive(live.text)
+          yield* startBlock('reasoning')
+          yield { type: 'block-end', index: blockIndex, block: { type: 'reasoning', text: event.text } }
+          blockIndex += 1
+          continue
+        }
         if (event.type === 'live-reset') {
           yield* endLive('')
           continue
@@ -674,6 +686,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           yield* flushText()
           // Prose only, and all of it streamed: the live block keeps it, so
           // the answer is not drawn a second time and nothing remounts.
+          // Thinking drawn live is not in these blocks (live-reasoning).
           const prose = event.blocks.filter(block => block.text.trim() !== '')
           if (live !== undefined && prose.length > 0 && prose.every(block => block.type === 'text')
             && prose.map(block => block.text).join('\n\n') === live.text) {
@@ -681,8 +694,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
             continue
           }
           yield* endLive('')
-          for (const block of event.blocks) {
-            if (block.text.trim() === '') continue
+          for (const block of prose) {
             yield* startBlock(block.type)
             yield { type: 'block-end', index: blockIndex, block: { type: block.type, text: block.text } }
             blockIndex += 1

@@ -3528,23 +3528,49 @@ describe('Claude native renderer mirroring', () => {
     const rows = rowsOf(owner.events)
     const prose = (owner.events as Row[]).filter(event => event.type === 'assistant/message'
       && (event.data.message as { content: { type: string }[] }).content[0]?.type !== 'tool-call')
+    // The thinking was drawn live in the step's own message as it settled
+    // (live-reasoning), so the row holds only the text.
     expect(prose.map(row => (row.data.message as { content: unknown[] }).content)).toEqual([
-      [{ type: 'reasoning', text: 'Need a listing.' }],
       [{ type: 'text', text: 'Listing first.' }],
     ])
-    // Written in the call's batch, each with its place, right before the
+    // Written in the call's batch, with its place, right before the
     // announcement and the call (the client anchors on that).
-    expect(prose.map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)).toEqual([{ at: 0, of: 2 }, { at: 1, of: 2 }])
-    expect(prose.map(row => row.seq)).toEqual([rows[0]!.seq - 2, rows[0]!.seq - 1])
+    expect(prose.map(row => (row.data.message as { source: Record<string, unknown> }).source.dshClaudeProse)).toEqual([{ at: 0, of: 1 }])
+    expect(prose.map(row => row.seq)).toEqual([rows[0]!.seq - 1])
     expect(events.filter(event => event.type === 'text-delta' || event.type === 'thinking')).toEqual([])
     // The prose also streams live; once the call's rows hold it, it is reset.
-    expect(events.filter(event => event.type === 'live-text' || event.type === 'live-reset')).toEqual([
+    expect(events.filter(event => event.type === 'live-reasoning' || event.type === 'live-text' || event.type === 'live-reset')).toEqual([
+      { type: 'live-reasoning', text: 'Need a listing.' },
       { type: 'live-text', text: 'Listing ' },
       { type: 'live-text', text: 'first.' },
       { type: 'live-reset' },
       { type: 'live-text', text: 'All done.' },
     ])
     expect(events).toContainEqual({ type: 'blocks', blocks: [{ type: 'text', text: 'All done.' }] })
+    await runtime.dispose()
+  })
+
+  it('leaves prose the live message keeps out of rows and final blocks', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(delta('Before.'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Then this.' }] } } as SDKMessage)
+    query.push(delta('After.'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Last thought.' }] } } as SDKMessage)
+    query.push(delta('Done.'))
+    query.push(result('done'))
+    const events = await collect(output)
+    expect(events.filter(event => event.type === 'live-reasoning')).toEqual([
+      { type: 'live-reasoning', text: 'Then this.' },
+      { type: 'live-reasoning', text: 'Last thought.' },
+    ])
+    // 'Before.' and 'After.' were closed into the live message by a thinking
+    // block; only the prose after the last thinking is settled at the end.
+    expect(events.filter(event => event.type === 'blocks')).toEqual([{ type: 'blocks', blocks: [{ type: 'text', text: 'Done.' }] }])
     await runtime.dispose()
   })
 

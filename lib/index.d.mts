@@ -588,6 +588,14 @@ type ClaudeTurnStreamEvent = {
 {
   type: 'live-text';
   text: string;
+} |
+/** Native tool rows: one settled thinking block, drawn at once in the
+ *  step's own message, ahead of the prose that follows it. Claude settles
+ *  its thinking before the text starts; held for the final blocks, it
+ *  pushed the streamed text out and drew it again below (2026-12-10). */
+{
+  type: 'live-reasoning';
+  text: string;
 } | {
   type: 'live-reset';
 } |
