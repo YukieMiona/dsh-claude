@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CLAUDE_TODO_TREE_TITLE, claudeTree, syncClaudeTree, treePatches } from '../src/timeline-sync.ts'
+import { CLAUDE_TODO_TREE_TITLE, REMOVED_TREE, claudeTree, syncClaudeTree, treePatches } from '../src/timeline-sync.ts'
 
 const record = (id: string, subject: string, status: 'pending' | 'in_progress' | 'completed') => ({ id, subject, status })
 const treeEvent = (tasks: { id: string; title: string; status: string }[]) => ({
@@ -18,6 +18,7 @@ describe('Claude task list into the Timeline tree', () => {
         { id: 'manual', title: 'Written by hand', status: 'pending' },
       ]),
     ])
+    if (tree === REMOVED_TREE) throw new Error('tree was not removed')
     expect(tree?.id).toBe('tree-1')
     expect(treePatches([
       record('1', 'Observe Muse', 'completed'),
@@ -29,6 +30,20 @@ describe('Claude task list into the Timeline tree', () => {
       { id: 'claude-4', title: 'Fresh', status: 'active' },
       { id: 'claude-3', status: 'retired', note: 'Claude Code: task deleted' },
     ])
+  })
+
+  it('leaves a tree that the user removed alone, and does not start another', async () => {
+    const calls: string[] = []
+    const events = [
+      treeEvent([{ id: 'claude-1', title: 'A', status: 'pending' }]),
+      { type: 'plugin:timeline/remove', data: { version: 1, sessionId: 's', treeId: 'tree-1' } },
+    ]
+    expect(claudeTree(events)).toBe(REMOVED_TREE)
+    await syncClaudeTree(async (name) => { calls.push(name); return { isError: false, text: '{}' } }, events, [record('1', 'A', 'completed')])
+    expect(calls).toEqual([])
+    // A removal of another tree does not hide this one.
+    const other = claudeTree([treeEvent([]), { type: 'plugin:timeline/remove', data: { treeId: 'tree-9' } }])
+    expect(other === REMOVED_TREE ? undefined : other?.id).toBe('tree-1')
   })
 
   it('writes nothing when the tree already matches', () => {

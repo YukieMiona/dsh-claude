@@ -25,13 +25,23 @@ const STATUS_NOTE: Record<TreeStatus, string> = {
   retired: 'Claude Code: task deleted',
 }
 
-/** The latest snapshot of this session's Claude tree in the session log. */
-export function claudeTree(events: readonly { type: string; data: unknown }[]): TreeSnapshot | undefined {
+/** Marks a Claude tree that the user removed from the session. */
+export const REMOVED_TREE = 'removed'
+
+/** The latest snapshot of this session's Claude tree in the session log, or
+ *  REMOVED_TREE when the user removed that tree after it was written. */
+export function claudeTree(events: readonly { type: string; data: unknown }[]): TreeSnapshot | typeof REMOVED_TREE | undefined {
+  const removed = new Set<string>()
   for (let at = events.length - 1; at >= 0; at -= 1) {
     const event = events[at]!
+    if (event.type === 'plugin:timeline/remove') {
+      const treeId = (event.data as { treeId?: unknown } | undefined)?.treeId
+      if (typeof treeId === 'string') removed.add(treeId)
+      continue
+    }
     if (event.type !== 'plugin:timeline/tree') continue
     const tree = (event.data as { tree?: TreeSnapshot } | undefined)?.tree
-    if (tree?.title === CLAUDE_TODO_TREE_TITLE && typeof tree.id === 'string') return tree
+    if (tree?.title === CLAUDE_TODO_TREE_TITLE && typeof tree.id === 'string') return removed.has(tree.id) ? REMOVED_TREE : tree
   }
   return undefined
 }
@@ -70,7 +80,10 @@ export async function syncClaudeTree(
   events: readonly { type: string; data: unknown }[],
   records: readonly ClaudeTaskRecord[],
 ): Promise<void> {
-  let tree: Pick<TreeSnapshot, 'id' | 'tasks'> | undefined = claudeTree(events)
+  const found = claudeTree(events)
+  // The Timeline tells the model to leave a removed tree removed; so does the sync.
+  if (found === REMOVED_TREE) return
+  let tree: Pick<TreeSnapshot, 'id' | 'tasks'> | undefined = found
   const patches = treePatches(records, tree)
   if (patches.length === 0) return
   if (tree === undefined) {
