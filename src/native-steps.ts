@@ -25,8 +25,13 @@ export function nativeStepsEnabled(env: NodeJS.ProcessEnv = process.env): boolea
   return env[NATIVE_STEPS_ENV] !== '0'
 }
 
-/** Claude tools whose calls become DSH tool calls. */
-export const NATIVE_STEP_TOOLS: ReadonlySet<string> = new Set(['Bash', 'Read', 'Edit'])
+/** Claude tools whose calls become DSH tool calls: every tool the Host has
+ *  a card of its own for (HOST_TOOL_NAMES), except the to-do list, which the
+ *  plugin keeps in the Host's dock. A call of any other tool is written as a
+ *  Host row inside the step, and the prose before it moves from the live
+ *  block to a row above its card; with these as steps that prose stays where
+ *  it streamed (2026-12-10). */
+export const NATIVE_STEP_TOOLS: ReadonlySet<string> = new Set(['Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
 
 /** The description of every proxy tool. The adapter proxies a tool only when
  *  the step's request declares it with this text: then the loop's ToolStep
