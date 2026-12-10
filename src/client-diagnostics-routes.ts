@@ -30,7 +30,12 @@ export function registerClaudeClientDiagnosticsRoute(ctx: Context): void {
         const kind = typeof body?.kind === 'string' ? body.kind.slice(0, MAX_KIND_CHARS) : 'unknown'
         const detail = typeof body?.detail === 'string' ? body.detail : ''
         if (detail === '') return { status: 400, value: { error: 'invalid-request' } }
-        ctx.logger.warn(`dsh-claude client [${kind}]: ${redactText(detail, MAX_DETAIL_CHARS)}`)
+        const line = `dsh-claude client [${kind}]: ${redactText(detail, MAX_DETAIL_CHARS)}`
+        ctx.logger.warn(line)
+        // The Host's logger only keeps an in-memory buffer here: a phone whose
+        // page stopped loading sessions reported findings that nobody could
+        // read (2026-12-10). stderr goes to the service journal.
+        console.warn(line)
         return { status: 200, value: { ok: true } }
       } catch (error) {
         if (error instanceof SyntaxError) return { status: 400, value: { error: 'invalid-json' } }
