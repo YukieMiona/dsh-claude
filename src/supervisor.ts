@@ -2313,7 +2313,11 @@ export class ClaudeSupervisor {
       // SendMessage). Without it the CLI makes one up from the folder name,
       // which nobody outside could connect to a DSH session; the DSH session
       // id is the name the owner already has.
-      extraArgs: { name: entry.sessionId },
+      // Summarized thinking: a headless CLI omits the thinking text by default
+      // (`--thinking-display`; an empty `thinking` block reaches the SDK), so
+      // the Host had no reasoning to draw ahead of each step's tools (seen
+      // 2026-12-10). Not with thinking off: nothing to summarize.
+      extraArgs: { name: entry.sessionId, ...(thinkingMode === 'off' ? {} : { 'thinking-display': 'summarized' }) },
       ...dshToolServers(this.#dshTools(entry.sessionId)),
       canUseTool,
       hooks: {

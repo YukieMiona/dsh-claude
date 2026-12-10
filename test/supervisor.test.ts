@@ -476,7 +476,8 @@ describe('Claude supervisor', () => {
     await running
     for (const request of queued) await expect(request).rejects.toBeInstanceOf(ClaudeMetadataDeferredError)
     await vi.waitFor(() => expect(transport.queries).toHaveLength(2))
-    expect(transport.queries[1]!.options.extraArgs).toMatchObject({ name: user.agent.id })
+    // A headless CLI omits the thinking text unless asked for summaries.
+    expect(transport.queries[1]!.options.extraArgs).toMatchObject({ name: user.agent.id, 'thinking-display': 'summarized' })
     const query = transport.queries[1]!
     query.push(init())
     query.push(result('done'))
@@ -3299,6 +3300,7 @@ describe('Claude supervisor', () => {
     const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello', thinkingMode: 'off' })
     expect(transport.queries[0]?.options.thinking).toEqual({ type: 'disabled' })
     expect(transport.queries[0]?.options.effort).toBeUndefined()
+    expect(transport.queries[0]?.options.extraArgs).not.toHaveProperty('thinking-display')
     transport.queries[0]!.push(init())
     transport.queries[0]!.push(result())
     await collect(output)
