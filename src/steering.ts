@@ -58,8 +58,22 @@ export function mountClaudeSteering(
     }
   }
 
+  /** Messages this bridge gave back to the inbox. Giving one back inserts it
+   *  again, so trying again would loop on a message that cannot be resolved;
+   *  the turn boundary takes it instead. Bounded, oldest out. */
+  const kept = new Set<string>()
+  const keep = (id: string): void => {
+    kept.add(id)
+    if (kept.size > 200) kept.delete(kept.values().next().value!)
+  }
+
   const deliver = async (agent: Agent, message: UserMessage): Promise<void> => {
     const sessionId = agent.id as string
+    // One microtask first: the other listeners of this insert see the message
+    // pending before it leaves. DSH's wait_agent wakes on exactly that, and a
+    // Claude lead waiting on its subagent otherwise slept to the timeout while
+    // the notice was already in its turn (2026-12-10, 300 s).
+    await Promise.resolve()
     // Taken out first: a message that is still pending when the turn's next
     // step boundary arrives would be delivered twice, once by each path. The
     // inbox is restored below for every message this bridge does not deliver.
@@ -68,13 +82,14 @@ export function mountClaudeSteering(
     const restore = (): void => {
       if (restored) return
       restored = true
+      keep(message.id as string)
       agent.inbox.append('next-step', message)
     }
     try {
       // The same builder an ordinary send uses, so image limits and the wording
       // a file arrives with cannot drift between a steered message and a turn.
       const prompt = await resolveDirectUserPrompt([message], attachments as SteeringAttachments)
-      if (supervisor.deliverSteering(sessionId, prompt) === 'delivered') {
+      if (supervisor.deliverSteering(sessionId, prompt, [message.id as string]) === 'delivered') {
         await record(agent, message)
         return
       }
@@ -87,6 +102,7 @@ export function mountClaudeSteering(
 
   const steerable = (agent: Agent, message: UserMessage): boolean =>
     message.role === 'user'
+    && !kept.has(message.id as string)
     // The owner's words and DSH notices (a subagent finished) both reach the
     // running turn; a sentinel wakeup still waits for the turn boundary.
     && (message.source.kind === 'user' || isNoticeMessage(message))

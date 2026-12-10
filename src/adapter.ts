@@ -492,8 +492,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // interrupting turn" when it went out as a new prompt). It goes to
       // Claude as steering; only a turn that already ended takes it as a new
       // prompt below.
-      const steered = next === undefined || next.steered.length === 0 ? 'none'
-        : this.#supervisor.deliverSteering(agentId, await resolveInputs(next.steered, this.#attachments, options.signal))
+      // The steering bridge already handed some of them to Claude and put
+      // them on DSH's surface, where this step sees them again.
+      const fresh = next?.steered.filter(message => typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id)) ?? []
+      const steered = fresh.length === 0 ? 'none'
+        : this.#supervisor.deliverSteering(
+          agentId,
+          await resolveInputs(fresh, this.#attachments, options.signal),
+          fresh.flatMap(message => typeof message.id === 'string' ? [message.id] : []),
+        )
       if (next !== undefined && steered !== 'unavailable') {
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
@@ -502,7 +509,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
     let prompt: ClaudePrompt
     try {
-      prompt = await resolveDirectUserPrompt(options.messages, this.#attachments, options.signal)
+      // A turn that ended just after a message was steered into it leaves
+      // that message after its last answer; it was read already.
+      const inputs = turnInputs(options.messages)
+      const unread = inputs.filter(message => typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id))
+      prompt = await resolveInputs(unread.length > 0 ? unread : inputs, this.#attachments, options.signal)
     } catch (error) {
       if ((error as Error).name !== 'AbortError') throw error
       yield {

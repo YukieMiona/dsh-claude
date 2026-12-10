@@ -99,6 +99,9 @@ export const CLAUDE_BACKGROUND_REQUEST_TIMEOUT_MS = 8_000
  *  grow the ownership set without limit. */
 export const MAX_STEERED_PROMPTS_PER_TURN = 16
 
+/** Steered message ids kept per Claude process (see steeredMessageIds). */
+const MAX_STEERED_MESSAGE_IDS = 500
+
 /** What {@link ClaudeSupervisor.deliverSteering} did with one steered message. */
 export type ClaudeSteeringOutcome = 'delivered' | 'unavailable'
 
@@ -497,6 +500,11 @@ interface SupervisorEntry {
    *  result for one that the running DSH turn does not own is a late answer to
    *  an earlier turn, not a protocol violation. */
   sentPrompts: Set<string>
+  /** Ids of DSH messages already steered into a turn of this process. The
+   *  steering bridge puts each on DSH's surface, so the next native step sees
+   *  it again among its messages; this set keeps it from going a second time
+   *  (2026-12-10: two notices arrived twice). Bounded, oldest out. */
+  steeredMessageIds: Set<string>
   /** Claude's task-tool list (TaskCreate / TaskUpdate), mirrored into the Host to-do dock. */
   taskBoard: ClaudeTaskBoard
   /** Last time a task snapshot was persisted (progress throttling). */
@@ -1474,10 +1482,19 @@ export class ClaudeSupervisor {
    *
    *  `unavailable` means there is no live turn to steer, and the caller must
    *  keep its message for a later turn rather than drop it. */
-  deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content']): ClaudeSteeringOutcome {
+  deliverSteering(
+    sessionId: string,
+    prompt: SDKUserMessage['message']['content'],
+    /** The DSH messages this prompt carries, so a later step does not send them again. */
+    messageIds: readonly string[] = [],
+  ): ClaudeSteeringOutcome {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active
     if (entry === undefined || active === undefined || !this.canSteer(sessionId)) return 'unavailable'
+    for (const id of messageIds) {
+      entry.steeredMessageIds.add(id)
+      if (entry.steeredMessageIds.size > MAX_STEERED_MESSAGE_IDS) entry.steeredMessageIds.delete(entry.steeredMessageIds.values().next().value!)
+    }
     const uuid = randomUUID()
     const goal = goalCommand(promptText(prompt))
     if (goal?.kind === 'set') this.#goals.set(sessionId, { condition: goal.condition, setAt: Date.now(), rounds: 0 })
@@ -1498,6 +1515,11 @@ export class ClaudeSupervisor {
       summary: steeredText(prompt),
     })
     return 'delivered'
+  }
+
+  /** Whether the DSH message `messageId` was already steered into this session's Claude process. */
+  wasSteered(sessionId: string, messageId: string): boolean {
+    return this.#entries.get(sessionId)?.steeredMessageIds.has(messageId) === true
   }
 
   /** Native steps: the Host started the next step of `agent`'s running
@@ -2289,6 +2311,7 @@ export class ClaudeSupervisor {
       bashCommands: new Map(),
       namesPrompts: false,
       sentPrompts: new Set<string>(),
+      steeredMessageIds: new Set<string>(),
       taskBoard: new ClaudeTaskBoard(),
       taskSnapshotAt: 0,
       taskSnapshotTimer: undefined,
