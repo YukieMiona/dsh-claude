@@ -2,6 +2,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { callArguments, hostToolName, resultText } from './native-tool-rows.ts'
 import { ClaudeOnlyToolRegistry } from './claude-only-tools.ts'
+import { isPromptMessage } from './prompt-sources.ts'
 
 /**
  * Native steps (on by default since 2026-12-10; `DSH_CLAUDE_NATIVE_STEPS=0` turns them off): Claude's Bash, Read and Edit
@@ -102,7 +103,7 @@ export function stepContinuation(
       if (typeof callId === 'string') answered.add(callId)
       continue
     }
-    if (message.role === 'user' && ['user', 'sentinel'].includes(String(message.source?.kind))) steered.push(message)
+    if (isPromptMessage(message)) steered.push(message)
   }
   return callIds.every(id => answered.has(id)) ? { steered } : undefined
 }

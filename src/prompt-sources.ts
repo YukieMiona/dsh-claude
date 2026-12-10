@@ -1,0 +1,52 @@
+/** Which DSH messages reach Claude as input, and how.
+ *
+ *  Claude Code keeps its own history, so a turn sends Claude only the messages
+ *  it has not read yet. A DSH session also carries messages meant for other
+ *  readers (runtime context, memory recall, model-change markers); those stay
+ *  in DSH. */
+
+/** Messages a person or a DSH watch wrote for the agent: `user` is the owner,
+ *  `sentinel` is a dsh-sentinel wakeup whose report is the prompt. */
+const DIRECT_SOURCES = new Set(['user', 'sentinel'])
+
+/** Notices DSH writes to a parent agent: a subagent that finished
+ *  (`subagent-settled`, with its closing message) and a message an agent sent
+ *  with send_message (`agent-message`). Before 2026-12-10 the filter dropped
+ *  them, so a Claude lead never read its DSH subagents' results. */
+const NOTICE_SOURCES = new Set(['subagent-settled', 'agent-message'])
+
+interface SourcedMessage { readonly role: string; readonly source?: { readonly kind?: unknown } | undefined }
+
+const kindOf = (message: SourcedMessage): string => String(message.source?.kind)
+
+/** Whether Claude reads this message as input. */
+export function isPromptMessage(message: SourcedMessage): boolean {
+  return message.role === 'user' && (DIRECT_SOURCES.has(kindOf(message)) || NOTICE_SOURCES.has(kindOf(message)))
+}
+
+/** Whether this message is a DSH notice: Claude must not take it as the owner's words. */
+export function isNoticeMessage(message: SourcedMessage): boolean {
+  return message.role === 'user' && NOTICE_SOURCES.has(kindOf(message))
+}
+
+/** A notice's text as Claude reads it: marked with its source, so Claude
+ *  cannot take it for an instruction or an approval from the owner. */
+export function noticeText(kind: string, text: string): string {
+  return `<dsh-notice source="${kind}">\nThis notice comes from DSH, not from the owner.\n${text}\n</dsh-notice>`
+}
+
+/** The messages one turn sends to Claude: every input after the last
+ *  assistant message, in order. With no assistant message in view (a new or
+ *  compacted context), only the newest input, as before. */
+export function turnInputs<T extends SourcedMessage>(messages: readonly T[]): T[] {
+  let lastAnswer = -1
+  for (let at = messages.length - 1; at >= 0; at -= 1) {
+    if (messages[at]!.role === 'assistant') { lastAnswer = at; break }
+  }
+  const fresh = lastAnswer < 0 ? [] : messages.slice(lastAnswer + 1).filter(isPromptMessage)
+  if (fresh.length > 0) return fresh
+  for (let at = messages.length - 1; at >= 0; at -= 1) {
+    if (isPromptMessage(messages[at]!)) return [messages[at]!]
+  }
+  return []
+}
