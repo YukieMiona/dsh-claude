@@ -9,6 +9,7 @@
 # (2026-12-04 02:12). A Host list that cannot be read counts as busy.
 # After the wait limit it restarts anyway, unless DSH_RESTART_FORCE=0.
 # DSH_RESTART_BEFORE: a shell command run once idle, just before the restart.
+# DSH_RESTART_AFTER: a shell command run after the restart, once the Host answers.
 set -u
 unit="${DSH_UNIT:-dsh.service}"
 home="${DSH_HOME:-$HOME/.dsh}"
@@ -83,4 +84,12 @@ if [ -n "${DSH_RESTART_BEFORE:-}" ]; then
   echo "running the pre-restart step"
   sh -c "$DSH_RESTART_BEFORE" || { echo "pre-restart step failed; not restarting" >&2; exit 1; }
 fi
-exec systemctl restart "$unit"
+systemctl restart "$unit" || exit 1
+# Optional step after the restart, once the Host answers: a browser smoke
+# check, say. Unit tests passed while the real page crashed its header row
+# (2026-12-10), so a restart that installs a build can check the page.
+if [ -n "${DSH_RESTART_AFTER:-}" ]; then
+  for _ in $(seq 1 90); do curl -s -o /dev/null -m 3 "http://127.0.0.1:$port/" && break; sleep 2; done
+  echo "running the post-restart step"
+  sh -c "$DSH_RESTART_AFTER" || { echo "post-restart step failed" >&2; exit 1; }
+fi
