@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Options as ClaudeOptions, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Message, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -62,6 +65,26 @@ describe('timelineReportPrompt', () => {
 })
 
 describe('answerTimelineReport', () => {
+  // The Claude route unless a test sets up the Go key (go-route.ts).
+  beforeEach(() => { process.env.CLAUDE_GO_KEY_FILE = '/nonexistent/go.key' })
+  afterEach(() => { delete process.env.CLAUDE_GO_KEY_FILE })
+
+  it('tries the OpenCode Go route first and falls back to Claude when it fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'go-key-'))
+    writeFileSync(join(dir, 'key'), 'gateway-key\n')
+    process.env.CLAUDE_GO_KEY_FILE = join(dir, 'key')
+    const seen: { model?: string; base?: string; token?: string }[] = []
+    const reply = await answerTimelineReport('', { messages: [user(QUESTION)] }, value => {
+      seen.push({ model: value.options.model, base: value.options.env?.ANTHROPIC_BASE_URL, token: value.options.env?.ANTHROPIC_AUTH_TOKEN })
+      if (seen.length === 1) throw new Error('gateway down')
+      return fakeQuery(success(REPORT))
+    })
+    expect(reply).toBe(REPORT)
+    expect(seen[0]).toEqual({ model: 'opencode-go/deepseek-v4.1-flash', base: 'http://127.0.0.1:3425', token: 'gateway-key' })
+    expect(seen[1]?.model).toBe('sonnet')
+    expect(seen[1]?.token).toBeUndefined()
+  })
+
   it('runs one tool-free Sonnet turn with memory capture off and returns the reply as is', async () => {
     let params: QueryParams | undefined
     const reply = await answerTimelineReport('/opt/claude', { messages: [user(QUESTION)] }, value => {

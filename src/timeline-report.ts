@@ -12,9 +12,12 @@
 import { tmpdir } from 'node:os'
 import { query as claudeQuery, type Options as ClaudeOptions, type Query } from '@anthropic-ai/claude-agent-sdk'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { attemptController, goRoute, type GoRoute } from './go-route.ts'
 
 /** The report weighs evidence across a long history; Haiku drops findings. */
 export const TIMELINE_REPORT_MODEL = 'sonnet'
+/** Tried first, on the OpenCode Go route (go-route.ts): long inputs, cheap. */
+export const TIMELINE_REPORT_GO_MODEL = 'deepseek-v4.1-flash'
 /** Backstop only: dsh-timeline passes its own signal. A cold CLI start plus a
  *  long read routinely passes a minute. */
 export const TIMELINE_REPORT_TIMEOUT_MS = 180_000
@@ -94,34 +97,50 @@ export async function answerTimelineReport(
   const timer = setTimeout(abort, TIMELINE_REPORT_TIMEOUT_MS)
   timer.unref?.()
   try {
-    const query = factory({
-      prompt,
-      options: {
-        // Outside any project, with its own system prompt and no tools: project
-        // hooks, CLAUDE.md rules and the coding-agent prompt would add findings
-        // to a report that must use only the record. User settings still load,
-        // for the same authentication sources as conversation turns.
-        cwd: tmpdir(),
-        abortController: lifetime,
-        model: TIMELINE_REPORT_MODEL,
-        systemPrompt: TIMELINE_SYSTEM_PROMPT,
-        tools: [],
-        allowedTools: [],
-        // A throwaway turn: no transcript of the 120 KB record on disk.
-        persistSession: false,
-        settingSources: ['user', 'project', 'local'],
-        maxTurns: 1,
-        // The record is already in memory: a capture of this turn would store it twice.
-        env: { ...process.env, OPENVIKING_MEMORY_ENABLED: '0' },
-        ...(executablePath.length === 0 ? {} : { pathToClaudeCodeExecutable: executablePath }),
-      },
-    })
-    for await (const message of query) {
-      if (message.type !== 'result' || message.subtype !== 'success' || message.is_error === true) continue
-      if (message.result.trim().length > 0) return message.result.trim()
-      break
+    // The Go route first; the Claude route when Go is not set up here or fails.
+    const routes: (GoRoute | undefined)[] = [goRoute(TIMELINE_REPORT_GO_MODEL), undefined]
+    let failure: unknown
+    for (const route of routes.filter((item, at) => item !== undefined || at === routes.length - 1)) {
+      lifetime.signal.throwIfAborted()
+      // Half the backstop for the Go route, so its fallback still has time.
+      const attempt = attemptController(lifetime.signal, route === undefined ? undefined : TIMELINE_REPORT_TIMEOUT_MS / 2)
+      try {
+        const query = factory({
+          prompt,
+          options: {
+            // Outside any project, with its own system prompt and no tools: project
+            // hooks, CLAUDE.md rules and the coding-agent prompt would add findings
+            // to a report that must use only the record. User settings still load,
+            // for the same authentication sources as conversation turns.
+            cwd: tmpdir(),
+            abortController: attempt.controller,
+            model: route?.model ?? TIMELINE_REPORT_MODEL,
+            systemPrompt: TIMELINE_SYSTEM_PROMPT,
+            tools: [],
+            allowedTools: [],
+            // A throwaway turn: no transcript of the 120 KB record on disk.
+            persistSession: false,
+            settingSources: ['user', 'project', 'local'],
+            maxTurns: 1,
+            // The record is already in memory: a capture of this turn would store it twice.
+            env: route?.env ?? { ...process.env, OPENVIKING_MEMORY_ENABLED: '0' },
+            ...(executablePath.length === 0 ? {} : { pathToClaudeCodeExecutable: executablePath }),
+          },
+        })
+        for await (const message of query) {
+          if (message.type !== 'result' || message.subtype !== 'success' || message.is_error === true) continue
+          if (message.result.trim().length > 0) return message.result.trim()
+          break
+        }
+        failure = new Error('dsh-claude: the timeline-report turn produced no reply')
+      } catch (error) {
+        if (lifetime.signal.aborted) throw error
+        failure = error
+      } finally {
+        attempt.done()
+      }
     }
-    throw new Error('dsh-claude: the timeline-report turn produced no reply')
+    throw failure
   } finally {
     clearTimeout(timer)
     request.signal?.removeEventListener('abort', abort)
