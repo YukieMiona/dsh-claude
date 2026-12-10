@@ -23,7 +23,7 @@ import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
 import { isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
-import { RuntimeContextForwarder } from './runtime-context.ts'
+import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
 
 const THINKING_MODES = [
   { id: 'off', name: 'Off', description: 'No extended thinking.' },
@@ -563,9 +563,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       agent,
       ...(messageId === undefined ? {} : { messageId }),
       ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
-      prompt: prependBlock(
+      // A slash command must start the prompt, or Claude Code takes it as
+      // text: review comments and runtime context wait for the next turn.
+      prompt: isSlashCommand(prompt) ? prompt : prependBlock(
         injectReviewComments(prompt, this.#drainReviewComments(agent.id as string)),
-        this.#runtimeContext.next(agentId, options.messages),
+        this.#runtimeContext.next(agentId, options.messages, prompt),
       ),
       model: options.model,
       renderMode,

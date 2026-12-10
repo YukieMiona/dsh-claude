@@ -34,8 +34,12 @@ export function runtimeSections(messages: readonly ContextMessage[]): Section[] 
 export class RuntimeContextForwarder {
   readonly #sent = new Map<string, string>()
 
-  /** The reminder to put ahead of this turn's prompt, or undefined when nothing changed. */
-  next(sessionId: string, messages: readonly ContextMessage[]): string | undefined {
+  /** The reminder to put ahead of this turn's prompt, or undefined when nothing
+   *  changed. A prompt that is a slash command gets none and keeps the change
+   *  for the next turn: Claude Code runs a command only when the prompt starts
+   *  with "/" (2026-12-10: "/goal clear" arrived as text behind the reminder). */
+  next(sessionId: string, messages: readonly ContextMessage[], prompt?: unknown): string | undefined {
+    if (isSlashCommand(prompt)) return undefined
     const sections = runtimeSections(messages)
     if (sections === undefined) return undefined
     const key = JSON.stringify(sections)
@@ -56,4 +60,12 @@ export class RuntimeContextForwarder {
       : 'DSH runtime context for this session (state at turn start, not a request). It replaces the earlier version:'
     return `<system-reminder>\n${intro}\n${body}\n</system-reminder>`
   }
+}
+
+/** Whether a Claude prompt is a slash command: text that starts with "/". */
+export function isSlashCommand(prompt: unknown): boolean {
+  const text = typeof prompt === 'string' ? prompt
+    : Array.isArray(prompt) ? (prompt.find(block => (block as { type?: unknown })?.type === 'text') as { text?: string } | undefined)?.text ?? ''
+      : ''
+  return text.trimStart().startsWith('/')
 }

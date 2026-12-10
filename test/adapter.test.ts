@@ -189,6 +189,14 @@ describe('direct prompt resolution', () => {
     expect(calls[1]?.prompt).toBe('second')
   })
 
+  it('sends a slash command as the very start of the prompt', async () => {
+    const { supervisor, calls } = capturingSupervisor()
+    const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    const runtime = { id: 'rc-2', role: 'user', content: [], source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'timeline:state', text: 'plan' }] } }
+    for await (const _chunk of adapter.stream(options([user('/goal clear'), runtime] as never))) { /* drain */ }
+    expect(calls[0]?.prompt).toBe('/goal clear')
+  })
+
   it('resolves an image-only prompt through the verified attachment store', async () => {
     await expect(resolveDirectUserPrompt([
       imageMessage([{ type: 'image', attachment: imageRef() }]),
