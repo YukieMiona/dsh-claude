@@ -213,6 +213,12 @@ describe('ClaudeTeamHeaderAction', () => {
     expect(markup).not.toContain('role="dialog"')
     expect(renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={shown} useClaudeProjection={hook(true, teammates, activities())} />)).toContain('aria-pressed="true"')
   })
+
+  it('shows the trigger for a lead whose only team is DSH subagents', () => {
+    const children = () => [{ id: 'c-1', label: 'muse-review', status: 'running' as const, mode: 'continuable' }]
+    const markup = renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={closed} useClaudeProjection={hook(true, [teammates[2]!], [])} useDshChildren={children} />)
+    expect(markup).toContain('<span class="dsh-claude-team-count">2</span>')
+  })
 })
 
 describe('ClaudeTeamPanel', () => {
@@ -222,6 +228,14 @@ describe('ClaudeTeamPanel', () => {
     expect(markup).toContain('dsh-claude-team-body')
     expect(markup).toContain('reviewer')
     expect(markup).not.toContain('Unowned')
+  })
+
+  it('lists the DSH subagents with the members, and opens one on click', () => {
+    const markup = renderToStaticMarkup(<ClaudeTeamPanel t={t} team={deriveTeam([], [])} openTeammate={vi.fn()} openChild={vi.fn()}
+      dshChildren={[{ id: 'c-1', label: 'muse-review', status: 'running', mode: 'continuable' }]} />)
+    expect(markup).toContain('muse-review')
+    expect(markup).toContain('>DSH<')
+    expect(markup).toMatch(/team-count">2</)
   })
 
   it('shows the lead as running while its own turn is in flight', () => {
