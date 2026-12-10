@@ -165,3 +165,27 @@ export function bridgedDshTools(
       })]
     })
 }
+
+/** Run one DSH tool for the session's agent outside Claude's turn (the
+ *  Timeline tree sync), through the same registry pipeline as a bridged call.
+ *  Undefined when the registry or the agent is missing. */
+export function dshToolCaller(
+  registry: DshToolRegistry | undefined,
+  agent: () => Agent | undefined,
+): ((name: string, args: Record<string, unknown>) => Promise<{ isError: boolean; text: string }>) | undefined {
+  if (registry === undefined) return undefined
+  return async (name, args) => {
+    const owner = agent()
+    if (owner === undefined) return { isError: true, text: 'The DSH session behind this Claude session is not available.' }
+    const id = randomUUID() as ToolCallId
+    const batch = await registry.execute({
+      calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }],
+      signal: AbortSignal.timeout(30_000),
+      agent: owner,
+    })
+    const result = batch.results.find(item => item.callId === id)?.result
+    if (result === undefined) return { isError: true, text: `DSH returned no result for ${name}.` }
+    const text = mcpContent(result.content).map(block => block.type === 'text' ? block.text : '').join('\n')
+    return { isError: result.isError === true, text }
+  }
+}

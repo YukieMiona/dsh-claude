@@ -46,7 +46,8 @@ import { claudePermissionMode, type ClaudePermissionMode, type ClaudePermissionS
 import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.ts'
 import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
 import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
-import { claudeTasksDir, readClaudeTasks } from './claude-tasks.ts'
+import { claudeTasksDir, readClaudeTaskRecords, todosOf, type ClaudeTaskRecord } from './claude-tasks.ts'
+import { syncClaudeTree, type DshToolCall } from './timeline-sync.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -823,6 +824,8 @@ export class ClaudeSupervisor {
   readonly #sidecar: ClaudeSidecarRepository
   /** Per session: the step each root call's card was drawn in. */
   readonly #callHomes = new Map<string, CallHomes>()
+  /** Per session: the Timeline tree sync in flight. */
+  readonly #treeSyncs = new Map<string, Promise<void>>()
   readonly #defaultPermissionMode: () => Promise<ClaudePermissionMode | undefined>
   readonly #permissionSelector: () => Promise<ClaudePermissionSelector>
   /** Where a process death is reported. The transcript keeps the failure; this
@@ -836,6 +839,7 @@ export class ClaudeSupervisor {
   readonly #limitResetAt: (() => Promise<number | undefined>) | undefined
   readonly #processEnv: (model: string) => Promise<Record<string, string> | undefined>
   readonly #dshTools: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
+  readonly #dshToolCall: (sessionId: string) => DshToolCall | undefined
   readonly #contextWindows = new Map<string, number>()
   /** The last slash-command catalog read in each working folder, and the
    *  request in flight for a folder with no catalog yet. */
@@ -887,6 +891,8 @@ export class ClaudeSupervisor {
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined
+    /** Runs one DSH tool for a session (the Timeline task tree sync). */
+    dshToolCall?: (sessionId: string) => DshToolCall | undefined
     /** Environment a Claude Code process for this CLI model id needs on top of
      *  the Host's own: a gateway model gets the gateway's address and key.
      *  Undefined leaves the process on the Host's environment. */
@@ -909,6 +915,7 @@ export class ClaudeSupervisor {
     this.#saveLoop = dependencies.saveLoop
     this.#limitResetAt = dependencies.limitResetAt
     this.#dshTools = dependencies.dshTools ?? (() => undefined)
+    this.#dshToolCall = dependencies.dshToolCall ?? (() => undefined)
     this.#processEnv = dependencies.processEnv ?? (async () => undefined)
   }
 
@@ -2787,9 +2794,11 @@ export class ClaudeSupervisor {
         this.#disarmAutoBackground(active, message.toolUseId)
         const boardChanged = entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)
         // Claude Code's own files are the whole list; the board is the fallback.
-        const onDisk = (calledTool === 'TaskCreate' || calledTool === 'TaskUpdate') && entry.claudeSessionId !== undefined
-          ? await readClaudeTasks(claudeTasksDir(entry.claudeSessionId))
+        const records = (calledTool === 'TaskCreate' || calledTool === 'TaskUpdate') && entry.claudeSessionId !== undefined
+          ? await readClaudeTaskRecords(claudeTasksDir(entry.claudeSessionId))
           : undefined
+        const onDisk = records === undefined ? undefined : todosOf(records)
+        if (records !== undefined) this.#syncTree(active, records)
         if (onDisk !== undefined) await this.#writeTodos(active, onDisk)
         else if (boardChanged) await this.#writeTodos(active, entry.taskBoard.todos())
         await this.#appendActivity(active, {
@@ -3755,6 +3764,21 @@ export class ClaudeSupervisor {
     }
     homes.nextOrdinals.set(key, next + 1)
     return next
+  }
+
+  /** Mirror Claude's task list into the Timeline tree, one sync at a time per
+   *  session, off the event pump. The dock is the record; a failed sync only
+   *  leaves the tree behind until the next task call. */
+  #syncTree(active: ActiveTurn, records: readonly ClaudeTaskRecord[]): void {
+    const sessionId = active.agent.id as string
+    const call = this.#dshToolCall(sessionId)
+    if (call === undefined) return
+    const previous = this.#treeSyncs.get(sessionId) ?? Promise.resolve()
+    const next = previous
+      .then(() => syncClaudeTree(call, active.agent.session.snapshotEvents() as never, records))
+      .catch(error => { this.#logger?.warn(`dsh-claude: Timeline task tree sync failed for ${sessionId}: ${errorSummary(error)}`) })
+    this.#treeSyncs.set(sessionId, next)
+    void next.finally(() => { if (this.#treeSyncs.get(sessionId) === next) this.#treeSyncs.delete(sessionId) })
   }
 
   /** Persist durable activity without letting a storage failure unsettle the

@@ -12,9 +12,27 @@ export function claudeTasksDir(claudeSessionId: string, configDir = process.env.
   return join(configDir, 'tasks', claudeSessionId)
 }
 
+export interface ClaudeTaskRecord {
+  readonly id: string
+  readonly subject: string
+  readonly status: TodoItem['status']
+}
+
 /** The list in task id order, or undefined when the folder cannot be read
  *  (no task tool has run, or another config folder). */
 export async function readClaudeTasks(dir: string): Promise<readonly TodoItem[] | undefined> {
+  const records = await readClaudeTaskRecords(dir)
+  return records === undefined ? undefined : todosOf(records)
+}
+
+/** The dock's rows: one per subject, since the dock keys its rows by content. */
+export function todosOf(records: readonly ClaudeTaskRecord[]): readonly TodoItem[] {
+  const seen = new Set<string>()
+  return records.filter(record => !seen.has(record.subject) && seen.add(record.subject)).map(record => ({ content: record.subject, status: record.status }))
+}
+
+/** Every task with its id, in id order. */
+export async function readClaudeTaskRecords(dir: string): Promise<readonly ClaudeTaskRecord[] | undefined> {
   let names: string[]
   try {
     names = (await readdir(dir)).filter(name => /^\d+\.json$/u.test(name))
@@ -22,20 +40,17 @@ export async function readClaudeTasks(dir: string): Promise<readonly TodoItem[] 
     return undefined
   }
   names.sort((left, right) => Number.parseInt(left, 10) - Number.parseInt(right, 10))
-  const items: TodoItem[] = []
-  const seen = new Set<string>()
+  const records: ClaudeTaskRecord[] = []
   for (const name of names) {
     try {
       const task = JSON.parse(await readFile(join(dir, name), 'utf8')) as { subject?: unknown; status?: unknown }
-      const content = typeof task.subject === 'string' ? task.subject.trim() : ''
+      const subject = typeof task.subject === 'string' ? task.subject.trim() : ''
       const status = task.status === 'in_progress' || task.status === 'completed' ? task.status : task.status === 'pending' ? 'pending' : undefined
-      // The dock keys its rows by content.
-      if (content === '' || status === undefined || seen.has(content)) continue
-      seen.add(content)
-      items.push({ content, status })
+      if (subject === '' || status === undefined) continue
+      records.push({ id: name.slice(0, -'.json'.length), subject, status })
     } catch {
       // A file being written right now: the next task call reads it.
     }
   }
-  return items
+  return records
 }
