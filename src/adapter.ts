@@ -23,6 +23,7 @@ import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
 import { isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
+import { RuntimeContextForwarder } from './runtime-context.ts'
 
 const THINKING_MODES = [
   { id: 'off', name: 'Off', description: 'No extended thinking.' },
@@ -105,7 +106,12 @@ function validateImageRef(ref: ImageAttachmentRef, attachments: AttachmentReader
  */
 export function injectReviewComments(prompt: ClaudePrompt, comments: readonly ReviewComment[]): ClaudePrompt {
   if (comments.length === 0) return prompt
-  const block = formatReviewComments(comments)
+  return prependBlock(prompt, formatReviewComments(comments))
+}
+
+/** Put `block` ahead of the prompt's own text. */
+function prependBlock(prompt: ClaudePrompt, block: string | undefined): ClaudePrompt {
+  if (block === undefined) return prompt
   if (typeof prompt === 'string') return `${block}\n\n${prompt}`
   return [{ type: 'text', text: block }, ...prompt]
 }
@@ -333,6 +339,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   readonly #supervisor: ClaudeSupervisor
   readonly #agents: Pick<AgentRegistry, 'currentInitiator' | 'get'>
   readonly #attachments: AttachmentReader
+  /** DSH runtime context Claude has read, per session (runtime-context.ts). */
+  readonly #runtimeContext = new RuntimeContextForwarder()
   readonly #presetIdFor: (agent: Agent) => string | undefined
   readonly #drainReviewComments: (sessionId: string) => readonly ReviewComment[]
   /** The renderer setting, read from its file at the start of each turn. A
@@ -544,7 +552,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       agent,
       ...(messageId === undefined ? {} : { messageId }),
       ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
-      prompt: injectReviewComments(prompt, this.#drainReviewComments(agent.id as string)),
+      prompt: prependBlock(
+        injectReviewComments(prompt, this.#drainReviewComments(agent.id as string)),
+        this.#runtimeContext.next(agentId, options.messages),
+      ),
       model: options.model,
       renderMode,
       ...(thinkingMode === undefined ? {} : { thinkingMode }),
