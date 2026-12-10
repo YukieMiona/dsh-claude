@@ -400,6 +400,28 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(second.followups).toEqual([])
   })
 
+  it('adopts an idle Claude as idle although a steered prompt was folded into the last turn', async () => {
+    // 2026-12-10: the steered prompt stayed in sentPrompts, the record said
+    // mid-turn, and an idle Claude came back with a turn that never ended.
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'hi', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    expect(first.supervisor.deliverSteering(first.agent.id as string, 'also this')).toBe('delivered')
+    await until(() => first.queries[0]!.sent.length === 2)
+    first.queries[0]!.push(result('hello', first.queries[0]!.sent[0]!.uuid!))
+    await drain(await turn)
+    await first.supervisor.dispose()
+
+    expect(detachedKeepers(join(root, 'keepers'))[0]!.record.midTurn).toBe(false)
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(second.followups).toEqual([])
+  })
+
   it('leaves a keeper of a session it cannot open to its orphan limit', async () => {
     const root = fixtureRoot()
     const first = harness(root)
