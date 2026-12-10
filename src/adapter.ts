@@ -16,7 +16,7 @@ import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deeps
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
 import type { ClaudeSupervisor, ClaudeThinkingMode, ClaudeTurnStreamEvent } from './supervisor.ts'
-import { isStepContinuation, nativeStepsEnabled, proxiedClaudeTools } from './native-steps.ts'
+import { nativeStepsEnabled, proxiedClaudeTools, stepContinuation } from './native-steps.ts'
 import type { ClaudeUsage } from './events.ts'
 import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
@@ -448,7 +448,15 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // between steps) starts a turn as before.
       // A continuation never sends the prompt again: when the turn ended in
       // between (Stop, failure), its events end this step the same way.
-      if (isStepContinuation(options.messages, pending.callIds)) {
+      const next = stepContinuation(options.messages, pending.callIds)
+      // A message sent during the turn reaches DSH's step boundary before the
+      // steering bridge takes it (2026-12-10: "already has an active or
+      // interrupting turn" when it went out as a new prompt). It goes to
+      // Claude as steering; only a turn that already ended takes it as a new
+      // prompt below.
+      const steered = next === undefined || next.steered.length === 0 ? 'none'
+        : this.#supervisor.deliverSteering(agentId, await resolveDirectUserPrompt(next.steered, this.#attachments, options.signal))
+      if (next !== undefined && steered !== 'unavailable') {
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
         return

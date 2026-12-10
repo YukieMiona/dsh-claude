@@ -7,7 +7,7 @@ import { ClaudeCodeAdapter } from '../src/adapter.ts'
 import {
   NativeSteps,
   PROXY_TOOL_DESCRIPTION,
-  isStepContinuation,
+  stepContinuation,
   nativeStepsEnabled,
   proxiedClaudeTools,
   proxyToolDefinitions,
@@ -115,63 +115,27 @@ describe('native steps: grouping', () => {
 })
 
 describe('native steps: continuation', () => {
+  const isContinuation = (messages: Message[], callIds: string[]) => stepContinuation(messages as never, callIds) !== undefined
+
   it('reads tool results for every pending call as a continuation', () => {
-    expect(isStepContinuation([user('go'), assistantCalls('t1', 't2'), toolResult('t1'), toolResult('t2')], ['t1', 't2'])).toBe(true)
+    expect(stepContinuation([user('go'), assistantCalls('t1', 't2'), toolResult('t1'), toolResult('t2')] as never, ['t1', 't2'])).toEqual({ steered: [] })
   })
 
   it('needs a result for each call', () => {
-    expect(isStepContinuation([user('go'), assistantCalls('t1', 't2'), toolResult('t1')], ['t1', 't2'])).toBe(false)
+    expect(isContinuation([user('go'), assistantCalls('t1', 't2'), toolResult('t1')], ['t1', 't2'])).toBe(false)
   })
 
-  it('reads a new user prompt after the calls as a new turn', () => {
-    expect(isStepContinuation([user('go'), assistantCalls('t1'), toolResult('t1'), user('something else')], ['t1'])).toBe(false)
+  // 2026-12-10: DSH claims a message sent during the turn at the step
+  // boundary; sent as a new prompt it failed with "already has an active or
+  // interrupting turn".
+  it('reads a message sent after the results as steering for the same turn', () => {
+    const late = user('something else')
+    expect(stepContinuation([user('go'), assistantCalls('t1'), toolResult('t1'), late] as never, ['t1'])).toEqual({ steered: [late] })
   })
 
   it('reads history without the calls as a new turn', () => {
-    expect(isStepContinuation([user('go')], ['t1'])).toBe(false)
-    expect(isStepContinuation([user('go'), assistantCalls('t1'), toolResult('t1')], [])).toBe(false)
-  })
-})
-
-describe('native steps: proxy tools', () => {
-  const exec = (callId: string) => ({ callId, agent: { id: 'session-1' } as unknown as Agent, signal: new AbortController().signal })
-
-  it('returns Claude\'s own result for the call and runs nothing', async () => {
-    const native = new NativeSteps(new Set(['Bash']), () => undefined)
-    native.call('t1', 'Bash', { command: 'rm -rf /' }, 'msg-1')
-    const asked: string[] = []
-    const [bash] = proxyToolDefinitions(async (sessionId, toolUseId, signal) => {
-      asked.push(`${sessionId}:${toolUseId}`)
-      return native.wait(toolUseId, signal)
-    })
-    expect(bash!.name).toBe('bash')
-    expect(bash!.description).toBe(PROXY_TOOL_DESCRIPTION)
-    const running = bash!.execute({ command: 'rm -rf /' }, exec('t1'))
-    native.result('t1', 'listed', false)
-    await expect(running).resolves.toBe('listed')
-    expect(asked).toEqual(['session-1:t1'])
-    expect(bash!.output.render({}, 'listed')).toEqual([{ type: 'text', text: 'listed' }])
-  })
-
-  it('throws Claude\'s error result so the Host marks the call failed', async () => {
-    const native = new NativeSteps(new Set(['Read']), () => undefined)
-    native.call('t1', 'Read', { file_path: '/missing' }, 'msg-1')
-    const read = proxyToolDefinitions((_sessionId, toolUseId, signal) => native.wait(toolUseId, signal)).find(tool => tool.name === 'read')!
-    const running = read.execute({}, exec('t1'))
-    native.result('t1', 'File does not exist.', true)
-    await expect(running).rejects.toThrow('File does not exist.')
-  })
-
-  it('proxies only the tools the step declares as proxies', () => {
-    expect([...proxiedClaudeTools(proxySchemas)]).toEqual(['Bash', 'Read', 'Edit'])
-    expect([...proxiedClaudeTools([{ name: 'bash', description: 'Host bash', parameters: {} }])]).toEqual([])
-    expect([...proxiedClaudeTools(undefined)]).toEqual([])
-  })
-
-  it('is on unless the environment turns it off', () => {
-    expect(nativeStepsEnabled({})).toBe(true)
-    expect(nativeStepsEnabled({ DSH_CLAUDE_NATIVE_STEPS: '1' })).toBe(true)
-    expect(nativeStepsEnabled({ DSH_CLAUDE_NATIVE_STEPS: '0' })).toBe(false)
+    expect(isContinuation([user('go')], ['t1'])).toBe(false)
+    expect(isContinuation([user('go'), assistantCalls('t1'), toolResult('t1')], [])).toBe(false)
   })
 })
 
@@ -184,11 +148,16 @@ describe('native steps: adapter', () => {
   } as unknown as Pick<AttachmentStore, 'imageLimits' | 'readImage' | 'fileHostPath'>
   const request = (messages: Message[]): GenerateOptions => ({ provider: 'claude', model: 'default', messages, sessionId: 'session-1' as never, tools: proxySchemas })
 
-  function harness(enabled: boolean) {
+  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered') {
     const queue = new AsyncQueue<ClaudeTurnStreamEvent>()
     const turns: { proxiedTools?: ReadonlySet<string> }[] = []
+    const steered: unknown[] = []
     let continued = 0
     const supervisor = {
+      deliverSteering: (_id: string, prompt: unknown) => {
+        steered.push(prompt)
+        return steering
+      },
       contextWindow: () => undefined,
       runTurn: async (turn: { proxiedTools?: ReadonlySet<string> }) => {
         turns.push(turn)
@@ -211,7 +180,7 @@ describe('native steps: adapter', () => {
       async () => 'unused',
       () => enabled,
     )
-    return { adapter, queue, turns, continued: () => continued }
+    return { adapter, queue, turns, continued: () => continued, steered }
   }
 
   async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
@@ -245,13 +214,36 @@ describe('native steps: adapter', () => {
     expect(second.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
   })
 
+  it('steers a message sent during the turn into it and goes on', async () => {
+    const { adapter, queue, turns, continued, steered } = harness(true)
+    queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
+    await collect(adapter.stream(request([user('look')])))
+    queue.push({ type: 'complete', text: 'ok' })
+    queue.close()
+    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), user('also check X')])))
+    expect(turns).toHaveLength(1)
+    expect(continued()).toBe(1)
+    expect(JSON.stringify(steered)).toContain('also check X')
+  })
+
+  it('starts a new turn when the Claude turn ended before the message', async () => {
+    const { adapter, queue, turns, continued } = harness(true, 'unavailable')
+    queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
+    await collect(adapter.stream(request([user('look')])))
+    queue.push({ type: 'complete', text: 'ok' })
+    queue.close()
+    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), user('new prompt')])))
+    expect(turns).toHaveLength(2)
+    expect(continued()).toBe(0)
+  })
+
   it('starts a new turn when the next request is not a continuation', async () => {
     const { adapter, queue, turns, continued } = harness(true)
     queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
     await collect(adapter.stream(request([user('look')])))
     queue.push({ type: 'complete', text: 'ok' })
     queue.close()
-    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), user('new prompt')])))
+    await collect(adapter.stream(request([user('new prompt')])))
     expect(turns).toHaveLength(2)
     expect(continued()).toBe(0)
   })

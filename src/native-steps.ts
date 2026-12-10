@@ -62,8 +62,15 @@ export function proxiedClaudeTools(tools: GenerateOptions['tools']): ReadonlySet
 /** Whether this request continues a turn whose step ended on `callIds`: the
  *  history holds the assistant message with those calls and a tool result for
  *  each, and no new direct user message after them. */
-export function isStepContinuation(messages: GenerateOptions['messages'], callIds: readonly string[]): boolean {
-  if (callIds.length === 0) return false
+/** The next step of a turn whose last step ended on proxied calls: every call
+ *  has its result. The messages a person sent after those results came in at
+ *  the step boundary (DSH claims a steered message there); they go to Claude
+ *  as steering, and the turn goes on. Undefined: not a continuation. */
+export function stepContinuation(
+  messages: GenerateOptions['messages'],
+  callIds: readonly string[],
+): { readonly steered: GenerateOptions['messages'] } | undefined {
+  if (callIds.length === 0) return undefined
   const wanted = new Set(callIds)
   let callsAt = -1
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -74,17 +81,18 @@ export function isStepContinuation(messages: GenerateOptions['messages'], callId
       break
     }
   }
-  if (callsAt < 0) return false
+  if (callsAt < 0) return undefined
   const answered = new Set<string>()
+  const steered: GenerateOptions['messages'][number][] = []
   for (const message of messages.slice(callsAt + 1)) {
     if (message.role === 'tool') {
       const callId = (message.source as { callId?: unknown } | undefined)?.callId
       if (typeof callId === 'string') answered.add(callId)
       continue
     }
-    if (message.role === 'user' && ['user', 'sentinel'].includes(String(message.source?.kind))) return false
+    if (message.role === 'user' && ['user', 'sentinel'].includes(String(message.source?.kind))) steered.push(message)
   }
-  return callIds.every(id => answered.has(id))
+  return callIds.every(id => answered.has(id)) ? { steered } : undefined
 }
 
 /** The model-facing text of Claude's result, redacted and capped as the
