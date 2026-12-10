@@ -33,6 +33,7 @@ import {
   ClaudeSupervisor,
   ClaudeTurnBusyError,
   LATE_ORDINAL_BASE,
+  MAX_STEERED_PROMPTS_PER_TURN,
   PLAN_MODE_HANDOFF_PROMPT,
   SYSTEM_PROMPT_APPEND,
   claudePermissionMode,
@@ -2759,7 +2760,9 @@ describe('Claude supervisor', () => {
     const query = transport.queries[0]!
     query.push(init())
     expect(runtime.canSteer('dsh-session-1')).toBe(true)
-    for (let index = 0; index < 15; index += 1) {
+    // The bound counts the messages steered into this turn, not the prompts
+    // the turn owns: a reattached turn inherits those (2026-12-10).
+    for (let index = 0; index < MAX_STEERED_PROMPTS_PER_TURN; index += 1) {
       expect(runtime.deliverSteering('dsh-session-1', `steer ${index}`)).toBe('delivered')
     }
     // The ownership set is bounded: past the cap the caller keeps its message.

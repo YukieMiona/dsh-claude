@@ -95,9 +95,11 @@ export const CLAUDE_METADATA_TIMEOUT_MS = 15_000
 export const CLAUDE_FOREGROUND_BASH_BACKGROUND_MS = 5 * 60_000
 /** How long a request to move a command to the background may go unanswered. */
 export const CLAUDE_BACKGROUND_REQUEST_TIMEOUT_MS = 8_000
-/** Bound on steered messages one turn may own, so a misbehaving caller cannot
- *  grow the ownership set without limit. */
-export const MAX_STEERED_PROMPTS_PER_TURN = 16
+/** Bound on messages steered into one turn, so a misbehaving caller cannot
+ *  grow the ownership set without limit. A long turn that waits on DSH
+ *  subagents takes two notices per child, so 16 ran out. A message past the
+ *  bound is not lost: it opens the next turn. */
+export const MAX_STEERED_PROMPTS_PER_TURN = 64
 
 /** Steered message ids kept per Claude process (see steeredMessageIds). */
 const MAX_STEERED_MESSAGE_IDS = 500
@@ -384,6 +386,11 @@ interface ActiveTurn {
    *  message delivered into it while it ran. A result naming one of these is
    *  this turn's own; anything else is stale or a protocol violation. */
   ownedPromptUuids: Set<string>
+  /** Messages steered into this turn. The steering bound counts these, not
+   *  ownedPromptUuids: a turn reattached after a restart inherits every prompt
+   *  the process had open, and on 2026-12-10 that alone shut steering off,
+   *  so a subagent's notice waited for a turn that a /goal kept from ending. */
+  steeredCount: number
   phase: 'primary' | 'waiting-tasks' | 'follow-up'
   sawActivity: boolean
   sawTextDelta: boolean
@@ -1028,7 +1035,7 @@ export class ClaudeSupervisor {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active
     if (entry === undefined || active === undefined || entry.state !== 'running' || active.aborted) return false
-    return active.ownedPromptUuids.size < MAX_STEERED_PROMPTS_PER_TURN
+    return active.steeredCount < MAX_STEERED_PROMPTS_PER_TURN
   }
 
   #loop(sessionId: string): LoopState {
@@ -1500,6 +1507,7 @@ export class ClaudeSupervisor {
     if (goal?.kind === 'set') this.#goals.set(sessionId, { condition: goal.condition, setAt: Date.now(), rounds: 0 })
     else if (goal?.kind === 'clear') this.#goals.delete(sessionId)
     active.ownedPromptUuids.add(uuid)
+    active.steeredCount += 1
     active.promptSent = true
     entry.sentPrompts.add(uuid)
     entry.input.push(sdkUserMessage(prompt, uuid))
@@ -1836,6 +1844,7 @@ export class ClaudeSupervisor {
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
       promptUuid,
       ownedPromptUuids: new Set([promptUuid]),
+      steeredCount: 0,
       phase: 'primary',
       sawActivity: false,
       sawTextDelta: false,

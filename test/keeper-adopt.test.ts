@@ -10,7 +10,7 @@ import { AsyncQueue } from '../src/async-queue.ts'
 import { readKeeperInfo } from '../src/keeper-client.ts'
 import { detachedKeepers, KeeperClaudeProcess } from '../src/keeper-spawn.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
-import { ClaudeSupervisor, type ClaudeQueryFactory, type ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+import { ClaudeSupervisor, MAX_STEERED_PROMPTS_PER_TURN, type ClaudeQueryFactory, type ClaudeTurnStreamEvent } from '../src/supervisor.ts'
 
 const KEEPER = join(import.meta.dirname, '..', 'src', 'keeper.ts')
 
@@ -211,6 +211,33 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'done after the restart' })
     // Nothing was sent: the CLI was already working on the earlier prompt.
     expect(second.queries[0]!.sent).toEqual([])
+  })
+
+  it('lets the reattached turn take steered messages, whatever the earlier turn owned', async () => {
+    // 2026-12-10: the reattached turn inherited every prompt the process had
+    // open, the bound counted those, and a subagent's notice was refused.
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    for (let index = 0; index < MAX_STEERED_PROMPTS_PER_TURN; index += 1) first.supervisor.deliverSteering(first.agent.id as string, `notice ${index}`)
+    expect(first.supervisor.canSteer(first.agent.id as string)).toBe(false)
+    await until(() => readKeeperInfo(first.queries[0]!.process.dir) !== undefined)
+    await first.supervisor.dispose()
+    await drain(await turn).catch(() => undefined)
+
+    const second = harness(root)
+    await second.supervisor.adoptKeepers(async id => (id === 'kept-session' ? second.agent : undefined), join(root, 'keepers'))
+    await until(() => second.followups.length === 1)
+    const shown = second.supervisor.runTurn({ agent: second.agent, prompt: second.followups[0]!.text, messageId: second.followups[0]!.id, model: 'default' })
+    const events = drain(await shown)
+    second.queries[0]!.push(init)
+    await until(() => second.supervisor.canSteer(second.agent.id as string))
+    expect(second.supervisor.deliverSteering(second.agent.id as string, 'subagent finished')).toBe('delivered')
+    second.queries[0]!.push(result('done', first.queries[0]!.sent[0]!.uuid!))
+    await events
   })
 
   it('shows the result Claude wrote while no Host was attached in the reattached turn', async () => {
