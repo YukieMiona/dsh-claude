@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { dshChildren } from '../src/client/dsh-children.ts'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { dshChildren, dshChildrenHook } from '../src/client/dsh-children.ts'
 
 const list = {
   projectionsBySession: {
@@ -26,5 +28,14 @@ describe('DSH subagents for the Team tab', () => {
     ])
     expect(dshChildren(list, undefined, 'lead').map(child => child.status)).toEqual(['inactive', 'completed'])
     expect(dshChildren(list, undefined, 'other')).toEqual([])
+  })
+
+  it('keeps the list when the status table throws, so the header row does not crash', () => {
+    // 2026-12-10: reading the nested service without inject threw inside the
+    // slot and the whole header action row disappeared.
+    const store = { getSnapshot: () => list, subscribe: () => () => undefined }
+    const useChildren = dshChildrenHook(store, () => { throw new Error('cannot get property "uiSession.sessionStatus" without inject') })
+    const Probe = () => createElement('span', null, useChildren('lead').map(child => `${child.label}:${child.status}`).join(','))
+    expect(renderToStaticMarkup(createElement(Probe))).toBe('<span>muse-ping:inactive,审查任务树同步提交:completed</span>')
   })
 })

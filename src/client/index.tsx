@@ -379,9 +379,19 @@ export function apply(ctx: Context): void {
   // right sidebar, declared once here and opened per session below.
   // DSH subagents a Claude lead started over mcp__dsh: Host child sessions,
   // read from the Host list and status table as its own subagents section does.
+  // The status table is a nested service: read through ctx.get it throws
+  // "cannot get property uiSession.sessionStatus without inject", which
+  // crashed the whole header row (2026-12-10). Held here once injected.
+  type ChildStatusTable = Parameters<typeof dshChildrenHook>[1] extends () => infer S ? S : never
+  let childStatus: ChildStatusTable = undefined
+  // Optional, as for the session notices above: a profile without the table keeps the list's own flag.
+  if (sessions !== undefined && typeof document !== 'undefined') ctx.inject(['uiSession.sessionStatus'], inner => {
+    childStatus = (inner.get('uiSession') as { sessionStatus?: ChildStatusTable } | undefined)?.sessionStatus
+    inner.effect(() => () => { childStatus = undefined }, 'dsh-claude: subagent status table')
+  })
   const useDshChildren = dshChildrenHook(
     sessions?.list as unknown as Parameters<typeof dshChildrenHook>[0],
-    () => (ctx.get('uiSession') as { sessionStatus?: Parameters<typeof dshChildrenHook>[1] extends () => infer S ? S : never } | undefined)?.sessionStatus,
+    () => childStatus,
   )
   const sidebarTabs = registerClaudeSidebarTabs(ctx, {
     t,

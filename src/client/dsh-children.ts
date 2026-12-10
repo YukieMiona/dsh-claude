@@ -57,15 +57,20 @@ export function dshChildrenHook(
 ): (sessionId: string) => readonly DshChild[] {
   const NONE: readonly DshChild[] = []
   const cache = new Map<string, { list: DshChildrenList; status: DshChildrenStatus | undefined; value: readonly DshChild[] }>()
+  // A slot that throws takes its whole row down; a status table that cannot
+  // be read leaves the list's own running flag.
+  const table = (): Store<DshChildrenStatus> | undefined => {
+    try { return statuses() } catch { return undefined }
+  }
   const subscribe = (listener: () => void): (() => void) => {
-    const offs = [list?.subscribe(listener), statuses()?.subscribe(listener)]
+    const offs = [list?.subscribe(listener), table()?.subscribe(listener)]
     return () => { for (const off of offs) off?.() }
   }
   return function useDshChildren(sessionId: string): readonly DshChild[] {
     const read = (): readonly DshChild[] => {
       if (list === undefined) return NONE
       const snapshot = list.getSnapshot()
-      const status = statuses()?.getSnapshot()
+      const status = table()?.getSnapshot()
       const hit = cache.get(sessionId)
       if (hit !== undefined && hit.list === snapshot && hit.status === status) return hit.value
       const value = dshChildren(snapshot, status, sessionId)
