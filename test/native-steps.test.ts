@@ -168,9 +168,10 @@ describe('native steps: proxy tools', () => {
     expect([...proxiedClaudeTools(undefined)]).toEqual([])
   })
 
-  it('is off unless the environment turns it on', () => {
-    expect(nativeStepsEnabled({})).toBe(false)
+  it('is on unless the environment turns it off', () => {
+    expect(nativeStepsEnabled({})).toBe(true)
     expect(nativeStepsEnabled({ DSH_CLAUDE_NATIVE_STEPS: '1' })).toBe(true)
+    expect(nativeStepsEnabled({ DSH_CLAUDE_NATIVE_STEPS: '0' })).toBe(false)
   })
 })
 

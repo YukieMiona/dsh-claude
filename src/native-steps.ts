@@ -1,9 +1,10 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { callArguments, hostToolName, resultText } from './native-tool-rows.ts'
+import { ClaudeOnlyToolRegistry } from './claude-only-tools.ts'
 
 /**
- * Native steps (prototype, off by default): Claude's Bash, Read and Edit
+ * Native steps (on by default since 2026-12-10; `DSH_CLAUDE_NATIVE_STEPS=0` turns them off): Claude's Bash, Read and Edit
  * calls go through the DSH agent loop, so the Host writes one step per
  * Claude model response, with its own reasoning, prose and tool cards.
  *
@@ -17,11 +18,11 @@ import { callArguments, hostToolName, resultText } from './native-tool-rows.ts'
  * NativeToolRows path.
  */
 
-/** Set to `1` to turn native steps on. Read at each turn start. */
+/** Set to `0` to turn native steps off. Read when a Claude agent mounts. */
 export const NATIVE_STEPS_ENV = 'DSH_CLAUDE_NATIVE_STEPS'
 
 export function nativeStepsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[NATIVE_STEPS_ENV] === '1'
+  return env[NATIVE_STEPS_ENV] !== '0'
 }
 
 /** Claude tools whose calls become DSH tool calls. */
@@ -310,10 +311,11 @@ export function proxyToolDefinitions(source: ProxyResultSource): ProxyToolDefini
 /** Register the proxies in one agent's own scope, where they shadow the
  *  Host's tools of the same name for that agent only. Returns the disposer. */
 export function registerProxyTools(agent: Agent, source: ProxyResultSource): () => void {
-  const tools = (agent.ctx as unknown as { tools?: { register(tool: unknown): () => void } }).tools
+  const tools = (agent.ctx as unknown as { tools?: { include(registry: unknown): () => void } }).tools
   if (tools === undefined) return () => undefined
-  const disposers = proxyToolDefinitions(source).map(tool => tools.register(tool))
-  return () => {
-    for (const dispose of disposers) dispose()
-  }
+  // Hidden from the steps of another provider, whose own bash/read/edit then
+  // resolve (claude-only-tools.ts).
+  const proxies = new ClaudeOnlyToolRegistry<ProxyToolDefinition>()
+  for (const tool of proxyToolDefinitions(source)) proxies.register(tool)
+  return tools.include(proxies)
 }
