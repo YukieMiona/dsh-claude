@@ -80,6 +80,28 @@ const DISPLAY_SWITCH_CSS = `body[${HIDE_TURN_DURATION_ATTRIBUTE}] .dsh-claude-tu
 
 export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION_SELECT_CSS}${AGENT_TEAM_CSS}${THEME_COMPACT_CSS}${DUPLICATE_CONTEXT_CSS}${EMPTY_ANSWER_BLOCK_CSS}${DISPLAY_SWITCH_CSS}`
 
+/** The Host's viewport, with the phone keyboard shrinking the layout.
+ *
+ *  Chrome on Android by default shrinks only the visual viewport when the
+ *  keyboard opens. The Host's page is 100dvh tall, so the browser scrolled
+ *  the whole page up to show the composer, which then floated mid-screen
+ *  with chat below it (owner's phone, 2026-12-10). With resizes-content the
+ *  layout itself shrinks and the composer sits on the keyboard. */
+export function withKeyboardResize(content: string): string {
+  if (/interactive-widget\s*=/i.test(content)) return content
+  return content.trim() === '' ? 'interactive-widget=resizes-content' : `${content.trim().replace(/,\s*$/, '')}, interactive-widget=resizes-content`
+}
+
+function resizeContentWithKeyboard(): () => void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+  if (meta === null) return () => {}
+  const before = meta.content
+  const after = withKeyboardResize(before)
+  if (after === before) return () => {}
+  meta.content = after
+  return () => { if (meta.content === after) meta.content = before }
+}
+
 /** Install the stylesheet and the one DOM flag it depends on.
  *  @returns a disposer that removes both again. */
 export function restyleHostChrome(presetDescription?: () => string): () => void {
@@ -89,7 +111,9 @@ export function restyleHostChrome(presetDescription?: () => string): () => void 
   element.textContent = HOST_CHROME_CSS
   document.head.appendChild(element)
   const untrack = trackClaudePresetSeats(presetDescription)
+  const unresize = resizeContentWithKeyboard()
   return () => {
+    unresize()
     untrack()
     element.remove()
   }
