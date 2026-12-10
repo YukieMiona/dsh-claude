@@ -9,9 +9,12 @@
  *  model provider still get a readable title, since the only model this plugin
  *  needs is the one it already runs. */
 import { query as claudeQuery, type Options as ClaudeOptions, type Query } from '@anthropic-ai/claude-agent-sdk'
+import { attemptController, goRoute, type GoRoute } from './go-route.ts'
 
 /** Cheapest model that can summarize a sentence in the language it was written in. */
 export const SESSION_TITLE_MODEL = 'haiku'
+/** The same model on the OpenCode Go route (go-route.ts), tried first. */
+export const SESSION_TITLE_GO_MODEL = 'claude-haiku-5-5'
 
 /** Backstop only. The title service wraps its own deadline (60s by default)
  *  around the call and passes it as `signal`, so a shorter budget here just
@@ -70,26 +73,45 @@ export async function summarizeSessionTitle(
   const timer = setTimeout(abort, SESSION_TITLE_TIMEOUT_MS)
   timer.unref?.()
   try {
-    const query = factory({
-      prompt,
-      options: {
-        cwd: process.cwd(),
-        abortController: lifetime,
-        model: SESSION_TITLE_MODEL,
-        allowedTools: [],
-        // Match conversation turns so the CLI can resolve settings-based authentication.
-        settingSources: ['user', 'project', 'local'],
-        maxTurns: 1,
-        ...(executablePath.length === 0 ? {} : { pathToClaudeCodeExecutable: executablePath }),
-      },
-    })
-    for await (const message of query) {
-      if (message.type !== 'result' || message.subtype !== 'success' || message.is_error === true) continue
-      const title = sessionTitleLine(message.result)
-      if (title.length > 0) return title
-      break
+    // The Go route first; the Claude route when Go is not set up here or fails.
+    const routes: (GoRoute | undefined)[] = [goRoute(SESSION_TITLE_GO_MODEL), undefined]
+    let failure: unknown
+    for (const route of routes.filter((item, at) => item !== undefined || at === routes.length - 1)) {
+      lifetime.signal.throwIfAborted()
+      // Half the backstop for the Go route, so its fallback still has time.
+      const attempt = attemptController(lifetime.signal, route === undefined ? undefined : SESSION_TITLE_TIMEOUT_MS / 2)
+      try {
+        const query = factory({
+          prompt,
+          options: {
+            cwd: process.cwd(),
+            abortController: attempt.controller,
+            model: route?.model ?? SESSION_TITLE_MODEL,
+            tools: [],
+            allowedTools: [],
+            persistSession: false,
+            // Match conversation turns so the CLI can resolve settings-based authentication.
+            settingSources: ['user', 'project', 'local'],
+            maxTurns: 1,
+            ...(route === undefined ? {} : { env: route.env }),
+            ...(executablePath.length === 0 ? {} : { pathToClaudeCodeExecutable: executablePath }),
+          },
+        })
+        for await (const message of query) {
+          if (message.type !== 'result' || message.subtype !== 'success' || message.is_error === true) continue
+          const title = sessionTitleLine(message.result)
+          if (title.length > 0) return title
+          break
+        }
+        failure = new Error('dsh-claude: the session-title turn produced no title')
+      } catch (error) {
+        if (lifetime.signal.aborted) throw error
+        failure = error
+      } finally {
+        attempt.done()
+      }
     }
-    throw new Error('dsh-claude: the session-title turn produced no title')
+    throw failure
   } finally {
     clearTimeout(timer)
     request.signal?.removeEventListener('abort', abort)

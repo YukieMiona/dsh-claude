@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Options as ClaudeOptions, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Message, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -29,6 +29,10 @@ describe('sessionTitleLine', () => {
 })
 
 describe('summarizeSessionTitle', () => {
+  // The Claude route unless the Go key is set up (go-route.ts).
+  beforeEach(() => { process.env.CLAUDE_GO_KEY_FILE = '/nonexistent/go.key' })
+  afterEach(() => { delete process.env.CLAUDE_GO_KEY_FILE })
+
   it("carries DSH's instruction into an isolated single-turn Haiku query", async () => {
     let params: QueryParams | undefined
     const factory = (value: QueryParams): Query => {
