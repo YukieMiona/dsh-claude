@@ -32,6 +32,7 @@ import { ClaudeWorkingDock, type ClaudeWorkingDockInjected } from './ClaudeWorki
 import { ClaudeCompactCard, type ClaudeCompactCardInjected } from './ClaudeCompactCard.tsx'
 import { ClaudeReviewComments, type ClaudeReviewCommentsInjected } from './ClaudeReviewComments.tsx'
 import { CLAUDE_TAB_KINDS, registerClaudeSidebarTabs } from './sidebar-tabs.tsx'
+import { dshChildrenHook } from './dsh-children.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { ClaudeSelectionAsk } from './ClaudeSelectionAsk.tsx'
 import { claudeBootCheckFindings } from './boot-check.ts'
@@ -376,12 +377,34 @@ export function apply(ctx: Context): void {
   }, ClaudeProseNode))
   // Host 0.1.5 has no details column: the panels are tab types of the
   // right sidebar, declared once here and opened per session below.
+  // DSH subagents a Claude lead started over mcp__dsh: Host child sessions,
+  // read from the Host list and status table as its own subagents section does.
+  const useDshChildren = dshChildrenHook(
+    sessions?.list as unknown as Parameters<typeof dshChildrenHook>[0],
+    () => (ctx.get('uiSession') as { sessionStatus?: Parameters<typeof dshChildrenHook>[1] extends () => infer S ? S : never } | undefined)?.sessionStatus,
+  )
   const sidebarTabs = registerClaudeSidebarTabs(ctx, {
     t,
     namespace,
     diffFace: sessionId => {
       const submitPrompt = submitPromptFor(sessionId)
       return submitPrompt === undefined ? {} : { submitPrompt }
+    },
+    dshChildren: {
+      use: useDshChildren,
+      // The full address: a bare id the Host's list no longer holds is refused
+      // ("unknown session"), and this child may be pruned from it.
+      open: (parentSessionId, child) => {
+        try {
+          ;(ctx.get('layout') as { beginNavigation?: () => AbortSignal } | undefined)?.beginNavigation?.()
+          ;(uiWorkspace as { openSession?: (target: unknown) => void } | undefined)?.openSession?.({ parentSessionId, childSessionId: child.id, mode: child.mode })
+        } catch (error) {
+          ctx.logger?.warn?.(`dsh-claude: could not open subagent ${child.id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      },
+      refresh: parentSessionId => {
+        void (sessions as { refreshProjections?: (id: string) => Promise<unknown> } | undefined)?.refreshProjections?.(parentSessionId)?.catch?.(() => {})
+      },
     },
   })
   const openDiffPanel = (sessionId: string, initialRoot?: string): void => {
@@ -448,6 +471,7 @@ ${error.stack ?? ''}`
       t,
       toggleTeam: () => { sidebarTabs.toggle(CLAUDE_TAB_KINDS.team, sessionId, {}) },
       teamOpen: sidebarTabs.sourceFor(CLAUDE_TAB_KINDS.team, sessionId),
+      useDshChildren,
     }),
   }, ClaudeTeamHeaderAction))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({

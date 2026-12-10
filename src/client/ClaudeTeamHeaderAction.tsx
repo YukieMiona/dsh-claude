@@ -4,6 +4,7 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeTaskInfo, ClaudeTaskStatus } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
+import type { DshChild, DshChildStatus } from './dsh-children.ts'
 import { LEAD_NAME, deriveTeam, memberStatusKey, taskStatusKey, type ClaudeTeamMember, type ClaudeTeamMemberStatus, type ClaudeTeamTaskStatus, type ClaudeTeamView } from './team.ts'
 
 export interface ClaudeTeamHeaderActionInjected {
@@ -12,7 +13,11 @@ export interface ClaudeTeamHeaderActionInjected {
   toggleTeam: () => void
   /** Whether that tab is open, for the trigger's pressed state. */
   teamOpen: { subscribe(listener: () => void): () => void; getSnapshot(): boolean }
+  /** The session's DSH subagents (dsh-children.ts). */
+  useDshChildren?: (sessionId: string) => readonly DshChild[]
 }
+
+const NO_CHILDREN = (): readonly DshChild[] => []
 
 export interface ClaudeTeamHeaderActionProps extends ClaudeTeamHeaderActionInjected {
   useClaudeProjection: SnapshotSelectorHook<ClaudeClientProjection>
@@ -104,16 +109,17 @@ function taskDot(status: ClaudeTeamTaskStatus): StateDotState {
   return status === 'in_progress' ? 'ongoing' : status === 'completed' ? 'done' : 'idle'
 }
 
-export function ClaudeTeamHeaderAction({ t, sessionId, toggleTeam, teamOpen, useClaudeProjection }: ClaudeTeamHeaderActionProps) {
+export function ClaudeTeamHeaderAction({ t, sessionId, toggleTeam, teamOpen, useClaudeProjection, useDshChildren = NO_CHILDREN }: ClaudeTeamHeaderActionProps) {
   const owned = useClaudeProjection(projection => projection.owned)
   const activities = useClaudeProjection(projection => projection.activities)
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? EMPTY_TASKS)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
   const open = useSyncExternalStore(teamOpen.subscribe, teamOpen.getSnapshot, teamOpen.getSnapshot)
+  const children = useDshChildren(sessionId)
   // Every hook above this line: the slot crashes on a conditional hook.
-  if (!owned || (team.members.length === 0 && team.tasks.length === 0)) return null
+  if (!owned || (team.members.length === 0 && team.tasks.length === 0 && children.length === 0)) return null
   ensureTeamCss()
-  const running = team.members.some(member => member.status === 'running')
+  const running = team.members.some(member => member.status === 'running') || children.some(child => child.status === 'running')
   const label = t('teamTrigger')
   return (
     <div className="dsh-claude-team-root" data-session={sessionId}>
@@ -126,7 +132,7 @@ export function ClaudeTeamHeaderAction({ t, sessionId, toggleTeam, teamOpen, use
       >
         <IconUsersOutlineRegular size={14} />
         <span className="dsh-claude-team-trigger-label">{label}</span>
-        <span className="dsh-claude-team-count">{team.members.length + 1}</span>
+        <span className="dsh-claude-team-count">{team.members.length + children.length + 1}</span>
         {running ? <StateDot state="ongoing" /> : null}
       </button>
     </div>
@@ -141,16 +147,28 @@ export interface ClaudeTeamPanelProps {
   /** The lead's own turn is in flight. Before 2026-12-10 the lead read
    *  "not running" while it worked, because only the members were counted. */
   leadRunning?: boolean
+  /** DSH subagents the lead started (dsh-children.ts), listed with the members. */
+  dshChildren?: readonly DshChild[]
+  /** Open one DSH subagent's session. */
+  openChild?: (child: DshChild) => void
+}
+
+function childDot(status: DshChildStatus): StateDotState {
+  return status === 'running' ? 'ongoing' : status === 'completed' ? 'done' : 'idle'
+}
+
+function childStatusKey(status: DshChildStatus): 'teamStatusRunning' | 'teamStatusCompleted' | 'teamStatusEnded' {
+  return status === 'running' ? 'teamStatusRunning' : status === 'completed' ? 'teamStatusCompleted' : 'teamStatusEnded'
 }
 
 /** The team itself: members, the shared task list and mail. Drawn by the
  *  Team tab of the right sidebar, so it stays beside the chat while the lead
  *  works and updates as the projection does. */
-export function ClaudeTeamPanel({ t, team, openTeammate, leadRunning = false }: ClaudeTeamPanelProps) {
+export function ClaudeTeamPanel({ t, team, openTeammate, leadRunning = false, dshChildren = [], openChild }: ClaudeTeamPanelProps) {
   const [showAll, setShowAll] = useState(false)
   ensureTeamCss()
   const running = leadRunning || team.members.some(member => member.status === 'running')
-  const memberCount = team.members.length + 1
+  const memberCount = team.members.length + dshChildren.length + 1
   const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)
   return (
     <div className="dsh-claude-team-body">
@@ -182,6 +200,26 @@ export function ClaudeTeamPanel({ t, team, openTeammate, leadRunning = false }: 
               <span className="dsh-claude-team-member-text">
                 <span className="dsh-claude-team-member-name"><span className="dsh-claude-team-member-name-text">{member.name}</span></span>
                 <small>{t(memberStatusKey(member.status))}{member.lastToolName === undefined ? '' : ` · ${member.lastToolName}`}</small>
+              </span>
+            </button>
+          ))}
+          {dshChildren.map(child => (
+            <button
+              key={child.id}
+              type="button"
+              className="dsh-claude-team-member"
+              aria-label={t('teammateOpen', { name: child.label })}
+              title={child.label}
+              disabled={openChild === undefined}
+              onClick={() => { openChild?.(child) }}
+            >
+              <span className="dsh-claude-team-member-dot"><StateDot state={childDot(child.status)} /></span>
+              <span className="dsh-claude-team-member-text">
+                <span className="dsh-claude-team-member-name">
+                  <span className="dsh-claude-team-member-name-text">{child.label}</span>
+                  <span className="dsh-claude-team-tag">DSH</span>
+                </span>
+                <small>{t(childStatusKey(child.status))}</small>
               </span>
             </button>
           ))}

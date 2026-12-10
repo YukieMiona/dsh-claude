@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import type { UseSidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -10,6 +10,7 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ClaudeTaskInfo } from '../events.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import { ClaudeTeamPanel } from './ClaudeTeamHeaderAction.tsx'
+import type { DshChild } from './dsh-children.ts'
 import { deriveTeam } from './team.ts'
 import { ClaudeWorkflowsPanel, useWorkflowRuns } from './ClaudeWorkflowsPanel.tsx'
 
@@ -74,6 +75,14 @@ export interface ClaudeSidebarTabOptions {
   namespace: 'settings.claude-code'
   /** Per-session extras for the diff body; the rest comes from the tab. */
   diffFace: (sessionId: string) => Pick<ClaudeDiffPanelInjected, 'submitPrompt'>
+  /** The session's DSH subagents for the Team tab, and how to open one. */
+  dshChildren?: {
+    use: (sessionId: string) => readonly DshChild[]
+    /** Open `child` of `parentSessionId` by its full address, as the Host's own list does. */
+    open: (parentSessionId: string, child: DshChild) => void
+    /** Load the parent's catalog; the Host's list does this before it reads it. */
+    refresh: (parentSessionId: string) => void
+  }
 }
 
 /** Which tab (if any) each kind currently occupies, per session. */
@@ -189,18 +198,30 @@ export function ClaudeTeammateTab({ useTabInfo, noteTab, ...panel }: TabBodyProp
 
 /** The session's Claude Agent Team, beside the chat. A member opens its own
  *  Teammate tab; the Team tab stays. */
-export function ClaudeTeamTab({ useTabInfo, noteTab, t, openTeammate, useClaudeProjection }: TabBodyProps<{
+const NO_CHILDREN = (): readonly DshChild[] => []
+
+export function ClaudeTeamTab({ useTabInfo, noteTab, t, openTeammate, useClaudeProjection, sessionId, useDshChildren = NO_CHILDREN, openChild, refreshChildren }: TabBodyProps<{
   t: Translate
   openTeammate: (taskId: string) => void
   useClaudeProjection: SnapshotSelectorHook<ClaudeClientProjection>
   closeDetails: () => void
+  sessionId: string
+  useDshChildren?: (sessionId: string) => readonly DshChild[]
+  openChild?: (child: DshChild) => void
+  refreshChildren?: () => void
 }>) {
   useClaudeTab(useTabInfo, noteTab)
+  const dshChildren = useDshChildren(sessionId)
+  // Once per session: the face may be rebuilt on every render, and a refresh
+  // that changes the list would then run again without end.
+  const refreshRef = useRef(refreshChildren)
+  refreshRef.current = refreshChildren
+  useEffect(() => { refreshRef.current?.() }, [sessionId])
   const activities = useClaudeProjection(projection => projection.activities)
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? NO_TASKS)
   const leadRunning = useClaudeProjection(projection => projection.permissionMode?.locked === true)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
-  return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} leadRunning={leadRunning} />
+  return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} leadRunning={leadRunning} dshChildren={dshChildren} {...(openChild === undefined ? {} : { openChild })} />
 }
 
 /** The session's Workflow runs, beside the chat. An agent opens a Teammate tab. */
@@ -273,6 +294,12 @@ export function registerClaudeSidebarTabs(ctx: ClientContext, options: ClaudeSid
       t,
       ...faceFor(CLAUDE_TAB_KINDS.team, sessionId),
       openTeammate: (taskId: string) => { open(CLAUDE_TAB_KINDS.teammate, sessionId, { teammate: taskId }) },
+      sessionId,
+      ...(options.dshChildren === undefined ? {} : {
+        useDshChildren: options.dshChildren.use,
+        openChild: (child: DshChild) => { options.dshChildren?.open(sessionId, child) },
+        refreshChildren: () => { options.dshChildren?.refresh(sessionId) },
+      }),
     }),
   }, ClaudeTeamTab))
 
