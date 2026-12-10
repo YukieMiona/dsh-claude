@@ -138,15 +138,18 @@ export interface ClaudeTeamPanelProps {
   team: ClaudeTeamView
   /** Open one teammate's own conversation in the right sidebar. */
   openTeammate: (taskId: string) => void
+  /** The lead's own turn is in flight. Before 2026-12-10 the lead read
+   *  "not running" while it worked, because only the members were counted. */
+  leadRunning?: boolean
 }
 
 /** The team itself: members, the shared task list and mail. Drawn by the
  *  Team tab of the right sidebar, so it stays beside the chat while the lead
  *  works and updates as the projection does. */
-export function ClaudeTeamPanel({ t, team, openTeammate }: ClaudeTeamPanelProps) {
+export function ClaudeTeamPanel({ t, team, openTeammate, leadRunning = false }: ClaudeTeamPanelProps) {
   const [showAll, setShowAll] = useState(false)
   ensureTeamCss()
-  const running = team.members.some(member => member.status === 'running')
+  const running = leadRunning || team.members.some(member => member.status === 'running')
   const memberCount = team.members.length + 1
   const hidden = showAll ? 0 : Math.max(0, team.members.length - rosterView(team.members, false).length)
   return (
