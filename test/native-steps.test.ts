@@ -139,6 +139,15 @@ describe('native steps: continuation', () => {
   })
 })
 
+describe('native steps: proxied tools', () => {
+  it('proxies every Claude tool the Host has its own card for, but not the to-do list', () => {
+    const names = proxyToolDefinitions(async () => ({ text: '', isError: false })).map(tool => tool.name).sort()
+    expect(names).toEqual(['bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'web_search', 'write'])
+    expect([...proxiedClaudeTools(names.map(name => ({ name, description: PROXY_TOOL_DESCRIPTION, parameters: {} })) as never)])
+      .toEqual(['Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
+  })
+})
+
 describe('native steps: adapter', () => {
   const agent = { id: 'session-1' } as unknown as Agent
   const attachments = {
@@ -194,7 +203,7 @@ describe('native steps: adapter', () => {
     queue.push({ type: 'blocks', blocks: [{ type: 'text', text: 'Listing first.' }] })
     queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{"command":"ls"}' }, { id: 't2', name: 'read', arguments: '{}' }] })
     const first = await collect(adapter.stream(request([user('look')])))
-    expect([...turns[0]!.proxiedTools!]).toEqual(['Bash', 'Read', 'Edit'])
+    expect([...turns[0]!.proxiedTools!]).toEqual(['Bash', 'Read', 'Edit', 'MultiEdit'])
     expect(first.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: unknown }).block)).toEqual([
       { type: 'text', text: 'Listing first.' },
       { type: 'tool-call', id: 't1', name: 'bash', arguments: '{"command":"ls"}' },
