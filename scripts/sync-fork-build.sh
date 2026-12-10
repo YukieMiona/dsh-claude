@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Put this checkout's built lib/ over the copy a DSH profile installed from npm.
+# Put this checkout's built lib/, host bundle (cordis.patch.yml) and Desktop
+# preset (legacy-preset/) over the copy a DSH profile installed from npm.
 #
 #   scripts/sync-fork-build.sh [profile]        (default profile: web)
 #
@@ -29,6 +30,13 @@ if [ -z "$ours" ] || [ "$ours" != "$theirs" ]; then
   exit 0
 fi
 changed="$(rsync -a --delete --itemize-changes "$source_root/lib/" "$target/lib/" 2>&1 | grep -c '^[<>ch*]' || true)"
+# The host bundle and the Desktop preset ship beside lib/: a preset change
+# (the delegation rows, 2026-12-10) never reached the Host without them.
+for extra in cordis.patch.yml legacy-preset/; do
+  [ -e "$source_root/$extra" ] || continue
+  more="$(rsync -a --delete --itemize-changes "$source_root/$extra" "$target/$extra" 2>&1 | grep -c '^[<>ch*]' || true)"
+  changed=$(( ${changed:-0} + ${more:-0} ))
+done
 if [ "${changed:-0}" != "0" ]; then
   echo "dsh-claude fork sync: restored the fork build over the installed copy ($changed entries)"
 fi
