@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { createDshToolBridge, DEFAULT_BRIDGED_DSH_TOOLS, type DshToolRegistry } from './dsh-tool-bridge.ts'
+import { createDshToolBridge, DEFAULT_BRIDGED_DSH_TOOLS, dshToolCaller, type DshToolRegistry } from './dsh-tool-bridge.ts'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -382,6 +382,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       // bridge empty; say so in the log instead of failing the session.
       message => { ctx.logger.warn(message) },
     ),
+    // Claude's task list mirrored into the Timeline tree (timeline-sync.ts).
+    dshToolCall: sessionId => dshToolCaller(ctx.get('tools') as DshToolRegistry | undefined, () => ctx.agents.get(sessionId as never)),
     runDetached: operation => ctx.agents.withoutInitiator(operation),
     sidecar,
     defaultPermissionMode: () => readDefaultPermissionMode(),

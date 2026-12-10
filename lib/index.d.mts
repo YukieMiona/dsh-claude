@@ -483,6 +483,13 @@ interface ProxyResult {
   readonly isError: boolean;
 }
 //#endregion
+//#region src/timeline-sync.d.ts
+/** Runs one DSH tool for the session; the text is its result. */
+type DshToolCall = (name: string, args: Record<string, unknown>) => Promise<{
+  readonly isError: boolean;
+  readonly text: string;
+}>;
+//#endregion
 //#region src/keeper-spawn.d.ts
 interface KeeperLaunch {
   /** Where keeper directories go; one per Claude process. */
@@ -705,6 +712,8 @@ declare class ClaudeSupervisor {
     /** The DSH tools a session's Claude may call, as an in-process MCP server
      *  (see dsh-tool-bridge.ts); undefined offers none. Built per process. */
     dshTools?: (sessionId: string) => McpSdkServerConfigWithInstance | undefined;
+    /** Runs one DSH tool for a session (the Timeline task tree sync). */
+    dshToolCall?: (sessionId: string) => DshToolCall | undefined;
     /** Environment a Claude Code process for this CLI model id needs on top of
      *  the Host's own: a gateway model gets the gateway's address and key.
      *  Undefined leaves the process on the Host's environment. */
