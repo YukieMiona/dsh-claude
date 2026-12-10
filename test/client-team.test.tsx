@@ -223,6 +223,13 @@ describe('ClaudeTeamPanel', () => {
     expect(markup).toContain('reviewer')
     expect(markup).not.toContain('Unowned')
   })
+
+  it('shows the lead as running while its own turn is in flight', () => {
+    const idle = deriveTeam([], [])
+    const lead = (markup: string) => markup.slice(markup.indexOf('data-current'), markup.indexOf('</button>'))
+    expect(lead(renderToStaticMarkup(<ClaudeTeamPanel t={t} team={idle} openTeammate={vi.fn()} />))).toContain('<small>Inactive</small>')
+    expect(lead(renderToStaticMarkup(<ClaudeTeamPanel t={t} team={idle} openTeammate={vi.fn()} leadRunning />))).toContain('<small>Running</small>')
+  })
 })
 
 describe('ClaudeTeammatePanel', () => {

@@ -198,8 +198,9 @@ export function ClaudeTeamTab({ useTabInfo, noteTab, t, openTeammate, useClaudeP
   useClaudeTab(useTabInfo, noteTab)
   const activities = useClaudeProjection(projection => projection.activities)
   const tasks = useClaudeProjection(projection => projection.tasks?.tasks ?? NO_TASKS)
+  const leadRunning = useClaudeProjection(projection => projection.permissionMode?.locked === true)
   const team = useMemo(() => deriveTeam(activities, tasks), [activities, tasks])
-  return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} />
+  return <ClaudeTeamPanel t={t} team={team} openTeammate={openTeammate} leadRunning={leadRunning} />
 }
 
 /** The session's Workflow runs, beside the chat. An agent opens a Teammate tab. */
