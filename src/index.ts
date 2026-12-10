@@ -469,6 +469,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx.provide(CLAUDE_STEERING_SERVICE, {
       deliver: (sessionId, prompt): ClaudeSteeringOutcome => supervisor.deliverSteering(sessionId, prompt),
     } satisfies ClaudeSteeringService)
+    // A row written into a turn DSH already closed corrupts the whole log
+    // (2026-12-10). The supervisor stops a running Claude turn's rows when
+    // DSH ends the turn they write to.
+    ctx.effect(() => ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end') return
+      const turn = (event.data as { turn?: unknown } | undefined)?.turn
+      if (typeof turn === 'number') supervisor.dshTurnEnded(session.id as string, turn)
+    }), 'dsh-claude: stop rows when DSH ends their turn')
     // And the one caller that always exists: DSH's own Steer action, which puts
     // the message in the agent's next-step inbox. Nothing else would claim it
     // until this turn ended.
