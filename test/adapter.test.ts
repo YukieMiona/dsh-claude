@@ -171,6 +171,24 @@ describe('direct prompt resolution', () => {
     expect(JSON.stringify(calls[0])).not.toContain('PrivateDshTool')
   })
 
+  it('puts the useful runtime-context sections ahead of the prompt, once, and never the file policy', async () => {
+    const { supervisor, calls } = capturingSupervisor()
+    const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    const runtime = {
+      id: 'rc-1', role: 'user', content: [{ type: 'text', text: '<system-reminder>…</system-reminder>' }],
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [
+        { name: 'sandbox:policy', text: 'Current DSH file policy: danger-full-access.' },
+        { name: 'timeline:state', text: 'Current Timeline plan: tree-1 active.' },
+      ] },
+    }
+    for (const text of ['first', 'second']) {
+      for await (const _chunk of adapter.stream(options([user(text), runtime] as never))) { /* drain */ }
+    }
+    expect(calls[0]?.prompt).toMatch(/^<system-reminder>\nDSH runtime context[\s\S]*Current Timeline plan: tree-1 active\.\n<\/system-reminder>\n\nfirst$/)
+    expect(String(calls[0]?.prompt)).not.toContain('danger-full-access')
+    expect(calls[1]?.prompt).toBe('second')
+  })
+
   it('resolves an image-only prompt through the verified attachment store', async () => {
     await expect(resolveDirectUserPrompt([
       imageMessage([{ type: 'image', attachment: imageRef() }]),
