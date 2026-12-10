@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { HOST_CHROME_CSS } from '../src/client/host-chrome.ts'
+import { HOST_CHROME_CSS, withKeyboardResize } from '../src/client/host-chrome.ts'
 import { CLAUDE_SEAT_ATTRIBUTE } from '../src/client/preset-seat-mark.ts'
 
 describe('host chrome suppression', () => {
@@ -53,3 +53,14 @@ describe('host chrome suppression', () => {
     }
   })
 })
+
+describe('phone keyboard', () => {
+  it('lets the keyboard shrink the layout, and keeps a choice the page already made', () => {
+    // 2026-12-10: the composer floated mid-screen when the keyboard opened.
+    expect(withKeyboardResize('width=device-width, initial-scale=1')).toBe('width=device-width, initial-scale=1, interactive-widget=resizes-content')
+    expect(withKeyboardResize('width=device-width,')).toBe('width=device-width, interactive-widget=resizes-content')
+    expect(withKeyboardResize('')).toBe('interactive-widget=resizes-content')
+    expect(withKeyboardResize('width=device-width, interactive-widget=overlays-content')).toBe('width=device-width, interactive-widget=overlays-content')
+  })
+})
+
