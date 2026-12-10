@@ -19,5 +19,24 @@
             # serviceFor(), so sessions never share one catalog.
             isolate:
               claudeCommands: true
+          # DSH delegation, offered to Claude over the mcp__dsh bridge
+          # (dsh-tool-bridge.ts): a child runs as a DSH agent with its own
+          # model, so the panel's agent team shows it and the work can go to
+          # cheaper models (owner, 2026-12-10). Children use the standard or
+          # PTC preset: a child in this preset with a non-Claude model would
+          # have no file tools.
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+            config:
+              interrupt: false
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+              agentPreset: standard
+              allowedAgentPresets: [standard, ptc]
     - id: llm-claude
       name: '@norman-else/dsh-claude'

@@ -10,3 +10,18 @@
   # dsh-agent-presets' serviceForAgent().
   isolate:
     claudeCommands: true
+# DSH delegation, offered to Claude over the mcp__dsh bridge; children run
+# in the standard or PTC preset on DSH models (see cordis.patch.yml).
+- id: tool-subagent-control
+  name: '@deepseek-ai/dsh-tool-subagent-control'
+  config:
+    interrupt: false
+- id: tool-subagent
+  name: '@deepseek-ai/dsh-tool-subagent'
+  config:
+    provider: spawn
+    toolName: subagent
+    modelSelection: true
+    modelDiscovery: true
+    agentPreset: standard
+    allowedAgentPresets: [standard, ptc]
