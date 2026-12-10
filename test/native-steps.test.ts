@@ -159,7 +159,7 @@ describe('native steps: adapter', () => {
   } as unknown as Pick<AttachmentStore, 'imageLimits' | 'readImage' | 'fileHostPath'>
   const request = (messages: Message[]): GenerateOptions => ({ provider: 'claude', model: 'default', messages, sessionId: 'session-1' as never, tools: proxySchemas })
 
-  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered', bridged: readonly string[] = []) {
+  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered', bridged: readonly string[] = [], running = false) {
     const queue = new AsyncQueue<ClaudeTurnStreamEvent>()
     const turns: { proxiedTools?: ReadonlySet<string> }[] = []
     const steered: unknown[] = []
@@ -170,6 +170,7 @@ describe('native steps: adapter', () => {
         return steering
       },
       wasSteered: (_id: string, messageId: string) => bridged.includes(messageId),
+      hasRunningTurn: () => running,
       contextWindow: () => undefined,
       runTurn: async (turn: { proxiedTools?: ReadonlySet<string> }) => {
         turns.push(turn)
@@ -260,6 +261,25 @@ describe('native steps: adapter', () => {
     const read = { ...user('read already'), id: 'm-read' }
     await collect(adapter.stream(request([user('look'), assistantCalls('t9'), toolResult('t9'), read, user('fresh question')] as never)))
     expect((turns[0] as { prompt?: unknown }).prompt).toBe('fresh question')
+  })
+
+  it('goes on with a running turn that refuses a steer, and keeps the message for the next turn', async () => {
+    // 2026-12-10: the refusal was read as "the turn ended", the step asked for
+    // a new turn, and the whole DSH turn failed with "already has an active turn".
+    const appended: unknown[] = []
+    ;(agent as unknown as { inbox: unknown }).inbox = { append: (target: string, message: unknown) => { appended.push([target, message]) } }
+    const { adapter, queue, turns, continued } = harness(true, 'unavailable', [], true)
+    queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
+    await collect(adapter.stream(request([user('look')])))
+    queue.push({ type: 'complete', text: 'ok' })
+    queue.close()
+    const notice = { ...user('subagent finished'), id: 'n-9' }
+    const chunks = await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), notice] as never)))
+    expect(turns).toHaveLength(1)
+    expect(continued()).toBe(1)
+    expect(appended).toEqual([['next-turn', notice]])
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    delete (agent as unknown as { inbox?: unknown }).inbox
   })
 
   it('starts a new turn when the Claude turn ended before the message', async () => {

@@ -514,6 +514,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         yield* this.#drain(pending.events, true, options.signal, agentId)
         return
       }
+      // Refused while the Claude turn still runs (the steering bound): the
+      // turn goes on, and the messages open the next one. Taken as a new
+      // prompt instead, they failed the whole DSH turn with "already has an
+      // active or interrupting turn", and Claude worked on with no DSH turn
+      // to show it (2026-12-10, after a restart).
+      if (next !== undefined && this.#supervisor.hasRunningTurn(agentId)) {
+        for (const message of fresh) if (message.role === 'user') agent.inbox.append('next-turn', message as never)
+        this.#supervisor.continueTurn(agent)
+        yield* this.#drain(pending.events, true, options.signal, agentId)
+        return
+      }
     }
     let prompt: ClaudePrompt
     try {
