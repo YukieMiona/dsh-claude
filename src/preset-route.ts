@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-jobs'
 import { CLAUDE_COMMANDS_SERVICE } from './command-bridge.ts'
 import { claudePresenterDefinitions } from './presenters.ts'
+import { ClaudeOnlyToolRegistry } from './claude-only-tools.ts'
 
 export const name = 'claude-code-preset-route'
 export const inject = ['tools', 'commands']
@@ -25,9 +26,10 @@ export function apply(ctx: Context): void {
   // Presentation-only tool mirrors, scoped to this preset's agents: they let
   // the host compute native render intents for the mirrored Claude tool
   // events. Claude Code owns execution; the stub `execute` never runs.
-  for (const definition of claudePresenterDefinitions()) {
-    ctx.effect(() => ctx.tools.register(definition), `dsh-claude: ${definition.name} presentation`)
-  }
+  // Seen only by steps on a Claude route (claude-only-tools.ts).
+  const presenters = new ClaudeOnlyToolRegistry<ReturnType<typeof claudePresenterDefinitions>[number]>()
+  for (const definition of claudePresenterDefinitions()) presenters.register(definition)
+  ctx.effect(() => ctx.tools.include(presenters as never), 'dsh-claude: presentation mirrors')
   // `ctx.jobs.start` refuses an owner no attached controller serves. The
   // shipped presets get theirs from dsh-tool-jobs, which this preset does not
   // load (Claude Code owns job collection); attach one for this preset's

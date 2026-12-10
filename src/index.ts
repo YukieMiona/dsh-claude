@@ -512,7 +512,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           undefined,
           readGatewayQuotas,
         )
-        // Native steps (prototype, DSH_CLAUDE_NATIVE_STEPS=1): proxies that
+        // Native steps (default on; DSH_CLAUDE_NATIVE_STEPS=0 turns them off): proxies that
         // shadow the Host's bash, read and edit for this Claude agent only.
         // Registered before its first step, so the step declares them.
         const unproxy = dispose !== undefined && nativeStepsEnabled()

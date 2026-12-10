@@ -16,8 +16,10 @@ function capture(jobs?: { attachController(name: string): () => void }): { ctx: 
     },
     provide: (name: string, value: unknown) => { service = { name, value } },
     tools: {
-      register: (definition: { name: string }) => {
-        names.push(definition.name)
+      // The mirrors come as one included registry that answers by the
+      // viewing agent's provider (claude-only-tools.ts).
+      include: (registry: { getAll(scope?: unknown): readonly { name: string }[] }) => {
+        names.push(...registry.getAll().map(tool => tool.name))
         return () => undefined
       },
     },
@@ -41,6 +43,19 @@ describe('Claude preset route', () => {
       'Bash', 'PowerShell', 'Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit',
       'Grep', 'Glob', 'WebSearch', 'WebFetch', 'Task', 'ExitPlanMode', 'TodoWrite',
     ])
+  })
+
+  it('hides the mirrors from an agent on another provider', () => {
+    let included: { getAll(scope?: unknown): readonly unknown[] } | undefined
+    const captured = capture()
+    ;(captured.ctx as unknown as { tools: { include(registry: typeof included): () => void } }).tools.include = registry => {
+      included = registry
+      return () => undefined
+    }
+    apply(captured.ctx)
+    const on = (provider: string) => ({ model: { current: () => ({ provider, model: 'm' }) } })
+    expect(included?.getAll(on('claude'))).toHaveLength(14)
+    expect(included?.getAll(on('magpie-responses'))).toEqual([])
   })
 
   it('provides only the agent-scope command directory for collision checks', () => {
