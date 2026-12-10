@@ -404,6 +404,17 @@ interface ActiveTurn {
   abortListener?: () => void
 }
 
+interface CallHome { readonly turn: number; readonly step: number }
+interface CallHomes {
+  readonly calls: Map<string, CallHome>
+  /** Next late ordinal by `turn:step`. */
+  readonly nextOrdinals: Map<string, number>
+}
+/** Root calls whose step is remembered per session; the oldest goes first. */
+const MAX_CALL_HOMES = 2_000
+/** Late records in a past step start here, clear of its own ordinals. */
+export const LATE_ORDINAL_BASE = 1_000_000
+
 interface SupervisorEntry {
   sessionId: string
   ownerAgent: Agent
@@ -798,6 +809,8 @@ export class ClaudeSupervisor {
   readonly #queryFactory: ClaudeQueryFactory
   readonly #runDetached: <T>(operation: () => T) => T
   readonly #sidecar: ClaudeSidecarRepository
+  /** Per session: the step each root call's card was drawn in. */
+  readonly #callHomes = new Map<string, CallHomes>()
   readonly #defaultPermissionMode: () => Promise<ClaudePermissionMode | undefined>
   readonly #permissionSelector: () => Promise<ClaudePermissionSelector>
   /** Where a process death is reported. The transcript keeps the failure; this
@@ -3638,8 +3651,23 @@ export class ClaudeSupervisor {
     const progressKey = activity.kind === 'subagent' && activity.phase === 'updated' && activity.taskId !== undefined
       ? `${active.cursor.step}:${activity.taskId}`
       : undefined
-    const ordinal = (progressKey === undefined ? undefined : active.progressOrdinals.get(progressKey)) ?? active.cursor.nextOrdinal++
+    // A subagent's record goes to the step of the card it nests in. With
+    // native steps every Claude response is its own DSH step, and a
+    // background Agent's subagent works on through later steps and turns;
+    // stamped with the current step, its calls drew as loose "Subagent called
+    // Bash" rows there, away from the Agent card (2026-12-10).
+    const homes = this.#callHomesFor(active.agent.id as string)
+    const parentToolUseId = (activity as { parentToolUseId?: string }).parentToolUseId
+    const home = parentToolUseId === undefined || progressKey !== undefined ? undefined : homes.calls.get(parentToolUseId)
+    const away = home !== undefined && (home.turn !== active.cursor.turn || home.step !== active.cursor.step) ? home : undefined
+    const ordinal = away !== undefined
+      ? await this.#lateOrdinal(active.agent.id as string, homes, away)
+      : (progressKey === undefined ? undefined : active.progressOrdinals.get(progressKey)) ?? active.cursor.nextOrdinal++
     if (progressKey !== undefined) active.progressOrdinals.set(progressKey, ordinal)
+    if (activity.kind === 'tool-call' && parentToolUseId === undefined && activity.toolUseId !== undefined) {
+      homes.calls.set(activity.toolUseId, { turn: active.cursor.turn, step: active.cursor.step })
+      if (homes.calls.size > MAX_CALL_HOMES) homes.calls.delete(homes.calls.keys().next().value as string)
+    }
     const nativeStamp = active.native && !pluginDrawnUnderNative(activity, active.rows, active.steps)
     // A row the plugin draws under the native renderer gets a record where it
     // first shows, so it keeps its place in the chat (client claude-call node).
@@ -3655,10 +3683,37 @@ export class ClaudeSupervisor {
       // tool row (native-tool-rows.ts, with the announcing message the v4
       // format requires, issue #57); otherwise the plugin draws the card.
       ...(nativeStamp ? { renderer: 'native' as const } : {}),
-      turn: active.cursor.turn,
-      step: active.cursor.step,
+      turn: away?.turn ?? active.cursor.turn,
+      step: away?.step ?? active.cursor.step,
       ordinal,
     })
+  }
+
+  #callHomesFor(sessionId: string): CallHomes {
+    let homes = this.#callHomes.get(sessionId)
+    if (homes === undefined) {
+      homes = { calls: new Map(), nextOrdinals: new Map() }
+      this.#callHomes.set(sessionId, homes)
+    }
+    return homes
+  }
+
+  /** A free ordinal in a step that is no longer the turn's current one:
+   *  after every record the step holds, and past LATE_ORDINAL_BASE so it
+   *  never meets the ordinals the step counted while it was current. */
+  async #lateOrdinal(sessionId: string, homes: CallHomes, home: CallHome): Promise<number> {
+    const key = `${String(home.turn)}:${String(home.step)}`
+    let next = homes.nextOrdinals.get(key)
+    if (next === undefined) {
+      const projection = await this.#sidecar.read(sessionId)
+      const stored = projection.activities.reduce((highest, activity) => (
+        activity.turn === home.turn && activity.step === home.step ? Math.max(highest, activity.ordinal + 1) : highest
+      ), LATE_ORDINAL_BASE)
+      // Another record may have taken one while the projection was read.
+      next = homes.nextOrdinals.get(key) ?? stored
+    }
+    homes.nextOrdinals.set(key, next + 1)
+    return next
   }
 
   /** Persist durable activity without letting a storage failure unsettle the
