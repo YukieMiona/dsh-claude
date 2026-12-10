@@ -547,16 +547,19 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     /** A queued live-reset: the prose is drawn elsewhere now, so the rest of
      *  the live pieces would only show it twice for a moment. */
     const dropLive = (): boolean => queue.queued?.(event => event.type === 'live-reset') === true
-    /** The turn is ending or stopped: drain at once, so a Stop or the
-     *  finish never waits behind the pacing timers. */
-    const hurry = (): boolean => signal?.aborted === true || queue.closed === true
-      || queue.queued?.(event => event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete' || event.type === 'tool-calls') === true
+    /** Stopped: drain at once, so a Stop never waits behind the timers. */
+    const hurry = (): boolean => signal?.aborted === true
+    /** More prose is already here, or the segment has ended: catch up. A
+     *  step boundary holds Claude's events until the next DSH step starts, so
+     *  a closing answer often arrives whole with its end; drained at once, it
+     *  appeared in one jump of 100 to 600 characters (2026-12-10, 5 turns). */
+    const behind = (): boolean => queue.closed === true
+      || queue.queued?.(event => event.type === 'live-text' || event.type === 'complete' || event.type === 'blocks' || event.type === 'segment-complete' || event.type === 'tool-calls') === true
     async function pace(piece: string): Promise<void> {
       if (hurry()) return
       const wait = nextLive - Date.now()
       if (wait > 0) await new Promise(done => { setTimeout(done, wait) })
-      const behind = queue.queued?.(event => event.type === 'live-text') === true
-      nextLive = Date.now() + Math.min(LIVE_MAX_WAIT_MS, piece.length * (behind ? LIVE_MS_PER_CHAR_BEHIND : LIVE_MS_PER_CHAR))
+      nextLive = Date.now() + Math.min(LIVE_MAX_WAIT_MS, piece.length * (behind() ? LIVE_MS_PER_CHAR_BEHIND : LIVE_MS_PER_CHAR))
     }
     function* streamLive(piece: string): Generator<StreamChunk> {
       if (piece === '') return

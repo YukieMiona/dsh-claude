@@ -142,9 +142,11 @@ describe('native steps: continuation', () => {
 describe('native steps: proxied tools', () => {
   it('proxies every Claude tool the Host has its own card for, but not the to-do list', () => {
     const names = proxyToolDefinitions(async () => ({ text: '', isError: false })).map(tool => tool.name).sort()
-    expect(names).toEqual(['bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'web_search', 'write'])
+    expect(names).toEqual(['Monitor', 'Skill', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'ToolSearch', 'bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'web_search', 'write'])
     expect([...proxiedClaudeTools(names.map(name => ({ name, description: PROXY_TOOL_DESCRIPTION, parameters: {} })) as never)])
-      .toEqual(['Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
+      .toEqual(['Bash', 'Read', 'Edit', 'MultiEdit', 'Write', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'ToolSearch', 'Skill', 'Monitor', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
+    // None of them is also a presentation mirror or a plugin-drawn card.
+    for (const name of names) expect(['Task', 'Agent', 'AskUserQuestion', 'Workflow', 'NotebookEdit', 'TodoWrite', 'ExitPlanMode', 'PowerShell']).not.toContain(name)
   })
 })
 
