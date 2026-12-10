@@ -4,7 +4,7 @@ import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { LIVE_PACE_MS, livePieces, ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
+import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, resolveDirectUserPrompt } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
@@ -962,13 +962,14 @@ describe('DSH stream mapping under the native renderer', () => {
     expect(livePieces(long).every(piece => piece.length <= 30)).toBe(true)
     expect(livePieces('中文'.repeat(100)).join('')).toBe('中文'.repeat(100))
     const adapter = nativeAdapter([
-      ...Array.from({ length: 6 }, () => ({ type: 'live-text' as const, text: 'ab' })),
+      ...Array.from({ length: 6 }, () => ({ type: 'live-text' as const, text: 'abcdefgh' })),
       { type: 'complete', text: '' },
     ])
     const times: number[] = []
     for await (const chunk of adapter.stream(options())) if (chunk.type === 'text-delta') times.push(Date.now())
     expect(times).toHaveLength(6)
-    expect(times.at(-1)! - times[0]!).toBeGreaterThanOrEqual(5 * LIVE_PACE_MS - 5)
+    // Each piece waits in proportion to the one before it: 8 characters.
+    expect(times.at(-1)! - times[0]!).toBeGreaterThanOrEqual(5 * 8 * LIVE_MS_PER_CHAR - 5)
   })
 
   it('drains at once and drops live pieces a queued reset replaces', async () => {
@@ -983,7 +984,7 @@ describe('DSH stream mapping under the native renderer', () => {
     const chunks = []
     for await (const chunk of adapter.stream(options())) chunks.push(chunk)
     // No pacing timers on a closed queue, and nothing of the reset prose streamed.
-    expect(Date.now() - started).toBeLessThan(5 * LIVE_PACE_MS)
+    expect(Date.now() - started).toBeLessThan(80)
     expect(chunks.filter(chunk => chunk.type === 'text-delta')).toEqual([])
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
   })
