@@ -46,6 +46,7 @@ import { claudePermissionMode, type ClaudePermissionMode, type ClaudePermissionS
 import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.ts'
 import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
 import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
+import { claudeTasksDir, readClaudeTasks } from './claude-tasks.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -2777,15 +2778,20 @@ export class ClaudeSupervisor {
         return
       }
       case 'tool-result': {
+        const calledTool = active.openCalls.get(message.toolUseId)
         active.openCalls.delete(message.toolUseId)
         if (message.parentToolUseId === undefined) {
           active.rows?.result(message.toolUseId, message.content ?? message.output, message.isError)
           active.steps?.result(message.toolUseId, message.content ?? message.output, message.isError)
         }
         this.#disarmAutoBackground(active, message.toolUseId)
-        if (entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)) {
-          await this.#writeTodos(active, entry.taskBoard.todos())
-        }
+        const boardChanged = entry.taskBoard.result(message.toolUseId, [message.output, message.content], message.isError)
+        // Claude Code's own files are the whole list; the board is the fallback.
+        const onDisk = (calledTool === 'TaskCreate' || calledTool === 'TaskUpdate') && entry.claudeSessionId !== undefined
+          ? await readClaudeTasks(claudeTasksDir(entry.claudeSessionId))
+          : undefined
+        if (onDisk !== undefined) await this.#writeTodos(active, onDisk)
+        else if (boardChanged) await this.#writeTodos(active, entry.taskBoard.todos())
         await this.#appendActivity(active, {
           kind: message.parentToolUseId === undefined ? 'tool-result' : 'subagent',
           phase: message.isError ? 'failed' : 'completed',

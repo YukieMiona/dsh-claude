@@ -13,8 +13,10 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  Claude Code runs its own loop and has its own file, shell, web and subagent
  *  tools, so only DSH tools with no Claude twin are offered. The sentinel is
  *  the first: a watch belongs to the session that registers it, and before
- *  this bridge nothing could register one for a Claude session. */
-export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = ['sentinel_watch', 'sentinel_list', 'sentinel_cancel']
+ *  this bridge nothing could register one for a Claude session. The Timeline
+ *  task tree is the second: DSH-native models fill the panel's task tree and
+ *  progress bar with it, and a Claude session left it empty (2026-12-10). */
+export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = ['sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks']
 
 /** The model-facing fields of one Host tool, as either listing API returns them. */
 export interface DshToolSchema {
