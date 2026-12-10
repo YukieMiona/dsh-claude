@@ -79,7 +79,8 @@ describe('steering bridge', () => {
     insert({ agent, message: pending[0]! })
     await settle()
     // Text-only resolves to a plain prompt string, exactly as an ordinary send does.
-    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', 'change of plan')
+    // The id goes along, so the next native step does not steer it again.
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', 'change of plan', ['message-1'])
     expect(pending).toHaveLength(0)
     expect(agent.inbox.append).not.toHaveBeenCalled()
     // The plugin transcript draws its own row where the message arrived, so
@@ -147,8 +148,46 @@ describe('steering bridge', () => {
     const { insert } = mount({ canSteer: () => true, deliverSteering })
     insert({ agent, message: notice })
     await settle()
-    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', expect.stringContaining('<dsh-notice source="subagent-settled">'))
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', expect.stringContaining('<dsh-notice source="subagent-settled">'), ['message-1'])
     expect(pending).toHaveLength(0)
+  })
+
+  it('lets the other listeners of the insert see the message pending first', async () => {
+    // DSH's wait_agent wakes when it finds new input in next-step.
+    const pending = [userMessage('subagent finished')]
+    const agent = fakeAgent(pending)
+    const { insert } = mount({ canSteer: () => true, deliverSteering: () => 'delivered' })
+    insert({ agent, message: pending[0]! })
+    // A listener registered after the bridge runs synchronously now.
+    expect(agent.inbox.nextStep.map(message => message.id)).toEqual(['message-1'])
+    await settle()
+    expect(pending).toHaveLength(0)
+  })
+
+  it('gives a message that cannot be resolved back once, without a loop', async () => {
+    // Muse review, 2026-12-10: giving it back inserts it again, and the
+    // bridge tried again for as long as the turn was steerable.
+    const deliverSteering = vi.fn(() => 'delivered' as const)
+    let listener: ((payload: { agent: Agent; message: UserMessage }) => void) | undefined
+    const pending: UserMessage[] = []
+    const agent = fakeAgent(pending)
+    const empty = { ...userMessage(''), content: [] } as unknown as UserMessage
+    const warnings: string[] = []
+    mountClaudeSteering(
+      { on: (_event: string, handler: typeof listener) => { listener = handler; return () => {} } } as never,
+      { canSteer: () => true, deliverSteering } as never,
+      { imageLimits: { maxImagesPerMessage: 4 }, readImage: vi.fn(), fileHostPath: vi.fn() } as never,
+      () => false,
+      message => { warnings.push(message) },
+    )
+    // The fake inbox emits an insert for each append, as the Host's does.
+    agent.inbox.append.mockImplementation((_target: string, message: UserMessage) => { pending.push(message); listener?.({ agent, message }) })
+    pending.push(empty)
+    listener?.({ agent, message: empty })
+    await settle(); await settle()
+    expect(warnings).toHaveLength(1)
+    expect(pending).toEqual([empty])
+    expect(deliverSteering).not.toHaveBeenCalled()
   })
 
   it('ignores a message that is not the reader steering a turn', async () => {

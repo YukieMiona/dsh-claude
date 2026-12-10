@@ -768,7 +768,11 @@ declare class ClaudeSupervisor {
    *
    *  `unavailable` means there is no live turn to steer, and the caller must
    *  keep its message for a later turn rather than drop it. */
-  deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content']): ClaudeSteeringOutcome;
+  deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content'],
+  /** The DSH messages this prompt carries, so a later step does not send them again. */
+  messageIds?: readonly string[]): ClaudeSteeringOutcome;
+  /** Whether the DSH message `messageId` was already steered into this session's Claude process. */
+  wasSteered(sessionId: string, messageId: string): boolean;
   /** Native steps: the Host started the next step of `agent`'s running
    *  turn. Moves the turn's cursor to that step and lets the pump go on.
    *  Returns false when no native-step turn is running for the agent. */

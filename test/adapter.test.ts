@@ -69,6 +69,7 @@ function options(messages: Message[] = [user('hello')]): GenerateOptions {
 function supervisorEvents(events: ClaudeTurnStreamEvent[], error?: unknown, contextWindow?: number) {
   return {
     contextWindow: () => contextWindow,
+    wasSteered: () => false,
     runTurn: async function* () {
       for (const event of events) yield event
       if (error !== undefined) throw error
@@ -80,6 +81,7 @@ function capturingSupervisor(events: ClaudeTurnStreamEvent[] = [{ type: 'complet
   const calls: Array<{ prompt: unknown; model?: string; thinkingMode?: string; renderMode?: string }> = []
   const supervisor = {
     contextWindow: () => undefined,
+    wasSteered: () => false,
     runTurn: (request: { prompt: string; model?: string; thinkingMode?: string; renderMode?: string }) => {
       calls.push(request)
       return (async function* () {
@@ -1011,7 +1013,7 @@ describe('DSH stream mapping under the native renderer', () => {
     queue.push({ type: 'live-reset' })
     queue.push({ type: 'complete', text: '' })
     queue.close()
-    const supervisor = { contextWindow: () => undefined, runTurn: async () => queue } as unknown as ClaudeSupervisor
+    const supervisor = { contextWindow: () => undefined, wasSteered: () => false, runTurn: async () => queue } as unknown as ClaudeSupervisor
     const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset, undefined, async () => 'native')
     const started = Date.now()
     const chunks = []

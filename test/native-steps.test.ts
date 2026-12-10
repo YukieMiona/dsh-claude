@@ -159,7 +159,7 @@ describe('native steps: adapter', () => {
   } as unknown as Pick<AttachmentStore, 'imageLimits' | 'readImage' | 'fileHostPath'>
   const request = (messages: Message[]): GenerateOptions => ({ provider: 'claude', model: 'default', messages, sessionId: 'session-1' as never, tools: proxySchemas })
 
-  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered') {
+  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered', bridged: readonly string[] = []) {
     const queue = new AsyncQueue<ClaudeTurnStreamEvent>()
     const turns: { proxiedTools?: ReadonlySet<string> }[] = []
     const steered: unknown[] = []
@@ -169,6 +169,7 @@ describe('native steps: adapter', () => {
         steered.push(prompt)
         return steering
       },
+      wasSteered: (_id: string, messageId: string) => bridged.includes(messageId),
       contextWindow: () => undefined,
       runTurn: async (turn: { proxiedTools?: ReadonlySet<string> }) => {
         turns.push(turn)
@@ -235,6 +236,30 @@ describe('native steps: adapter', () => {
     expect(turns).toHaveLength(1)
     expect(continued()).toBe(1)
     expect(JSON.stringify(steered)).toContain('also check X')
+  })
+
+  it('does not steer again a message the steering bridge already delivered', async () => {
+    // 2026-12-10: the bridge put two notices on DSH's surface after handing
+    // them to Claude, and the next step steered them a second time.
+    const early = { ...user('notice already delivered'), id: 'm-early' }
+    const { adapter, queue, continued, steered } = harness(true, 'delivered', ['m-early'])
+    queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
+    await collect(adapter.stream(request([user('look')])))
+    queue.push({ type: 'complete', text: 'ok' })
+    queue.close()
+    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), early, user('new one')] as never)))
+    expect(continued()).toBe(1)
+    expect(steered).toEqual(['new one'])
+  })
+
+  it('does not send a steered message again when the next turn starts', async () => {
+    // The turn ended just after the steer: the message sits after its last answer.
+    const { adapter, queue, turns } = harness(true, 'unavailable', ['m-read'])
+    queue.push({ type: 'complete', text: 'ok' })
+    queue.close()
+    const read = { ...user('read already'), id: 'm-read' }
+    await collect(adapter.stream(request([user('look'), assistantCalls('t9'), toolResult('t9'), read, user('fresh question')] as never)))
+    expect((turns[0] as { prompt?: unknown }).prompt).toBe('fresh question')
   })
 
   it('starts a new turn when the Claude turn ended before the message', async () => {
