@@ -32,6 +32,7 @@ import {
   ClaudeProcessLimitError,
   ClaudeSupervisor,
   ClaudeTurnBusyError,
+  LATE_ORDINAL_BASE,
   PLAN_MODE_HANDOFF_PROMPT,
   SYSTEM_PROMPT_APPEND,
   claudePermissionMode,
@@ -3993,6 +3994,48 @@ describe('Claude native steps', () => {
     expect(activities.filter(activity => activity.toolUseId === 'tool-1').map(activity => [activity.kind, activity.renderer, activity.step]))
       .toEqual([['tool-call', 'native', 1], ['tool-result', 'native', 1]])
     expect(activities.some(activity => activity.step === 2)).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('files a background subagent\'s later calls under the step of its Agent card', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, undefined, 'native')
+    Object.assign(configs.get(runtime)!, { nativeToolRows: () => ({ ok: true, reason: '' }) })
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'review it', proxiedTools: new Set(['Bash']) })
+    const query = transport.queries[0]!
+    query.push(init())
+    query.push(assistantCall('msg-1', 'agent-1', 'Agent', { description: 'Review seat A', prompt: 'review', run_in_background: true }))
+    query.push(toolResultFor('agent-1', 'launched'))
+    query.push(assistantCall('msg-1', 'tool-1', 'Bash', { command: 'ls' }))
+    query.push(toolResultFor('tool-1', 'listed'))
+    const iterator = output[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await iterator.next()
+      expect(next.done).toBe(false)
+      if (next.value.type === 'tool-calls') break
+    }
+    await runtime.proxyResult('dsh-session-1', 'tool-1', new AbortController().signal)
+    owner.events.push(
+      { type: 'step/end', data: { turn: 1, step: 1 }, seq: owner.events.length, time: Date.now() },
+      { type: 'step/start', data: { turn: 1, step: 2 }, seq: owner.events.length + 1, time: Date.now() },
+    )
+    expect(runtime.continueTurn(owner.agent)).toBe(true)
+    // The subagent works on while the lead is in step 2.
+    query.push({ ...assistantCall('msg-sub', 'sub-1', 'Bash', { command: 'pnpm test' }), parent_tool_use_id: 'agent-1' } as SDKMessage)
+    query.push({ ...toolResultFor('sub-1', 'passed'), parent_tool_use_id: 'agent-1' } as SDKMessage)
+    query.push(result('done'))
+    for (;;) {
+      const next = await iterator.next()
+      if (next.done === true) break
+    }
+    const activities = (await projection(runtime)).activities
+    const agentCall = activities.find(activity => activity.toolUseId === 'agent-1' && activity.kind === 'tool-call')
+    expect(agentCall?.step).toBe(1)
+    const nested = activities.filter(activity => activity.parentToolUseId === 'agent-1')
+    expect(nested.map(activity => [activity.phase, activity.step])).toEqual([['started', 1], ['completed', 1]])
+    expect(nested.every(activity => activity.ordinal >= LATE_ORDINAL_BASE)).toBe(true)
+    expect(new Set(nested.map(activity => activity.ordinal)).size).toBe(2)
     await runtime.dispose()
   })
 
