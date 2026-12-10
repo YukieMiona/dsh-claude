@@ -244,7 +244,7 @@ describe('Claude Code /loop under the supervisor', () => {
     const first = await h.supervisor.runTurn({ agent: h.agent, prompt: 'hello', model: 'default' })
     const query = h.queries[0]!
     // Other Claude sessions find this one under the DSH session id.
-    expect(query.options.extraArgs).toEqual({ name: 'loop-session' })
+    expect(query.options.extraArgs).toEqual({ name: 'loop-session', 'thinking-display': 'summarized' })
     query.push(init())
     query.push(result('hi', { user_message_uuid: query.sent[0]?.uuid }))
     await drain(first)
