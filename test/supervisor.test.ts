@@ -3545,6 +3545,44 @@ describe('Claude native renderer mirroring', () => {
     await runtime.dispose()
   })
 
+  // Claude Code retracts a response it cannot use (a tool call written as
+  // text) and asks again; that response streamed, but no assistant message
+  // follows it, so its prose must not reach a row or the answer.
+  it('drops the prose of a response Claude Code retracted and retried', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'look around' })
+    const query = transport.queries[0]!
+    const start = { type: 'stream_event', event: { type: 'message_start', message: {} } } as unknown as SDKMessage
+    query.push(init())
+    query.push(start)
+    query.push(delta('<invoke name="Bash">'))
+    query.push(start)
+    query.push(delta('Listing first.'))
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push(start)
+    query.push(delta('All done.'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'All done.' }] } } as SDKMessage)
+    query.push(result('All done.'))
+    const events = await collect(output)
+
+    const prose = (owner.events as Row[]).filter(event => event.type === 'assistant/message'
+      && (event.data.message as { content: { type: string }[] }).content[0]?.type !== 'tool-call')
+    expect(prose.map(row => (row.data.message as { content: unknown[] }).content)).toEqual([
+      [{ type: 'text', text: 'Listing first.' }],
+    ])
+    // It streamed live, and the live block is reset when the retry starts.
+    expect(JSON.stringify(events.filter(event => event.type !== 'live-text'))).not.toContain('invoke')
+    expect(events.filter(event => event.type === 'live-text' || event.type === 'live-reset').slice(0, 3)).toEqual([
+      { type: 'live-text', text: '<invoke name="Bash">' },
+      { type: 'live-reset' },
+      { type: 'live-text', text: 'Listing first.' },
+    ])
+    await runtime.dispose()
+  })
+
   it('leaves Task and AskUserQuestion cards to the plugin', async () => {
     const transport = factory()
     const owner = fakeAgent()

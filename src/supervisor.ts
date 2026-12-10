@@ -308,6 +308,16 @@ export type ClaudeQueryFactory = (params: {
   options: ClaudeOptions
 }) => Query
 
+interface RequestProse {
+  readonly segmentLength: number
+  readonly lastText?: string
+  readonly textLength: number
+  readonly transcriptTextLength: number
+  readonly sawTextDelta: boolean
+  streamed: boolean
+  kept: boolean
+}
+
 interface ActiveTurn {
   agent: Agent
   /** Whether this turn belongs to a /loop: it ran the `/loop` command, a
@@ -344,6 +354,11 @@ interface ActiveTurn {
   stepProse: ProseBlock[]
   /** With `rows`: thinking and prose since the last tool call, in order. */
   segment: ProseBlock[]
+  /** The main thread's provider request in flight: where its streamed prose
+   *  started, and whether Claude Code kept the response. The CLI retracts a
+   *  response it cannot use (a tool call written as text) and asks again;
+   *  that response's deltas streamed, but no assistant message follows. */
+  request: RequestProse | undefined
   /** A tool call or progress segment came since the last text block: the
    *  next text starts a block of its own instead of joining it. */
   segmentBreak?: boolean
@@ -1761,6 +1776,7 @@ export class ClaudeSupervisor {
       native: (request.renderMode ?? this.#config.renderMode ?? DEFAULT_CLAUDE_RENDER_MODE) === 'native',
       segment: [],
       stepProse: [],
+      request: undefined,
       output: new AsyncQueue<ClaudeTurnStreamEvent>(),
       promptUuid,
       ownedPromptUuids: new Set([promptUuid]),
@@ -2618,6 +2634,7 @@ export class ClaudeSupervisor {
     switch (message.kind) {
       case 'text-delta':
         if (message.parentToolUseId !== undefined) return
+        if (active.request !== undefined) active.request.streamed = true
         active.sawTextDelta = true
         active.text += message.text
         active.transcriptText += message.text
@@ -2637,6 +2654,7 @@ export class ClaudeSupervisor {
           })
           return
         }
+        if (active.request !== undefined) active.request.kept = true
         if (!active.sawTextDelta) {
           // Complete assistant text is the fallback when no partial text delta
           // streamed. Mark text-delta seen so that additional complete
@@ -2657,6 +2675,7 @@ export class ClaudeSupervisor {
           return
         }
         active.thinking = message.text
+        if (active.request !== undefined) active.request.kept = true
         await this.#appendActivity(active, {
           kind: 'thinking',
           phase: 'completed',
@@ -2668,6 +2687,7 @@ export class ClaudeSupervisor {
         if (active.native) this.#emitProse(active, 'reasoning', message.text)
         return
       case 'tool-call': {
+        if (message.parentToolUseId === undefined && active.request !== undefined) active.request.kept = true
         let anchored = false
         const proxied = message.parentToolUseId === undefined
           && active.steps?.call(message.toolUseId, message.toolName, message.input, message.messageId) === true
@@ -2762,6 +2782,16 @@ export class ClaudeSupervisor {
         // counting them would double the clock against the main thread's tokens.
         if (message.parentToolUseId !== undefined) return
         if (message.phase === 'start') {
+          await this.#retractUnkeptProse(active)
+          active.request = {
+            segmentLength: active.segment.length,
+            ...(active.segment.length === 0 ? {} : { lastText: active.segment.at(-1)!.text }),
+            textLength: active.text.length,
+            transcriptTextLength: active.transcriptText.length,
+            sawTextDelta: active.sawTextDelta,
+            streamed: false,
+            kept: false,
+          }
           active.requestOutputAt = undefined
         } else if (message.phase === 'token') {
           active.requestOutputAt ??= Date.now()
@@ -3534,6 +3564,26 @@ export class ClaudeSupervisor {
       // Transcript persistence is presentational and must not change a Claude outcome.
     }
     active.output.push({ type: 'answer', text: active.transcriptText })
+  }
+
+  /** Drop the prose of a response Claude Code retracted: it streamed text
+   *  and was then replaced by a retry, with no assistant message of its own
+   *  (seen 2026-12-10: "The previous response failed to produce a valid tool
+   *  call", the text being the call written as XML). */
+  async #retractUnkeptProse(active: ActiveTurn): Promise<void> {
+    const request = active.request
+    active.request = undefined
+    if (request === undefined || !request.streamed || request.kept) return
+    active.segment.length = Math.min(active.segment.length, request.segmentLength)
+    if (request.lastText !== undefined && active.segment.length > 0) {
+      const last = active.segment[active.segment.length - 1]!
+      active.segment[active.segment.length - 1] = { type: last.type, text: request.lastText }
+    }
+    active.text = active.text.slice(0, request.textLength)
+    active.transcriptText = active.transcriptText.slice(0, request.transcriptTextLength)
+    active.sawTextDelta = request.sawTextDelta
+    active.output.push({ type: 'live-reset' })
+    await this.#upsertTranscriptText(active)
   }
 
   /** Send Claude's prose or thinking toward the Host. With native tool rows
