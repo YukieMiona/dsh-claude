@@ -17,6 +17,18 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  task tree is the second: DSH-native models fill the panel's task tree and
  *  progress bar with it, and a Claude session left it empty (2026-12-10).
  *  Delegation is the third. */
+/** The line every delegated brief ends with. Without it, a Muse child ended
+ *  2 of 5 reviews on a progress line, and its findings never reached the
+ *  lead (2026-12-10); with it, every report came back. */
+export const SUBAGENT_REPORT_RULE = 'Your last message must be the full report itself. Do not end on a progress line.'
+
+/** The arguments sent to the DSH tool: a subagent brief gets the report rule
+ *  once, so no caller can leave it out. */
+export function bridgedArguments(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (name !== 'subagent' || typeof args.prompt !== 'string' || args.prompt.includes(SUBAGENT_REPORT_RULE)) return args
+  return { ...args, prompt: `${args.prompt.trimEnd()}\n\n${SUBAGENT_REPORT_RULE}` }
+}
+
 export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
   'sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks',
   // DSH delegation (the preset loads it, cordis.patch.yml): children on DSH
@@ -153,7 +165,7 @@ export function bridgedDshTools(
         const signal = (extra as { signal?: AbortSignal } | undefined)?.signal ?? new AbortController().signal
         const id = randomUUID() as ToolCallId
         const batch = await registry.execute({
-          calls: [{ type: 'tool-call', id, name: schema.name, arguments: JSON.stringify(args) }],
+          calls: [{ type: 'tool-call', id, name: schema.name, arguments: JSON.stringify(bridgedArguments(schema.name, args)) }],
           signal,
           agent: owner,
         })

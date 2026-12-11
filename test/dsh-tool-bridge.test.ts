@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { bridgedDshTools, createDshToolBridge, mcpContent, type DshToolRegistry } from '../src/dsh-tool-bridge.ts'
+import { SUBAGENT_REPORT_RULE, bridgedArguments, bridgedDshTools, createDshToolBridge, mcpContent, type DshToolRegistry } from '../src/dsh-tool-bridge.ts'
 
 const agent = { id: 'session-1' } as unknown as Agent
 
@@ -44,6 +44,18 @@ describe('DSH tool bridge', () => {
       agent,
     }))
     expect(result).toEqual({ content: [{ type: 'text', text: 'watch-1 registered' }] })
+  })
+
+  it('ends every subagent brief with the report rule, once', async () => {
+    // 2026-12-10: Muse ended 2 of 5 reviews on a progress line; the lead
+    // never got the findings.
+    const host = registry({ getAll: () => [{ name: 'subagent', description: 'Delegate.', parameters: { type: 'object', properties: { prompt: { type: 'string' }, description: { type: 'string' } }, required: ['prompt'] } }] })
+    const [spawn] = bridgedDshTools(host, () => agent, ['subagent'])
+    await spawn!.handler({ prompt: 'Review the diff.\n', description: 'review' } as never, {})
+    const sent = JSON.parse(host.execute.mock.calls[0]![0].calls[0].arguments) as { prompt: string }
+    expect(sent.prompt).toBe(`Review the diff.\n\n${SUBAGENT_REPORT_RULE}`)
+    expect(bridgedArguments('subagent', { prompt: sent.prompt })).toEqual({ prompt: sent.prompt })
+    expect(bridgedArguments('send_message', { message: 'go on' })).toEqual({ message: 'go on' })
   })
 
   it('reports a failed call as an MCP error', async () => {
