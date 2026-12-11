@@ -63,7 +63,7 @@ import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './syst
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
 import { registerPlanUsageRoute } from './plan-usage-routes.ts'
 import { claudeGateway, claudeLimitResetAt, gatewayProcessEnv, isGatewayModel, readGatewayModels, readMagpieQuotas } from './magpie.ts'
-import { ScheduledSendStore, registerScheduledSendRoute } from './scheduled-sends.ts'
+import { ScheduledSendStore, registerScheduledSendRoute, scheduledSendWaker } from './scheduled-sends.ts'
 import { LoopStore } from './loop-store.ts'
 import { ClaudeHostJobs } from './host-jobs.ts'
 import { createPresetModelSync, type ModelSelection } from './preset-model-sync.ts'
@@ -686,12 +686,22 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
     }, 'dsh-claude: worktree reconciliation')
   })
+  const wakeForScheduledSend = scheduledSendWaker({
+    resume: async sessionId => { await ensureAgent(ctx, sessionId) },
+    cancelAll: sessionId => { for (const send of scheduledSends.list(sessionId)) scheduledSends.cancel(sessionId, send.id) },
+    warn: message => { ctx.logger.warn(message) },
+  })
   const scheduledSends = new ScheduledSendStore({
     file: dshHomePath('plugins', 'dsh-claude', 'scheduled-sends.json'),
     logger: { warn: message => { ctx.logger.warn(message) } },
     deliver: (sessionId, text) => {
       const agent = ctx.agents.get(sessionId as never)
-      if (agent === undefined) return 'unavailable'
+      if (agent === undefined) {
+        // A session the Host has not loaded (after a restart, or never opened)
+        // is resumed the way a /loop restore resumes one; the next tick sends.
+        wakeForScheduledSend(sessionId)
+        return 'unavailable'
+      }
       agent.followup({
         id: randomUUID() as never,
         role: 'user' as const,
@@ -951,7 +961,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const sends = scheduledSends.list(sessionId)
       return sends.length === 0 ? view : { ...(view ?? { jobs: [] }), sends }
     })
-    registerScheduledSendRoute(webCtx, scheduledSends, ownsClaudeSession)
+    // A session the Host has not loaded takes a send if Claude Code ran it; the
+    // send wakes it when due. Resuming here would outlast the route's budget.
+    registerScheduledSendRoute(webCtx, scheduledSends, sessionId =>
+      webCtx.agents.get(sessionId as never) === undefined ? sidecar.hasRecord(sessionId) : ownsClaudeSession(sessionId))
   })
 }
 

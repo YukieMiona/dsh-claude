@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SCHEDULED_SEND_MAX_PER_SESSION, SCHEDULED_SEND_STALE_MS, ScheduledSendStore, type ScheduledSendDelivery } from '../src/scheduled-sends.ts'
+import { SCHEDULED_SEND_MAX_PER_SESSION, SCHEDULED_SEND_STALE_MS, SCHEDULED_SEND_WAKE_ATTEMPTS, SCHEDULED_SEND_WAKE_RETRY_MS, ScheduledSendStore, scheduledSendWaker, type ScheduledSendDelivery } from '../src/scheduled-sends.ts'
 
 const roots: string[] = []
 const stores: ScheduledSendStore[] = []
@@ -107,5 +107,66 @@ describe('scheduled sends', () => {
     const restarted = h.make()
     await restarted.load()
     expect(restarted.list('s1')).toEqual([])
+  })
+})
+
+describe('scheduledSendWaker', () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  function waker(results: Array<'ok' | 'fail'>) {
+    const state = { now: 0, resumes: 0, cancelled: [] as string[], warnings: [] as string[] }
+    const wake = scheduledSendWaker({
+      resume: async () => {
+        state.resumes += 1
+        if ((results.shift() ?? 'ok') === 'fail') throw new Error('no such session')
+      },
+      cancelAll: sessionId => { state.cancelled.push(sessionId) },
+      warn: message => { state.warnings.push(message) },
+      now: () => state.now,
+    })
+    return { state, wake }
+  }
+
+  it('resumes once per retry window, not on every tick', async () => {
+    const { state, wake } = waker(['fail', 'fail'])
+    wake('s1')
+    await settle()
+    wake('s1')
+    state.now += SCHEDULED_SEND_WAKE_RETRY_MS - 1
+    wake('s1')
+    await settle()
+    expect(state.resumes).toBe(1)
+    state.now += 1
+    wake('s1')
+    await settle()
+    expect(state.resumes).toBe(2)
+    expect(state.cancelled).toEqual([])
+  })
+
+  it('cancels the sends of a session that cannot be resumed', async () => {
+    const { state, wake } = waker(Array.from({ length: SCHEDULED_SEND_WAKE_ATTEMPTS }, () => 'fail' as const))
+    for (let attempt = 0; attempt < SCHEDULED_SEND_WAKE_ATTEMPTS; attempt += 1) {
+      wake('gone')
+      await settle()
+      state.now += SCHEDULED_SEND_WAKE_RETRY_MS
+    }
+    expect(state.cancelled).toEqual(['gone'])
+    expect(state.warnings.at(-1)).toContain('cancelled the scheduled sends of gone')
+  })
+
+  it('forgets a session once it resumed', async () => {
+    const { state, wake } = waker(['fail', 'ok', 'fail', 'fail'])
+    wake('s1')
+    await settle()
+    state.now += SCHEDULED_SEND_WAKE_RETRY_MS
+    wake('s1')
+    await settle()
+    // The success reset the count: two more failures stay under the limit.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      state.now += SCHEDULED_SEND_WAKE_RETRY_MS
+      wake('s1')
+      await settle()
+    }
+    expect(state.resumes).toBe(4)
+    expect(state.cancelled).toEqual([])
   })
 })

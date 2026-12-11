@@ -358,7 +358,7 @@ export const primaryButton: CSSProperties = {
   ...button,
   borderColor: 'transparent',
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-static-white)',
+  color: 'var(--dsw-alias-label-on-color)',
 }
 
 /* Claude tasks details panel (right sidebar). */
@@ -665,7 +665,7 @@ export const heroRepositoryCapsule: CSSProperties = {
   padding: 2,
   border: '1px solid var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 12%, transparent))',
   borderRadius: 10,
-  background: 'var(--dsw-alias-interactive-bg-base, var(--dsw-alias-bg-layer-1))',
+  background: 'var(--dsw-alias-bg-layer-1)',
   color: 'var(--dsw-alias-label-secondary)',
 }
 
@@ -885,7 +885,7 @@ export const heroWorktreeCheckbox: CSSProperties = {
   borderRadius: 4,
   background: 'var(--dsw-alias-bg-layer-2)',
   boxShadow: 'inset 0 1px 1px rgba(0, 0, 0, 0.08)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   transition: 'border-color 120ms ease, background 120ms ease, box-shadow 120ms ease',
 }
 
@@ -939,7 +939,7 @@ export const heroWorktreeProgressError: CSSProperties = {
   flex: 'none',
   borderRadius: '50%',
   background: 'var(--dsw-alias-state-error-primary)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   fontSize: 13,
   lineHeight: 1,
 }
@@ -1016,7 +1016,7 @@ export const heroWorktreeProgressDot: CSSProperties = {
 
 export const heroWorktreeProgressDotDone: CSSProperties = {
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
 }
 
 export const heroWorktreeProgressDotActive: CSSProperties = {
@@ -1493,7 +1493,7 @@ export const dockDotTone: Record<'neutral' | 'success' | 'warning' | 'error' | '
   success: { background: 'var(--dsw-alias-state-success-primary, #2da44e)' },
   warning: { background: 'var(--dsw-alias-state-warn-primary)' },
   error: { background: 'var(--dsw-alias-state-error-primary, #d64545)' },
-  merged: { background: 'var(--dsw-static-purple-450, #8250df)' },
+  merged: { background: 'var(--dsw-static-violet-600)' },
 }
 
 export const dockDiff: CSSProperties = {
@@ -1828,7 +1828,7 @@ export const repositoryAutoFixCss = `
 .${repositoryAutoFixClass}[aria-checked="true"] {
   border-color: var(--dsw-static-blue-450);
   background: var(--dsw-static-blue-450);
-  color: var(--dsw-alias-label-on-accent, #fff);
+  color: var(--dsw-alias-label-on-color);
 }
 
 .dshClaudeDockPanel {
@@ -2005,7 +2005,7 @@ export const repositoryChecksFix: CSSProperties = {
   border: 'none',
   borderRadius: 7,
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   font: 'inherit',
   fontSize: 12,
   fontWeight: 650,
@@ -2076,7 +2076,7 @@ export const diffModalConflictResolve: CSSProperties = {
   border: 'none',
   borderRadius: 7,
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   font: 'inherit',
   fontSize: 12,
   fontWeight: 650,
@@ -2153,7 +2153,7 @@ export const heroTicketCheckbox: CSSProperties = {
   border: '1px solid var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent))',
   borderRadius: 4,
   background: 'var(--dsw-alias-bg-layer-2)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   transition: 'border-color 120ms ease, background 120ms ease',
 }
 
@@ -2305,7 +2305,7 @@ export const askButton: CSSProperties = {
 export const askPrimaryButton: CSSProperties = {
   border: '1px solid transparent',
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
 }
 
 export const askThinkingRow: CSSProperties = {
@@ -2384,7 +2384,7 @@ export const askToolSummary: CSSProperties = {
   minWidth: 0,
   flex: 1,
   overflow: 'hidden',
-  fontFamily: 'var(--dsw-font-family-code, ui-monospace, monospace)',
+  fontFamily: 'var(--dsw-font-markdown-code-font-family)',
   fontSize: 11,
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
@@ -2448,7 +2448,7 @@ export const diffCommentCss = `
   border: none;
   border-radius: 4px;
   background: var(--dsw-static-blue-450);
-  color: var(--dsw-alias-label-on-accent, #fff);
+  color: var(--dsw-alias-label-on-color);
   font: inherit;
   font-size: 13px;
   line-height: 1;
@@ -2700,7 +2700,7 @@ export const diffCommentActionButton: CSSProperties = {
 export const diffCommentSubmitButton: CSSProperties = {
   border: 'none',
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   fontWeight: 600,
 }
 
@@ -2974,7 +2974,7 @@ export const promptManageDescription: CSSProperties = {
 }
 
 export const promptSaveError: CSSProperties = {
-  color: 'var(--dsw-static-red-450, #d64545)',
+  color: 'var(--dsw-alias-state-error-primary)',
   overflowWrap: 'anywhere',
 }
 
@@ -3047,7 +3047,7 @@ export const diffCommitButton: CSSProperties = {
   border: 'none',
   borderRadius: '7px 0 0 7px',
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   font: 'inherit',
   fontSize: 12,
   fontWeight: 650,
@@ -3069,7 +3069,7 @@ export const diffCommitMenuButton: CSSProperties = {
   borderLeft: '1px solid color-mix(in srgb, #fff 32%, transparent)',
   borderRadius: '0 7px 7px 0',
   background: 'var(--dsw-static-blue-450)',
-  color: 'var(--dsw-alias-label-on-accent, #fff)',
+  color: 'var(--dsw-alias-label-on-color)',
   font: 'inherit',
   cursor: 'pointer',
 }
@@ -3304,7 +3304,7 @@ export const diffCommentMarkdownCss = `
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 10%, transparent));
-  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, monospace);
+  font-family: var(--dsw-font-markdown-code-font-family);
   font-size: 11px;
 }
 .dshClaudeDiffCommentBody pre {
@@ -3347,7 +3347,7 @@ export const diffFileStats: CSSProperties = {
 export const diffCode: CSSProperties = {
   padding: '4px 0 8px',
   background: 'var(--dsw-alias-bg-base)',
-  fontFamily: 'var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Consolas, monospace)',
+  fontFamily: 'var(--dsw-font-markdown-code-font-family)',
   fontSize: 14,
   lineHeight: '22px',
 }
@@ -3579,7 +3579,7 @@ export const diffModalCss = `
 .dshClaudeCommitFile + .dshClaudeCommitFile { border-top: 1px solid var(--dsw-alias-border-l2); }
 .dshClaudeCommitPath { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dshClaudeCommitState { flex: none; max-width: 45%; padding: 2px 6px; border-radius: 4px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 16px; }
-.dshClaudeCommitState[data-staged='true'] { color: var(--dsw-static-green-450, var(--dsw-alias-label-primary)); }
+.dshClaudeCommitState[data-staged='true'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent); color: var(--dsw-alias-label-primary); }
 .dshClaudeCommitHash { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .dshClaudeCommitEditor textarea, .dshClaudeCommitEditor input { border-radius: 8px; }
 .dshClaudeCommitEditor textarea { width: 100%; box-sizing: border-box; }

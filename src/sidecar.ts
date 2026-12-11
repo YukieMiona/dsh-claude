@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isClaudePermissionMode, type ClaudePermissionMode } from './permission-mode.ts'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -614,6 +615,16 @@ export class ClaudeSidecarRepository {
       ...(current.binding !== undefined || importedBinding === undefined ? {} : { binding: normalizeBinding(importedBinding) }),
       ...(current.tasks !== undefined || importedTasks === undefined ? {} : { tasks: normalizeTasksEvent(importedTasks.tasks) }),
     }), true, { kind: 'sync' })
+  }
+
+  /** Whether this plugin keeps a record for the session: Claude Code ran it
+   *  at least once. Read without loading the record. */
+  hasRecord(sessionId: string): boolean {
+    try {
+      return existsSync(this.#path(sessionId))
+    } catch {
+      return false
+    }
   }
 
   #path(sessionId: string, root = this.root): string {
