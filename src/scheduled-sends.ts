@@ -39,6 +39,10 @@ export const SCHEDULED_SEND_MAX_AHEAD_MS = 60 * 24 * 3_600_000
 /** A one-off send nobody could deliver for this long is dropped, not sent stale. */
 export const SCHEDULED_SEND_STALE_MS = 7 * 24 * 3_600_000
 const TICK_MS = 5_000
+/** How long a failed resume of an unloaded session waits before the next try. */
+export const SCHEDULED_SEND_WAKE_RETRY_MS = 5 * 60_000
+/** Failed resumes after which a session's sends are cancelled. */
+export const SCHEDULED_SEND_WAKE_ATTEMPTS = 3
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_SESSION_ID_CHARS = 1_024
 
@@ -222,6 +226,42 @@ async function readJson(io: PluginRouteIo): Promise<Record<string, unknown> | un
   } catch (error) {
     if (error instanceof SyntaxError) throw error
     return undefined
+  }
+}
+
+export interface ScheduledSendWakerOptions {
+  /** Load the session in the Host (`ensureAgent`); rejects when it cannot. */
+  resume: (sessionId: string) => Promise<void>
+  /** Cancel every pending send of the session. */
+  cancelAll: (sessionId: string) => void
+  warn: (message: string) => void
+  now?: () => number
+}
+
+/** Wake a session the Host has not loaded so its due send can go out on a
+ *  later tick. One resume per session per SCHEDULED_SEND_WAKE_RETRY_MS: a send
+ *  waits up to a week, and a tick runs every 5 s. After
+ *  SCHEDULED_SEND_WAKE_ATTEMPTS failures the session is taken as gone (its
+ *  record outlives a deleted session) and its sends are cancelled. */
+export function scheduledSendWaker(options: ScheduledSendWakerOptions): (sessionId: string) => void {
+  const now = options.now ?? Date.now
+  const wakes = new Map<string, { at: number; failures: number }>()
+  return sessionId => {
+    const last = wakes.get(sessionId)
+    if (last !== undefined && now() - last.at < SCHEDULED_SEND_WAKE_RETRY_MS) return
+    const wake = { at: now(), failures: last?.failures ?? 0 }
+    wakes.set(sessionId, wake)
+    void options.resume(sessionId).then(() => { wakes.delete(sessionId) }, (error: unknown) => {
+      wake.failures += 1
+      const reason = error instanceof Error ? error.message : String(error)
+      if (wake.failures < SCHEDULED_SEND_WAKE_ATTEMPTS) {
+        options.warn(`dsh-claude: cannot resume ${sessionId} for a scheduled send (try ${String(wake.failures)}): ${reason}`)
+        return
+      }
+      wakes.delete(sessionId)
+      options.cancelAll(sessionId)
+      options.warn(`dsh-claude: cancelled the scheduled sends of ${sessionId}: it could not be resumed ${String(wake.failures)} times: ${reason}`)
+    })
   }
 }
 

@@ -4114,6 +4114,9 @@ export class ClaudeSupervisor {
     if (entry.state === 'disposed') return
 
     entry.disposeReason = reason
+    // Every end is traced: the plugin logger reaches no file, and an idle
+    // session missing at a restart could not be explained (2026-12-11).
+    if (reason !== PLUGIN_UNLOADED) keeperTrace(`${entry.sessionId}: process ended (${reason})${entry.active !== undefined ? ' mid-turn' : ''}`)
     entry.adoption?.attach()
     // Session crons that are not durable live only in this process.
     const loop = this.#loops.get(entry.sessionId)

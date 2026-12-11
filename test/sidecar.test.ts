@@ -25,6 +25,14 @@ describe('Claude sidecar repository', () => {
     expect(parsed.activities).toEqual([expect.objectContaining({ kind: 'steering', summary: 'stop the hourly job' })])
   })
 
+  it('knows a session Claude Code ran without loading it', async () => {
+    const store = await repository()
+    await writeFile(join(store.root, `${Buffer.from('session-ran').toString('base64url')}.json`), '{}')
+    expect(store.hasRecord('session-ran')).toBe(true)
+    expect(store.hasRecord('session-never')).toBe(false)
+    expect(store.hasRecord('')).toBe(false)
+  })
+
   it('returns an empty projection for an unknown session', async () => {
     const store = await repository()
     await expect(store.read('unknown')).resolves.toEqual({

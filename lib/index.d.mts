@@ -475,6 +475,9 @@ declare class ClaudeSidecarRepository {
    *  later respawn continues the rewound session instead of re-truncating it. */
   clearRewindPending(sessionId: string): Promise<ClaudeSidecarProjection>;
   importLegacy(sessionId: string, events: readonly SessionEvent[]): Promise<ClaudeSidecarProjection>;
+  /** Whether this plugin keeps a record for the session: Claude Code ran it
+   *  at least once. Read without loading the record. */
+  hasRecord(sessionId: string): boolean;
 }
 //#endregion
 //#region src/native-tool-rows.d.ts
