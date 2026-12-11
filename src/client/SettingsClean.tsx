@@ -1,0 +1,240 @@
+/**
+ * The `clean` settings layout, built to the dsh-plugin-ui standard
+ * (~/.dsh/skills/dsh-plugin-ui): quiet group labels and hairline rows, no
+ * cards (U2); the control follows the value (U3); dependent rows hang under
+ * their parent and say why they cannot act (U4); one-sentence descriptions
+ * (U5). Colours come only from DSH alias tokens (U1).
+
+ *
+ * Prototype measurements that chose this form (cards, dropdowns and
+ * tooltips each measured against it) are in
+ * Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/clean/.
+ */
+
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  IconChevronDownOutlineRegular, Input, Menu, SegmentedControl, Switch,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type { GlobalSettingView } from './ClaudeCodeSettings.tsx'
+import type { SettingRowSpec } from './settings-manifest.ts'
+
+const P = '.dsh-claude-clean'
+const CSS = [
+  `${P}{display:flex;flex-direction:column;min-width:0;padding:8px 0 24px;color:var(--dsw-alias-label-primary)}`,
+  `${P} h2${P}-title{margin:0;padding:8px 0 0;font-family:var(--dsw-font-family);font-size:15px;line-height:24px;font-weight:600;letter-spacing:0;color:var(--dsw-alias-label-primary)}`,
+  `${P}-group{display:flex;flex-direction:column;min-width:0}`,
+  `${P} h3${P}-label{font-family:var(--dsw-font-family)}`,
+  `${P}-label{display:flex;align-items:center;gap:8px;margin:0;padding:24px 0 4px;border-top:0.5px solid var(--dsw-alias-border-l2);font-size:12px;line-height:18px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}`,
+  `${P}-title+${P}-group>${P}-label{border-top:none;padding-top:16px}`,
+  `${P}-label>span{flex:1;min-width:0}`,
+  `${P}-rows{display:flex;flex-direction:column;min-width:0}`,
+  `${P}-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px 8px;padding:16px 0;border-top:0.5px solid var(--dsw-alias-border-l2)}`,
+  `${P}-rows>${P}-row:first-child{border-top:none}`,
+  `${P}-row[data-dense]{padding:10px 0}`,
+  `${P}-text{flex:1 1 140px;min-width:0;display:flex;flex-direction:column;gap:4px}`,
+  `${P}-row[data-control=segmented]>${P}-text{flex-basis:220px}`,
+  `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
+  `${P}-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-note{display:block;margin-top:2px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-business-primary)}`,
+  `${P}-row[data-sub]{border-top:none;padding:6px 0 12px 14px;margin-left:8px;border-left:1.5px solid var(--dsw-alias-border-l1)}`,
+  `${P}-row[data-disabled]>${P}-control{opacity:.5}`,
+  `${P}-control{flex:none;display:flex;align-items:center;gap:8px;max-width:100%}`,
+  `${P}-value{flex:none;max-width:100%;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;text-align:right}`,
+  `${P}-pill{display:inline-flex;align-items:center;gap:12px;height:32px;padding:0 12px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}`,
+  `@media (hover:hover){${P}-pill:hover{background:var(--dsw-alias-interactive-bg-hover)}}`,
+  `${P}-pill:disabled{cursor:default}`,
+  `${P}-input{width:160px;flex:none}`,
+  `${P}-meter{display:inline-flex;align-items:center;gap:10px;flex:none;max-width:100%}`,
+  `${P}-track{position:relative;width:120px;height:4px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}`,
+  `${P}-fill{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:var(--dsw-alias-brand-primary)}`,
+  `${P}-fill[data-level=warn]{background:var(--dsw-alias-state-warn-primary)}`,
+  `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
+  `${P}-meter-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
+  `${P}-footnote{margin:0;padding:24px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-failure{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
+  `@media (prefers-reduced-motion:reduce){${P} *{transition:none!important;animation:none!important}}`,
+].join('')
+
+let cssInjected = false
+function ensureCss(): void {
+  if (cssInjected || typeof document === 'undefined') return
+  cssInjected = true
+  const element = document.createElement('style')
+  element.dataset.dshClaudeSettingsClean = ''
+  element.textContent = CSS
+  document.head.appendChild(element)
+}
+
+/** The page. `bare` drops the title, for a block that follows a page. */
+export function CleanPage({ title, bare, children }: { title: string; bare?: boolean; children: ReactNode }) {
+  ensureCss()
+  return (
+    <div className="dsh-claude-clean" data-settings-clean="">
+      {bare === true ? null : <h2 className="dsh-claude-clean-title">{title}</h2>}
+      {children}
+    </div>
+  )
+}
+
+/** A group: a quiet label, an optional action at its right end, and rows. */
+export function CleanGroup({ label, aside, children }: { label: string; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="dsh-claude-clean-group" data-group={label}>
+      <h3 className="dsh-claude-clean-label"><span>{label}</span>{aside}</h3>
+      <div className="dsh-claude-clean-rows">{children}</div>
+    </section>
+  )
+}
+
+export function CleanRow({ title, description, note, sub, disabled, control, controlKind, rowKey, dense }: {
+  title: string
+  description?: string | undefined
+  note?: string | undefined
+  sub?: boolean
+  disabled?: boolean
+  control?: ReactNode
+  controlKind?: string
+  rowKey?: string
+  dense?: boolean
+}) {
+  return (
+    <div
+      className="dsh-claude-clean-row"
+      data-setting={rowKey}
+      data-control={controlKind}
+      data-sub={sub === true ? '' : undefined}
+      data-disabled={disabled === true ? '' : undefined}
+      data-dense={dense === true ? '' : undefined}
+    >
+      <div className="dsh-claude-clean-text">
+        <div className="dsh-claude-clean-row-title">{title}</div>
+        {description === undefined ? null : <div className="dsh-claude-clean-desc">{description}</div>}
+        {note === undefined ? null : <span className="dsh-claude-clean-note">{note}</span>}
+      </div>
+      {control === undefined ? null : <div className="dsh-claude-clean-control">{control}</div>}
+    </div>
+  )
+}
+
+/** A read-only row: a label and its value. */
+export function CleanValueRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="dsh-claude-clean-row" data-dense="">
+      <div className="dsh-claude-clean-text"><div className="dsh-claude-clean-row-title">{label}</div></div>
+      <div className="dsh-claude-clean-value">{value}</div>
+    </div>
+  )
+}
+
+/** The control a row spec asks for (ADR U3). */
+export function CleanControl({ spec, setting, label, disabled, optionLabel, onChange }: {
+  spec: SettingRowSpec
+  setting: GlobalSettingView
+  label: string
+  disabled: boolean
+  optionLabel: (value: string) => string
+  onChange: (value: string) => void
+}) {
+  if (setting.kind === 'text') return <CleanInput setting={setting} label={label} disabled={disabled} onChange={onChange} />
+  const options = setting.options.map(option => ({ value: option.value, label: optionLabel(option.value) }))
+  if (spec.control === 'switch' && spec.switchValues !== undefined) {
+    const pair = spec.switchValues
+    return <Switch checked={setting.value === pair.on} label={label} disabled={disabled} onChange={next => { onChange(next ? pair.on : pair.off) }} />
+  }
+  if (spec.control === 'segmented') {
+    return <CleanSegmented value={setting.value} options={options} label={label} disabled={disabled} onChange={onChange} />
+  }
+  return <CleanMenu value={setting.value} options={options} label={label} disabled={disabled} onChange={onChange} />
+}
+
+/** A segmented choice outside the settings declaration (the layout picker). */
+export function CleanChoice({ value, options, label, onChange }: {
+  value: string
+  options: readonly { value: string; label: string }[]
+  label: string
+  onChange: (value: string) => void
+}) {
+  return <CleanSegmented value={value} options={options} label={label} disabled={false} onChange={onChange} />
+}
+
+function CleanSegmented({ value, options, label, disabled, onChange }: {
+  value: string
+  options: readonly { value: string; label: string }[]
+  label: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const id = useId().replace(/:/g, '')
+  return <SegmentedControl id={`dshc-${id}`} value={value} options={options} label={label} disabled={disabled} onChange={onChange} />
+}
+
+function CleanMenu({ value, options, label, disabled, onChange }: {
+  value: string
+  options: readonly { value: string; label: string }[]
+  label: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const pill = useRef<HTMLButtonElement>(null)
+  const close = useCallback(() => { setOpen(false) }, [])
+  const select = useCallback((id: string) => {
+    pill.current?.focus({ preventScroll: true })
+    setOpen(false)
+    if (id !== value) onChange(id)
+  }, [onChange, value])
+  const current = options.find(option => option.value === value)?.label ?? value
+  const anchor = (
+    <button ref={pill} type="button" className="dsh-claude-clean-pill" aria-haspopup="menu" aria-expanded={open} aria-label={label} disabled={disabled} onClick={() => { setOpen(state => !state) }}>
+      {current}
+      <IconChevronDownOutlineRegular />
+    </button>
+  )
+  return <Menu open={open} onClose={close} items={options.map(option => ({ id: option.value, label: option.label }))} selectedId={value} onSelect={select} align="end" portal anchor={anchor} />
+}
+
+function CleanInput({ setting, label, disabled, onChange }: {
+  setting: Extract<GlobalSettingView, { kind: 'text' }>
+  label: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(setting.value)
+  useEffect(() => { setDraft(setting.value) }, [setting.value])
+  const save = (): void => { if (draft !== setting.value) onChange(draft) }
+  return (
+    <Input
+      className="dsh-claude-clean-input"
+      type="text"
+      aria-label={label}
+      value={draft}
+      maxLength={setting.maxLength}
+      disabled={disabled}
+      onChange={event => { setDraft(event.currentTarget.value) }}
+      onBlur={save}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); save(); event.currentTarget.blur() }
+        else if (event.key === 'Escape') { setDraft(setting.value); event.currentTarget.blur() }
+      }}
+    />
+  )
+}
+
+/** A usage bar coloured by level from alias tokens: under 70 % brand, under 90 % warning, else error. */
+export function CleanMeter({ used, text }: { used: number | undefined; text: string }) {
+  const level = used === undefined || used < 70 ? 'ok' : used < 90 ? 'warn' : 'high'
+  return (
+    <span className="dsh-claude-clean-meter">
+      <span className="dsh-claude-clean-track"><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
+      <span className="dsh-claude-clean-meter-text">{text}</span>
+    </span>
+  )
+}
+
+export function CleanFailure({ text }: { text: string }) {
+  return <p className="dsh-claude-clean-failure" role="alert">{text}</p>
+}
+
+export function CleanFootnote({ children }: { children: ReactNode }) {
+  return <p className="dsh-claude-clean-footnote">{children}</p>
+}

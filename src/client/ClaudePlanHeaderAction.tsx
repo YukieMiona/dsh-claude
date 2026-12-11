@@ -37,7 +37,7 @@ const ACTION_CSS = [
   // The dot rides the glyph's top-right corner rather than the button's, so it
   // stays put whether or not the button is showing its hover background.
   '.dsh-claude-header-plan[data-pending]::after{content:"";position:absolute;top:6px;right:6px;',
-    'width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-warning-primary,#e2a03f);',
+    'width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-warn-primary);',
     'box-shadow:0 0 0 2px var(--dsw-alias-bg-base)}',
 ].join('')
 

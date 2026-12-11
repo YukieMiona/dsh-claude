@@ -71,3 +71,84 @@ describe('Claude task list into the Timeline tree', () => {
       .rejects.toThrow(/needs a note/)
   })
 })
+
+describe('treePatches progress modes (experiment, 2026-12-10)', () => {
+  const tree = (tasks: Record<string, unknown>[]) => ({ tasks: tasks as never })
+
+  it('keeps the old behaviour in status mode: no description, no progress', () => {
+    const patches = treePatches([{ id: '1', subject: 'A', status: 'in_progress', description: 'why', progress: [1, 3] }], undefined, 'status')
+    expect(patches).toEqual([{ id: 'claude-1', title: 'A', status: 'active' }])
+  })
+
+  it('copies the description, the active line and blocked in fields mode', () => {
+    const records = [
+      { id: '1', subject: 'A', status: 'in_progress' as const, description: 'why', activeForm: 'Doing A' },
+      { id: '2', subject: 'B', status: 'pending' as const, blockedBy: ['1'] },
+    ]
+    const before = tree([
+      { id: 'claude-1', title: 'A', status: 'pending', description: '', note: '' },
+      { id: 'claude-2', title: 'B', status: 'pending' },
+    ])
+    expect(treePatches(records, before, 'fields')).toEqual([
+      { id: 'claude-1', description: 'why', status: 'active', note: 'Doing A · Claude Code: in progress' },
+      { id: 'claude-2', status: 'blocked', note: 'Claude Code: waiting for another task' },
+    ])
+  })
+
+  it('writes progress, weight and the result in metadata mode, and never shows an open task as finished', () => {
+    const before = tree([{ id: 'claude-1', title: 'A', status: 'active', done: [0, 1], timeShare: 1, note: '' }])
+    expect(treePatches([{ id: '1', subject: 'A', status: 'in_progress', progress: [3, 3], weight: 2 }], before, 'metadata')).toEqual([
+      { id: 'claude-1', done: [2, 3], weight: 2, note: 'Claude Code: 2 / 3 · Claude Code: weight 2' },
+    ])
+    const doneBefore = tree([{ id: 'claude-1', title: 'A', status: 'active', done: [2, 3], timeShare: 2, details: '' }])
+    expect(treePatches([{ id: '1', subject: 'A', status: 'completed', progress: [3, 3], weight: 2, result: 'Shipped.' }], doneBefore, 'metadata')).toEqual([
+      { id: 'claude-1', status: 'done', details: 'Shipped.', note: 'Claude Code: completed' },
+    ])
+  })
+
+  it('writes nothing when nothing changed in metadata mode', () => {
+    const before = tree([{ id: 'claude-1', title: 'A', status: 'active', description: '', done: [1, 3], timeShare: 1, note: '' }])
+    expect(treePatches([{ id: '1', subject: 'A', status: 'in_progress', progress: [1, 3], weight: 1 }], before, 'metadata')).toEqual([])
+  })
+})
+
+describe('treePatches refusals the Timeline would raise (review, 2026-12-10)', () => {
+  it('gives a new blocked task a reason', () => {
+    const patches = treePatches([
+      { id: '1', subject: 'A', status: 'pending' },
+      { id: '2', subject: 'B', status: 'pending', blockedBy: ['1'] },
+    ], undefined, 'fields')
+    expect(patches[1]).toEqual({ id: 'claude-2', title: 'B', status: 'blocked', note: 'Claude Code: waiting for another task' })
+  })
+
+  it('clips a long title and description to the Timeline limits', () => {
+    const [patch] = treePatches([{ id: '1', subject: 'x'.repeat(200), status: 'pending', description: 'y'.repeat(500) }], undefined, 'fields')
+    expect((patch!.title as string).length).toBe(120)
+    expect((patch!.description as string).length).toBe(320)
+    const [plain] = treePatches([{ id: '1', subject: 'x'.repeat(200), status: 'pending' }], undefined, 'status')
+    expect((plain!.title as string).length).toBe(120)
+  })
+
+  it('shows progress on a pending task as active, and sends no units for a blocked one', () => {
+    expect(treePatches([{ id: '1', subject: 'A', status: 'pending', progress: [2, 5] }], undefined, 'metadata'))
+      .toEqual([{ id: 'claude-1', title: 'A', status: 'active', done: [2, 5] }])
+    const blocked = treePatches([
+      { id: '1', subject: 'A', status: 'in_progress' },
+      { id: '2', subject: 'B', status: 'pending', blockedBy: ['1'], progress: [0, 3] },
+    ], undefined, 'metadata')
+    expect(blocked[1]).not.toHaveProperty('done')
+  })
+
+  it('keeps the old note in status mode when a task is renamed and changes status', () => {
+    const before = { tasks: [{ id: 'claude-1', title: 'Old', status: 'active' }] as never }
+    expect(treePatches([{ id: '1', subject: 'New', status: 'completed' }], before, 'status'))
+      .toEqual([{ id: 'claude-1', title: 'New', status: 'done', note: 'Claude Code: completed' }])
+  })
+})
+
+describe('treePatches with units Claude wrote itself (tool mode)', () => {
+  it('does not set a task with units back to pending', () => {
+    const before = { tasks: [{ id: 'claude-1', title: 'A', status: 'active', done: [1, 3] }] as never }
+    expect(treePatches([{ id: '1', subject: 'A', status: 'pending' }], before, 'tool')).toEqual([])
+  })
+})

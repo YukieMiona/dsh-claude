@@ -10,12 +10,11 @@ import type { ClaudeCodeSettingsKey } from './locales.ts'
 import * as styles from './styles.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
-import { SessionNoticesCard } from './push-devices.tsx'
-import { DshSettingRow, DshSettingsGroup, SettingsPreview, type DshRowCopy } from './SettingsDsh.tsx'
-import {
-  FREQUENCY_GROUPS, FUNCTION_GROUPS, SETTINGS_PREVIEW_STORAGE_KEY, SETTINGS_UI_STORAGE_KEY, SETTINGS_UI_VALUES,
-  browserLayoutStorage, groupSettings, isSettingsUi, readSettingsPreview, readSettingsUi, writeLayoutChoice, type SettingsUi,
-} from './settings-layout.ts'
+import { SETTING_COPY, SETTING_OPTION_COPY } from './settings-copy.ts'
+import { CleanChoice, CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanRow, CleanValueRow } from './SettingsClean.tsx'
+import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup } from './settings-manifest.ts'
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SETTINGS_UI_STORAGE_KEY, SETTINGS_UI_VALUES, browserLayoutStorage, isSettingsUi, readSettingsUi, writeLayoutChoice, type SettingsUi } from './settings-layout.ts'
 
 interface DoctorReport {
   executable: { status: 'found' | 'missing'; path?: string; searched: readonly string[] }
@@ -266,7 +265,7 @@ export function GlobalSettingSelect({ setting, disabled, onChange, labelFor = op
 
 /** Fixed windows carry a translated label; server-named model buckets (e.g.
  *  'Fable') arrive with their own `label` and are shown verbatim. */
-const TRANSLATED_WINDOWS = new Set(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'])
+export const TRANSLATED_WINDOWS = new Set(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'])
 
 /** The prose mode a settings payload carries, or the default when it carries
  *  none — an older Host, or a response this Client does not fully understand,
@@ -292,53 +291,8 @@ export function visibleGlobalSettings(settings: readonly GlobalSettingView[]): r
   return selector === undefined || selector.value !== 'native' ? withProse : withProse.filter(setting => setting.key !== 'permissionMode')
 }
 
-/** Per-setting label and the effect note that used to sit as a standalone
- *  paragraph under the card; it now hangs off the label as a hover hint. */
-export const SETTING_COPY: Readonly<Record<string, { label: ClaudeCodeSettingsKey; hint: ClaudeCodeSettingsKey }>> = {
-  outputStyle: { label: 'outputStyle', hint: 'globalSettingsNewSession' },
-  permissionSelector: { label: 'permissionSelector', hint: 'permissionSelectorEffect' },
-  permissionMode: { label: 'defaultPermissionMode', hint: 'defaultPermissionModeEffect' },
-  renderer: { label: 'renderer', hint: 'rendererEffect' },
-  prose: { label: 'prose', hint: 'proseEffect' },
-  linkedRepositories: { label: 'linkedRepositories', hint: 'linkedRepositoriesEffect' },
-  turnDuration: { label: 'turnDurationSetting', hint: 'turnDurationEffect' },
-  workingDock: { label: 'workingDockSetting', hint: 'workingDockEffect' },
-  worktreeBranchPrefix: { label: 'worktreeBranchPrefix', hint: 'worktreeBranchPrefixEffect' },
-  maxProcesses: { label: 'maxProcessesSetting', hint: 'maxProcessesEffect' },
-  idleTimeoutMinutes: { label: 'idleTimeoutSetting', hint: 'idleTimeoutEffect' },
-}
 
-/** Labels of the rows that only the layout picker shows. */
-const LAYOUT_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>> = {
-  settingsUi: 'settingsUi',
-  settingsPreview: 'settingsPreview',
-}
-
-/** Translated display text for the option vocabularies this plugin owns,
- *  keyed `<setting>:<option>`. Options discovered on the machine (output style
- *  names) carry no entry and keep the label the route reported. */
-export const SETTING_OPTION_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>> = {
-  'permissionSelector:plugin': 'permissionSelectorPlugin',
-  'permissionSelector:native': 'permissionSelectorNative',
-  'permissionMode:plan': 'permissionModePlan',
-  'permissionMode:default': 'permissionModeDefault',
-  'permissionMode:acceptEdits': 'permissionModeAcceptEdits',
-  'permissionMode:dontAsk': 'permissionModeDontAsk',
-  'permissionMode:auto': 'permissionModeAuto',
-  'permissionMode:bypassPermissions': 'permissionModeBypass',
-  'renderer:plugin': 'rendererPlugin',
-  'renderer:native': 'rendererNative',
-  'prose:plain': 'prosePlain',
-  'prose:enhanced': 'proseEnhanced',
-  'linkedRepositories:auto': 'linkedRepositoriesAuto',
-  'turnDuration:shown': 'displayShown',
-  'turnDuration:hidden': 'displayHidden',
-  'workingDock:shown': 'displayShown',
-  'workingDock:hidden': 'displayHidden',
-  'linkedRepositories:hidden': 'linkedRepositoriesHidden',
-  'linkedRepositories:off': 'linkedRepositoriesOff',
-  'linkedRepositories:expanded': 'linkedRepositoriesExpanded',
-}
+export { SETTING_COPY, SETTING_OPTION_COPY }
 
 export function settingOptionLabel(
   settingKey: string,
@@ -411,25 +365,25 @@ export function PlanUsageMeter({ window: usageWindow, t, now }: {
  * The detail stays the failing route's own sentence, exactly as before; this
  * branch fixes a fault and ships no new user-facing copy.
  */
-interface CardFailure {
+export interface CardFailure {
   detail: string
   starved: boolean
 }
 
-function cardFailure(cause: unknown): CardFailure {
+export function cardFailure(cause: unknown): CardFailure {
   return {
     detail: cause instanceof Error ? cause.message : String(cause),
     starved: cause instanceof PluginRequestError && cause.reason === 'starved',
   }
 }
 
-function FailureNotice({ label, failure }: { label: string; failure: CardFailure }) {
+export function FailureNotice({ label, failure }: { label: string; failure: CardFailure }) {
   return (
     <p
       role="alert"
       style={{
         ...styles.notice,
-        color: failure.starved ? 'var(--dsw-alias-state-warning-primary, #d69e2e)' : 'var(--dsw-alias-state-error-primary)',
+        color: failure.starved ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-state-error-primary)',
       }}
     >{label}: {failure.detail}</p>
   )
@@ -446,10 +400,13 @@ export async function loadPlanUsage(refresh: boolean): Promise<PlanUsageReport> 
   return payload
 }
 
-export function PlanUsageCard({ t, load }: {
-  t: ClaudeCodeSettingsInjected['t']
-  load: (refresh: boolean) => Promise<PlanUsageReport>
-}) {
+/** The plan usage report, loaded once and on demand; shared by both page layouts. */
+export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport>): {
+  report: PlanUsageReport | undefined
+  busy: boolean
+  error: CardFailure | undefined
+  request: (refresh: boolean) => Promise<void>
+} {
   const [report, setReport] = useState<PlanUsageReport>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CardFailure>()
@@ -467,6 +424,14 @@ export function PlanUsageCard({ t, load }: {
   }, [load])
 
   useEffect(() => { void request(false) }, [request])
+  return { report, busy, error, request }
+}
+
+export function PlanUsageCard({ t, load }: {
+  t: ClaudeCodeSettingsInjected['t']
+  load: (refresh: boolean) => Promise<PlanUsageReport>
+}) {
+  const { report, busy, error, request } = usePlanUsage(load)
 
   // Countdowns are read at render time; the report's own timestamp is enough
   // of a clock because a stale reading is labelled with its own age.
@@ -527,7 +492,6 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
   const [jiraEmail, setJiraEmail] = useState('')
   const [jiraToken, setJiraToken] = useState('')
   const [ui, setUi] = useState<SettingsUi>(() => readSettingsUi(browserLayoutStorage()))
-  const [preview, setPreview] = useState(() => readSettingsPreview(browserLayoutStorage()))
   useEffect(() => {
     const controller = new AbortController()
     void loadJiraStatus(controller.signal).then(setJiraStatus, (reason: unknown) => {
@@ -787,97 +751,166 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
   )
 
   const changeSetting = (key: string, nextValue: string): void => { void requestGlobalSettings({ [key]: nextValue }) }
-  const dshCopy: DshRowCopy = {
-    label: key => {
-      const copy = SETTING_COPY[key]
-      if (copy !== undefined) return t(copy.label)
-      const layout = LAYOUT_COPY[key]
-      return layout === undefined ? key : t(layout)
-    },
-    hint: key => {
-      const copy = SETTING_COPY[key]
-      return copy === undefined ? undefined : t(copy.hint)
-    },
-    option: (setting, optionValue) => {
-      const option = setting.kind === 'select' ? setting.options.find(entry => entry.value === optionValue) : undefined
-      return option === undefined ? optionValue : settingOptionLabel(setting.key, option, t)
-    },
-  }
-  const dshRows = (list: readonly GlobalSettingView[]) => list.map(setting => (
-    <DshSettingRow key={setting.key} setting={setting} disabled={globalSettingsBusy} copy={dshCopy} onChange={nextValue => { changeSetting(setting.key, nextValue) }} />
-  ))
-  const settingsFailure = globalSettingsError === undefined ? null : <FailureNotice label={t('globalSettingsError')} failure={globalSettingsError} />
-  const visible = globalSettings === undefined ? undefined : visibleGlobalSettings(globalSettings.settings)
-  const loading = <p style={styles.notice}>{t('globalSettingsLoading')}</p>
-  const dshSettingsCard = (
-    <DshSettingsGroup title={t('globalSettings')}>
-      {visible === undefined ? loading : dshRows(visible)}
-      {settingsFailure}
-    </DshSettingsGroup>
-  )
-  const groupedSettings = visible === undefined ? loading : (
-    <>
-      {groupSettings(visible, ui === 'frequency' ? FREQUENCY_GROUPS : FUNCTION_GROUPS).map(({ group, settings: members }) => (
-        <DshSettingsGroup key={group.id} title={t(group.title)} folded={group.folded === true}>
-          {dshRows(members)}
-          {preview && group.preview === true ? <SettingsPreview t={t} /> : null}
-        </DshSettingsGroup>
-      ))}
-      {settingsFailure}
-    </>
-  )
-  // The layout picker is the rollback: every layout shows it, last on the page.
+  // The rollback: both layouts end with this row until the new one is accepted.
   const chooseUi = (nextValue: string): void => {
     if (!isSettingsUi(nextValue)) return
     setUi(nextValue)
     writeLayoutChoice(browserLayoutStorage(), SETTINGS_UI_STORAGE_KEY, nextValue)
   }
-  const choosePreview = (nextValue: string): void => {
-    setPreview(nextValue === 'on')
-    writeLayoutChoice(browserLayoutStorage(), SETTINGS_PREVIEW_STORAGE_KEY, nextValue)
-  }
   const layoutPicker = (
-    <DshSettingsGroup title={t('settingsUi')}>
-      <DshSettingRow
-        setting={{ key: 'settingsUi', kind: 'select', value: ui, effect: 'immediate', options: SETTINGS_UI_VALUES.map(option => ({ value: option, label: t(`settingsUi_${option}`), source: 'built-in' as const })) }}
-        disabled={false}
-        copy={dshCopy}
-        onChange={chooseUi}
-      />
-      {ui === 'function' || ui === 'frequency' ? (
-        <DshSettingRow
-          setting={{ key: 'settingsPreview', kind: 'select', value: preview ? 'on' : 'off', effect: 'immediate', options: [{ value: 'on', label: 'on', source: 'built-in' }, { value: 'off', label: 'off', source: 'built-in' }] }}
-          disabled={false}
-          copy={dshCopy}
-          onChange={choosePreview}
+    <CleanPage title="" bare>
+      <CleanGroup label={t('settingsUiGroup')}>
+        <CleanRow
+          title={t('settingsUi')}
+          control={<CleanChoice value={ui} options={SETTINGS_UI_VALUES.map(option => ({ value: option, label: t(`settingsUi_${option}`) }))} label={t('settingsUi')} onChange={chooseUi} />}
+          controlKind="segmented"
         />
-      ) : null}
-    </DshSettingsGroup>
+      </CleanGroup>
+    </CleanPage>
   )
-  const noticesCard = <SessionNoticesCard t={t} />
+  // The clean layout (skill dsh-plugin-ui): settings first, from the row
+  // declaration; read-only status after them. Every setting is shown: a row
+  // its parent disables stays, greyed, with a note (ADR U4).
+  const cleanBlock = (() => {
+    if (ui !== 'clean') return null
+    const settingByKey = new Map((globalSettings?.settings ?? []).map(setting => [setting.key, setting]))
+    const groupRows = (group: RowGroup) => SETTING_ROWS.filter(spec => spec.group === group).map(spec => {
+      const setting = settingByKey.get(spec.key)
+      if (setting === undefined) return null
+      const parent = spec.parent === undefined ? undefined : settingByKey.get(spec.parent)
+      const blocked = spec.disabledWhen !== undefined && parent !== undefined && spec.disabledWhen.values.includes(parent.value)
+      const title = t(spec.title)
+      const optionLabel = (optionValue: string): string => {
+        const short = spec.optionLabels?.[optionValue]
+        if (short !== undefined) return t(short)
+        const option = setting.kind === 'select' ? setting.options.find(entry => entry.value === optionValue) : undefined
+        return option === undefined ? optionValue : settingOptionLabel(setting.key, option, t)
+      }
+      return (
+        <CleanRow
+          key={spec.key}
+          rowKey={spec.key}
+          title={title}
+          description={spec.description === null ? undefined : t(spec.description)}
+          note={blocked && spec.disabledWhen !== undefined ? t(spec.disabledWhen.note) : undefined}
+          sub={spec.parent !== undefined}
+          disabled={blocked}
+          controlKind={spec.control}
+          control={(
+            <CleanControl
+              spec={spec}
+              setting={setting}
+              label={title}
+              disabled={blocked || globalSettingsBusy}
+              optionLabel={optionLabel}
+              onChange={nextValue => { changeSetting(spec.key, nextValue) }}
+            />
+          )}
+        />
+      )
+    })
+    const jiraConnectedNow = jiraStatus?.connected === true
+    return (
+      <CleanPage title={t('title')}>
+        {globalSettings === undefined
+          ? <CleanGroup label={t('groupSession')}><CleanRow title={t('globalSettingsLoading')} /></CleanGroup>
+          : (['session', 'display', 'processes'] as const).map(group => (
+              <CleanGroup key={group} label={t(ROW_GROUP_TITLES[group])}>{groupRows(group)}</CleanGroup>
+            ))}
+        {globalSettingsError === undefined ? null : <CleanFailure text={`${t('globalSettingsError')}: ${globalSettingsError.detail}`} />}
+
+        <CleanGroup
+          label={t('jiraTitle')}
+          aside={jiraConnectedNow ? <Button size="sm" variant="outline" disabled={jiraBusy} onClick={() => { void disconnectJiraNow() }}>{t('jiraDisconnect')}</Button> : undefined}
+        >
+          {jiraStatus === undefined && jiraError === undefined ? <CleanRow title={t('jiraLoading')} /> : null}
+          {jiraConnectedNow
+            ? <CleanValueRow label={t('jiraConnected')} value={`${jiraStatus.siteUrl} · ${jiraStatus.displayName ?? jiraStatus.email}`} />
+            : jiraStatus === undefined ? null : <>
+              <CleanRow title={t('jiraSite')} control={<Input className="dsh-claude-clean-input" type="url" aria-label={t('jiraSite')} value={jiraSite} placeholder={t('jiraSitePlaceholder')} disabled={jiraBusy} onChange={event => { setJiraSite(event.currentTarget.value) }} />} />
+              <CleanRow title={t('jiraEmail')} control={<Input className="dsh-claude-clean-input" type="email" aria-label={t('jiraEmail')} value={jiraEmail} disabled={jiraBusy} onChange={event => { setJiraEmail(event.currentTarget.value) }} />} />
+              <CleanRow title={t('jiraToken')} control={<Input className="dsh-claude-clean-input" type="password" autoComplete="off" aria-label={t('jiraToken')} value={jiraToken} disabled={jiraBusy} onChange={event => { setJiraToken(event.currentTarget.value) }} />} />
+              <CleanRow
+                title={t('jiraTokenHelp')}
+                control={<>
+                  <Button size="sm" variant="ghost" onClick={() => { window.open('https://id.atlassian.com/manage-profile/security/api-tokens', '_blank', 'noopener,noreferrer') }}>{t('jiraTokenOpen')}</Button>
+                  <Button size="sm" variant="primary" disabled={jiraBusy || jiraSite.trim() === '' || jiraEmail.trim() === '' || jiraToken.trim() === ''} onClick={() => { void connectJiraNow() }}>{jiraBusy ? t('jiraConnecting') : t('jiraConnect')}</Button>
+                </>}
+              />
+            </>}
+          {jiraError === undefined ? null : <CleanFailure text={`${t('jiraError')}: ${jiraError.detail}`} />}
+        </CleanGroup>
+
+        <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
+          {rows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : rows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
+          {error === undefined ? null : <CleanFailure text={`${t('error')}: ${error.detail}`} />}
+        </CleanGroup>
+
+        <CleanUsageGroup t={t} />
+
+        <CleanGroup
+          label={t('pluginUpdate')}
+          aside={<>
+            <Button size="sm" variant="outline" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('check') }}>{updateBusy === 'check' ? t('checkingUpdates') : t('checkUpdates')}</Button>
+            {updateStatus?.canUpdate === true ? <Button size="sm" variant="primary" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('update') }}>{updateBusy === 'update' ? t('updatingPlugin') : t('updatePlugin')}</Button> : null}
+          </>}
+        >
+          {updateStatus === undefined ? <CleanRow title={t('updateNotChecked')} /> : <>
+            <CleanValueRow label={t('installedVersion')} value={updateStatus.currentVersion} />
+            <CleanValueRow label={t('installSource')} value={t(`updateSource_${updateStatus.source}`)} />
+            <CleanValueRow label={t('updateStatus')} value={t(`updateState_${updateStatus.state}`)} />
+            {updateStatus.latestVersion === undefined ? null : <CleanValueRow label={t('latestVersion')} value={updateStatus.latestVersion} />}
+          </>}
+          {updateStatus?.message === undefined ? null : <CleanRow title={updateStatus.message} />}
+          {updateStatus?.restartRequired !== true ? null : <CleanRow title={t('restartRequired')} />}
+          {updateError === undefined ? null : <CleanFailure text={`${t('updateError')}: ${updateError.detail}`} />}
+        </CleanGroup>
+
+        <CleanFootnote>{t('securityBody')}</CleanFootnote>
+      </CleanPage>
+    )
+  })()
+
   const usageCard = <PlanUsageCard t={t} load={loadPlanUsage} />
+
+  if (cleanBlock !== null) return <div data-settings-ui={ui}>{cleanBlock}{layoutPicker}</div>
 
   return (
     <div style={styles.settingsPage} data-settings-ui={ui}>
       {heroBlock}
-      {ui === 'classic' || ui === 'dsh' ? <>
-        {diagnosticsCard}
-        {usageCard}
-        {ui === 'classic' ? classicSettingsCard : dshSettingsCard}
-        {jiraCard}
-        {noticesCard}
-        {updateCard}
-        {securityCard}
-      </> : <>
-        {groupedSettings}
-        {jiraCard}
-        {noticesCard}
-        {diagnosticsCard}
-        {usageCard}
-        {updateCard}
-        {securityCard}
-      </>}
+      {diagnosticsCard}
+      {usageCard}
+      {classicSettingsCard}
+      {jiraCard}
+      {updateCard}
+      {securityCard}
       {layoutPicker}
     </div>
+  )
+}
+
+/** Plan usage in the clean layout: one row per window, refresh in the group label. */
+function CleanUsageGroup({ t }: { t: ClaudeCodeSettingsInjected['t'] }) {
+  const { report, busy, error, request } = usePlanUsage(loadPlanUsage)
+  const now = Date.now()
+  return (
+    <CleanGroup label={t('planUsage')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}>
+      {report === undefined
+        ? <CleanRow title={busy ? t('planUsageLoading') : t('planUsageNever')} />
+        : report.windows.length === 0
+          ? <CleanRow title={report.fetchedAt === 0 ? t('planUsageNever') : t('planUsageUnavailable')} />
+          : <>
+            {report.subscription === undefined ? null : <CleanValueRow label={t('planUsageSubscription')} value={report.subscription} />}
+            {report.windows.map(usageWindow => {
+              const resetsIn = usageWindow.resetsAt === undefined ? undefined : Date.parse(usageWindow.resetsAt)
+              const used = usageWindow.utilization
+              const text = (used === undefined ? '—' : t('planUsageUsed', { percent: Math.round(used) }))
+                + (resetsIn === undefined || !Number.isFinite(resetsIn) ? '' : ` · ${t('planUsageResets', { age: durationLabel(resetsIn - now) })}`)
+              const label = usageWindow.label ?? (TRANSLATED_WINDOWS.has(usageWindow.id) ? t(`planWindow_${usageWindow.id}` as ClaudeCodeSettingsKey) : usageWindow.id)
+              return <CleanValueRow key={usageWindow.id} label={label} value={<CleanMeter used={used} text={text} />} />
+            })}
+          </>}
+      {error === undefined ? null : <CleanFailure text={`${t('planUsageError')}: ${error.detail}`} />}
+    </CleanGroup>
   )
 }

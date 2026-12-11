@@ -47,22 +47,32 @@ declare const en: {
   readonly error: "Doctor failed";
   readonly security: "Permission boundary";
   readonly securityBody: "Claude tool permissions are decided through the DSH approval UI. This version does not claim kernel-level write isolation for ~/.claude or paths outside the workspace.";
+  readonly rowOutputStyleDesc: "How Claude words its replies. New sessions only.";
+  readonly rowPermissionSelectorDesc: "Which permission picker the composer shows.";
+  readonly rowPermissionModeDesc: "The permission mode a new session starts in.";
+  readonly rowPermissionModeNote: "With the DSH native picker the sandbox decides; switch to Plugin to choose.";
+  readonly rowRendererDesc: "Who draws each turn. From the next turn.";
+  readonly rowProseDesc: "Colours headings, bold text, code and links in replies.";
+  readonly rowLinkedRepositoriesDesc: "The checkout and changes line above the composer.";
+  readonly rowTurnDurationDesc: "The “✻ Took” line under each finished turn.";
+  readonly rowWorkingDockDesc: "The current step above the composer while you scroll up during a turn.";
+  readonly rowWorktreeBranchPrefixDesc: "The start of each auto-created worktree branch name.";
+  readonly rowMaxProcessesDesc: "Claude processes that run at once; new sessions wait when all are busy.";
+  readonly rowIdleTimeoutDesc: "Idle time before a process closes. New sessions only.";
+  readonly optionPlugin: "Plugin";
+  readonly optionDshNative: "DSH native";
+  readonly optionLinkedAuto: "One line";
+  readonly optionLinkedHidden: "Compact";
+  readonly optionLinkedExpanded: "Open";
+  readonly optionLinkedOff: "Hidden";
   readonly groupSession: "Sessions";
   readonly groupDisplay: "Display";
   readonly groupProcesses: "Processes";
-  readonly groupEveryday: "Everyday";
-  readonly groupAdvanced: "Advanced";
-  readonly groupStatus: "Status";
-  readonly settingsUi: "Settings layout (trial)";
+  readonly settingsUi: "Settings layout";
+  readonly settingsUiGroup: "Trial";
   readonly settingsUi_classic: "Classic";
-  readonly settingsUi_dsh: "DSH controls";
-  readonly settingsUi_function: "By function";
-  readonly settingsUi_frequency: "Everyday and advanced";
-  readonly settingsPreview: "Live preview";
-  readonly previewTurnDuration: "Took 12s";
-  readonly previewWorkingDock: "Running · 2 tools";
-  readonly previewProse: "Change";
-  readonly previewProseLink: "view";
+  readonly settingsUi_clean: "New";
+  readonly jiraTokenOpen: "Open";
   readonly globalSettings: "Claude Code settings";
   readonly globalSettingsBody: "Modify supported Claude Code and plugin settings while preserving every other field.";
   readonly globalSettingsLoading: "Loading global settings…";
@@ -561,25 +571,6 @@ declare const en: {
   readonly durationHours: "{h}h {m}m";
   readonly closingStopped: "Stopped after {duration}";
   readonly closingFailed: "Failed after {duration}";
-  readonly noticesTitle: "Notices";
-  readonly noticesDesktop: "Desktop notices";
-  readonly noticesOn: "On";
-  readonly noticesOff: "Off";
-  readonly noticesBlocked: "This browser blocks notices";
-  readonly noticesUntitled: "Untitled session";
-  readonly noticeFinished: "Finished";
-  readonly noticeFailed: "Failed";
-  readonly noticePermission: "Waiting for your approval";
-  readonly noticeQuestion: "Waiting for your answer";
-  readonly pushDevices: "Push devices";
-  readonly pushNoDevices: "None";
-  readonly pushRemove: "Remove";
-  readonly pushDelay: "Push delay";
-  readonly pushDelayNone: "At once";
-  readonly pushDelaySeconds: "{s}s";
-  readonly pushDelayMinutes: "{m} min";
-  readonly pushTest: "Send test";
-  readonly pushSubscribe: "Add this browser";
 };
 type ClaudeCodeSettingsKey = keyof typeof en;
 //#endregion
@@ -598,10 +589,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 declare const name = "dsh-claude-client";
-/** How long a `?dshc-open` request waits for the session list to be ready. */
-declare const OPEN_REQUEST_WAIT_MS = 120000;
 declare const inject: string[];
 declare function apply(ctx: Context): void;
 //#endregion
-export { OPEN_REQUEST_WAIT_MS, apply, inject, name };
+export { apply, inject, name };
 //# sourceMappingURL=client.d.ts.map

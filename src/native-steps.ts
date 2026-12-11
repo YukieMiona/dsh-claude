@@ -309,7 +309,7 @@ export type ProxyResultSource = (sessionId: string, toolUseId: string, signal: A
  *  Claude's own result; an error result throws, so the Host marks the call
  *  failed. They ask for no approval: Claude Code already decided it. */
 export function proxyToolDefinitions(source: ProxyResultSource): ProxyToolDefinition[] {
-  const names = [...new Set([...NATIVE_STEP_TOOLS].map(hostToolName))]
+  const names = [...new Set([...NATIVE_STEP_TOOLS].map(name => hostToolName(name)))]
   return names.map(name => ({
     name,
     description: PROXY_TOOL_DESCRIPTION,

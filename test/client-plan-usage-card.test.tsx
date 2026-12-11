@@ -51,9 +51,9 @@ describe('PlanUsageMeter', () => {
   it('escalates the tone as a window fills', () => {
     const quiet = render({ id: 'five_hour', utilization: 50 })
     expect(quiet).toContain('--dsw-static-blue-450')
-    expect(quiet).not.toContain('state-warning')
+    expect(quiet).not.toContain('state-warn-primary')
     expect(quiet).not.toContain('state-error')
-    expect(render({ id: 'five_hour', utilization: 80 })).toContain('state-warning')
+    expect(render({ id: 'five_hour', utilization: 80 })).toContain('state-warn-primary')
     const critical = render({ id: 'seven_day', utilization: 95 })
     expect(critical).toContain('state-error')
     expect(critical).not.toContain('--dsw-static-blue-450')
