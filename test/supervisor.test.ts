@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { timelineProgressMode } from '../src/experiments.ts'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -36,6 +37,7 @@ import {
   MAX_STEERED_PROMPTS_PER_TURN,
   PLAN_MODE_HANDOFF_PROMPT,
   SYSTEM_PROMPT_APPEND,
+  systemPromptAppend,
   claudePermissionMode,
   type ClaudeQueryFactory,
   type ClaudeTurnStreamEvent,
@@ -456,10 +458,12 @@ describe('Claude supervisor', () => {
     expect(transport.queries[0]?.options.systemPrompt).toEqual({
       type: 'preset',
       preset: 'claude_code',
-      append: SYSTEM_PROMPT_APPEND,
+      append: systemPromptAppend(timelineProgressMode()),
     })
     expect(SYSTEM_PROMPT_APPEND).toContain(PLAN_MODE_HANDOFF_PROMPT)
     expect(SYSTEM_PROMPT_APPEND).toContain('[name](<path>)')
+    expect(systemPromptAppend('metadata')).toContain('metadata.progress')
+    expect(systemPromptAppend('status')).toBe(SYSTEM_PROMPT_APPEND)
     transport.queries[0]!.push(init())
     await catalog
     await runtime.dispose()

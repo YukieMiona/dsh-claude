@@ -69,6 +69,7 @@ declare const en: {
   readonly groupDisplay: "Display";
   readonly groupProcesses: "Processes";
   readonly settingsUi: "Settings layout";
+  readonly planUsageOther: "Other usage";
   readonly settingsUiGroup: "Trial";
   readonly settingsUi_classic: "Classic";
   readonly settingsUi_clean: "New";
