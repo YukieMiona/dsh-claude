@@ -67,3 +67,13 @@ describe('PlanUsageMeter', () => {
     expect(markup).not.toContain('Resets in')
   })
 })
+
+describe('isClaudeWindow', () => {
+  it('keeps Claude windows on top and moves other gateway providers down', async () => {
+    const { isClaudeWindow } = await import('../src/client/ClaudeCodeSettings.tsx')
+    expect(isClaudeWindow({ id: 'five_hour' })).toBe(true)
+    expect(isClaudeWindow({ id: 'model:Fable', label: 'Fable' })).toBe(true)
+    expect(isClaudeWindow({ id: 'magpie:claude:7 days · Fable', label: 'Fable' })).toBe(true)
+    expect(isClaudeWindow({ id: 'magpie:opencode-go:5 hours', label: 'OpenCode Go · 5 hours' })).toBe(false)
+  })
+})

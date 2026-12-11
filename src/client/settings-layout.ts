@@ -1,14 +1,14 @@
 /**
- * Which settings layout this browser shows (2026-12-10). `classic` is the
- * page as it was and stays the default until the owner accepts `clean`, the
- * page built to the dsh-plugin-ui standard (SettingsClean.tsx). Each browser
- * keeps its own choice in localStorage; the picker at the end of the page
- * switches between the two, which is the rollback.
+ * Which settings layout this browser shows. `clean`, built to the
+ * dsh-plugin-ui standard (SettingsClean.tsx), is the default since the owner
+ * accepted it (2026-12-10). `classic` is the page before it, kept one more
+ * round as the rollback; each browser keeps its own choice in localStorage
+ * and the picker at the end of the page switches between the two.
  */
 
 export const SETTINGS_UI_VALUES = ['classic', 'clean'] as const
 export type SettingsUi = typeof SETTINGS_UI_VALUES[number]
-export const DEFAULT_SETTINGS_UI: SettingsUi = 'classic'
+export const DEFAULT_SETTINGS_UI: SettingsUi = 'clean'
 export const SETTINGS_UI_STORAGE_KEY = 'dsh-claude:settings-ui'
 
 export interface LayoutStorage {

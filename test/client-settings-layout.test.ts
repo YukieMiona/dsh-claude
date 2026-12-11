@@ -12,19 +12,19 @@ const throwing: LayoutStorage = {
 }
 
 describe('settings layout choice', () => {
-  it('defaults to classic when nothing, garbage, a removed prototype or a failing storage is there', () => {
-    expect(DEFAULT_SETTINGS_UI).toBe('classic')
-    expect(readSettingsUi(undefined)).toBe('classic')
-    expect(readSettingsUi(memory())).toBe('classic')
-    expect(readSettingsUi(memory({ [SETTINGS_UI_STORAGE_KEY]: 'fancy' }))).toBe('classic')
-    expect(readSettingsUi(memory({ [SETTINGS_UI_STORAGE_KEY]: 'frequency' }))).toBe('classic')
-    expect(readSettingsUi(throwing)).toBe('classic')
+  it('defaults to clean when nothing, garbage, a removed prototype or a failing storage is there', () => {
+    expect(DEFAULT_SETTINGS_UI).toBe('clean')
+    expect(readSettingsUi(undefined)).toBe('clean')
+    expect(readSettingsUi(memory())).toBe('clean')
+    expect(readSettingsUi(memory({ [SETTINGS_UI_STORAGE_KEY]: 'fancy' }))).toBe('clean')
+    expect(readSettingsUi(memory({ [SETTINGS_UI_STORAGE_KEY]: 'frequency' }))).toBe('clean')
+    expect(readSettingsUi(throwing)).toBe('clean')
   })
 
-  it('reads and writes the clean layout, and survives a storage that refuses', () => {
+  it('reads and writes the classic rollback, and survives a storage that refuses', () => {
     const storage = memory()
-    writeLayoutChoice(storage, SETTINGS_UI_STORAGE_KEY, 'clean')
-    expect(readSettingsUi(storage)).toBe('clean')
-    expect(() => { writeLayoutChoice(throwing, SETTINGS_UI_STORAGE_KEY, 'clean') }).not.toThrow()
+    writeLayoutChoice(storage, SETTINGS_UI_STORAGE_KEY, 'classic')
+    expect(readSettingsUi(storage)).toBe('classic')
+    expect(() => { writeLayoutChoice(throwing, SETTINGS_UI_STORAGE_KEY, 'classic') }).not.toThrow()
   })
 })

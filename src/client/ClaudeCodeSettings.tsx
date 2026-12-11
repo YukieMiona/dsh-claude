@@ -401,7 +401,7 @@ export async function loadPlanUsage(refresh: boolean): Promise<PlanUsageReport> 
 }
 
 /** The plan usage report, loaded once and on demand; shared by both page layouts. */
-export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport>): {
+export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport>, enabled = true): {
   report: PlanUsageReport | undefined
   busy: boolean
   error: CardFailure | undefined
@@ -423,7 +423,7 @@ export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport
     }
   }, [load])
 
-  useEffect(() => { void request(false) }, [request])
+  useEffect(() => { if (enabled) void request(false) }, [request, enabled])
   return { report, busy, error, request }
 }
 
@@ -492,6 +492,8 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
   const [jiraEmail, setJiraEmail] = useState('')
   const [jiraToken, setJiraToken] = useState('')
   const [ui, setUi] = useState<SettingsUi>(() => readSettingsUi(browserLayoutStorage()))
+  // One usage read serves both usage groups of the clean page; the classic card reads its own.
+  const usage = usePlanUsage(loadPlanUsage, ui === 'clean')
   useEffect(() => {
     const controller = new AbortController()
     void loadJiraStatus(controller.signal).then(setJiraStatus, (reason: unknown) => {
@@ -812,6 +814,7 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
     const jiraConnectedNow = jiraStatus?.connected === true
     return (
       <CleanPage title={t('title')}>
+        <CleanUsageGroup t={t} usage={usage} part="claude" account={report === undefined ? undefined : value(report.authentication.status, [report.authentication.method, report.authentication.subscription].filter(Boolean).join(' · ') || report.authentication.message)} />
         {globalSettings === undefined
           ? <CleanGroup label={t('groupSession')}><CleanRow title={t('globalSettingsLoading')} /></CleanGroup>
           : (['session', 'display', 'processes'] as const).map(group => (
@@ -842,11 +845,12 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
         </CleanGroup>
 
         <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
-          {rows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : rows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
+          {/* The sign-in state is the first row of the usage group at the top. */}
+          {rows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : rows.filter(([label]) => label !== t('authentication')).map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
           {error === undefined ? null : <CleanFailure text={`${t('error')}: ${error.detail}`} />}
         </CleanGroup>
 
-        <CleanUsageGroup t={t} />
+        <CleanUsageGroup t={t} usage={usage} part="other" account={undefined} />
 
         <CleanGroup
           label={t('pluginUpdate')}
@@ -889,27 +893,43 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
   )
 }
 
-/** Plan usage in the clean layout: one row per window, refresh in the group label. */
-function CleanUsageGroup({ t }: { t: ClaudeCodeSettingsInjected['t'] }) {
-  const { report, busy, error, request } = usePlanUsage(loadPlanUsage)
+/** Claude's own usage windows. The gateway names other providers' windows
+ *  `magpie:<provider>:<window>` (magpie.ts); Claude's model buckets there are
+ *  `magpie:claude:…`, and the direct read uses fixed ids or `model:<name>`. */
+export function isClaudeWindow(usageWindow: PlanUsageWindow): boolean {
+  return !usageWindow.id.startsWith('magpie:') || usageWindow.id.startsWith('magpie:claude:')
+}
+
+/** Plan usage on the clean page. `claude`: first on the page, the sign-in
+ *  state and Claude's own windows, refresh in the label. `other`: the
+ *  gateway's windows, after the settings; nothing when there are none. */
+function CleanUsageGroup({ t, usage, part, account }: {
+  t: ClaudeCodeSettingsInjected['t']
+  usage: ReturnType<typeof usePlanUsage>
+  part: 'claude' | 'other'
+  account: string | undefined
+}) {
+  const { report, busy, error, request } = usage
   const now = Date.now()
+  const windows = (report?.windows ?? []).filter(usageWindow => isClaudeWindow(usageWindow) === (part === 'claude'))
+  if (part === 'other' && windows.length === 0) return null
+  const rows = windows.map(usageWindow => {
+    const resetsIn = usageWindow.resetsAt === undefined ? undefined : Date.parse(usageWindow.resetsAt)
+    const used = usageWindow.utilization
+    const text = (used === undefined ? '—' : t('planUsageUsed', { percent: Math.round(used) }))
+      + (resetsIn === undefined || !Number.isFinite(resetsIn) ? '' : ` · ${t('planUsageResets', { age: durationLabel(resetsIn - now) })}`)
+    const label = usageWindow.label ?? (TRANSLATED_WINDOWS.has(usageWindow.id) ? t(`planWindow_${usageWindow.id}` as ClaudeCodeSettingsKey) : usageWindow.id)
+    return <CleanValueRow key={usageWindow.id} label={label} value={<CleanMeter used={used} text={text} />} />
+  })
+  if (part === 'other') return <CleanGroup label={t('planUsageOther')}>{rows}</CleanGroup>
   return (
     <CleanGroup label={t('planUsage')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}>
+      {account === undefined ? null : <CleanValueRow label={t('authentication')} value={account} />}
       {report === undefined
         ? <CleanRow title={busy ? t('planUsageLoading') : t('planUsageNever')} />
-        : report.windows.length === 0
+        : windows.length === 0
           ? <CleanRow title={report.fetchedAt === 0 ? t('planUsageNever') : t('planUsageUnavailable')} />
-          : <>
-            {report.subscription === undefined ? null : <CleanValueRow label={t('planUsageSubscription')} value={report.subscription} />}
-            {report.windows.map(usageWindow => {
-              const resetsIn = usageWindow.resetsAt === undefined ? undefined : Date.parse(usageWindow.resetsAt)
-              const used = usageWindow.utilization
-              const text = (used === undefined ? '—' : t('planUsageUsed', { percent: Math.round(used) }))
-                + (resetsIn === undefined || !Number.isFinite(resetsIn) ? '' : ` · ${t('planUsageResets', { age: durationLabel(resetsIn - now) })}`)
-              const label = usageWindow.label ?? (TRANSLATED_WINDOWS.has(usageWindow.id) ? t(`planWindow_${usageWindow.id}` as ClaudeCodeSettingsKey) : usageWindow.id)
-              return <CleanValueRow key={usageWindow.id} label={label} value={<CleanMeter used={used} text={text} />} />
-            })}
-          </>}
+          : rows}
       {error === undefined ? null : <CleanFailure text={`${t('planUsageError')}: ${error.detail}`} />}
     </CleanGroup>
   )
