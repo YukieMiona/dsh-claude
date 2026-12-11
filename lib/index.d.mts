@@ -11,6 +11,26 @@ import { CommandDescriptor } from "@deepseek-ai/dsh-commands";
 import { ApprovalService } from "@deepseek-ai/dsh-user-approval";
 import { UserQuestionService } from "@deepseek-ai/dsh-user-questions";
 import { JobRegistry } from "@deepseek-ai/dsh-jobs";
+//#region src/plugin-config.d.ts
+interface Config {
+  /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
+  dshTools?: string[];
+  executablePath?: string;
+  model?: string;
+  /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
+  foregroundBashBackgroundMs?: number;
+  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
+   *  upstreams; empty for none. The Claude models never go through it. */
+  gatewayUrl?: string;
+  /** The file holding the gateway key this plugin sends. */
+  gatewayKeyFile?: string;
+  /** Start each Claude process through a keeper outside the Host's service,
+   *  so a Host restart leaves a running turn running. On by default (the
+   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
+  keeper?: boolean;
+}
+declare const Config: z<Config>;
+//#endregion
 //#region src/command-bridge.d.ts
 /**
  * Agent-scope command-directory contract. The commands service is unreachable
@@ -815,26 +835,6 @@ interface PlanUsageReport {
 //#region src/index.d.ts
 declare const name = "llm-claude";
 declare const inject: string[];
-interface Config {
-  /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
-  dshTools?: string[];
-  executablePath?: string;
-  model?: string;
-  idleTimeoutMs?: number;
-  maxProcesses?: number;
-  /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
-  foregroundBashBackgroundMs?: number;
-  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
-   *  upstreams; empty for none. The Claude models never go through it. */
-  gatewayUrl?: string;
-  /** The file holding the gateway key this plugin sends. */
-  gatewayKeyFile?: string;
-  /** Start each Claude process through a keeper outside the Host's service,
-   *  so a Host restart leaves a running turn running. On by default (the
-   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
-  keeper?: boolean;
-}
-declare const Config: z<Config>;
 declare function mountClaudeMetadata(ctx: Context, supervisor: ClaudeSupervisor, agent: Agent, model: string, publishCommands?: (commands: readonly ClaudeCommandView[]) => void, resolveCommands?: () => ClaudeAgentCommandService | undefined,
 /** The plan windows from a configured gateway; undefined asks the session's CLI. */
 readQuotas?: (fetchedAt: number) => Promise<PlanUsageReport | undefined>): (() => Promise<void>) | undefined;

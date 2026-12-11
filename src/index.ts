@@ -1,11 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { createDshToolBridge, DEFAULT_BRIDGED_DSH_TOOLS, dshToolCaller, type DshToolRegistry } from './dsh-tool-bridge.ts'
+import { createDshToolBridge, dshToolCaller, type DshToolRegistry } from './dsh-tool-bridge.ts'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-attachment'
-import z from '@deepseek-ai/schemastery'
+import { Config, configValue, needsRestart } from './plugin-config.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -14,14 +14,14 @@ import type {} from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
-import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES, isClaudeProvider } from './constants.ts'
+import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, DEFAULT_BRIDGED_DSH_TOOLS, MAX_EXTRA_REPOSITORIES, isClaudeProvider } from './constants.ts'
 import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
 import { keeperSupported, keeperTrace, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
-import { ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
+import { CLAUDE_FOREGROUND_BASH_BACKGROUND_MS, ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
 import { mountClaudeSteering } from './steering.ts'
 import { createClaudeCodeAdapter } from './adapter.ts'
 import { nativeStepsEnabled, registerProxyTools } from './native-steps.ts'
@@ -77,37 +77,7 @@ export type { ClaudeSteeringOutcome, ClaudeSteeringService } from './supervisor.
 export const name = 'llm-claude'
 export const inject = ['llm', 'agents', 'agentPresets', 'commands', 'subprocess', 'approval', 'userQuestions', 'attachments']
 
-export interface Config {
-  /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
-  dshTools?: string[]
-  executablePath?: string
-  model?: string
-  idleTimeoutMs?: number
-  maxProcesses?: number
-  /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
-  foregroundBashBackgroundMs?: number
-  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
-   *  upstreams; empty for none. The Claude models never go through it. */
-  gatewayUrl?: string
-  /** The file holding the gateway key this plugin sends. */
-  gatewayKeyFile?: string
-  /** Start each Claude process through a keeper outside the Host's service,
-   *  so a Host restart leaves a running turn running. On by default (the
-   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
-  keeper?: boolean
-}
-
-export const Config: z<Config> = z.object({
-  executablePath: z.string().default(''),
-  model: z.string().default('default'),
-  idleTimeoutMs: z.number().min(1_000).max(2_147_483_647).default(30 * 60 * 1_000),
-  maxProcesses: z.number().step(1).min(1).default(4),
-  foregroundBashBackgroundMs: z.number().min(0).max(2_147_483_647).default(5 * 60 * 1_000),
-  dshTools: z.array(z.string()).default([...DEFAULT_BRIDGED_DSH_TOOLS]),
-  gatewayUrl: z.string().default(''),
-  gatewayKeyFile: z.string().default(''),
-  keeper: z.boolean().default(true),
-})
+export { Config }
 
 const CLAUDE_SCOPE_UNAVAILABLE_MESSAGE = 'agent command scope unavailable (preset route not mounted?)'
 const CATALOG_RETRY_MS = 5_000
@@ -288,11 +258,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     systemProxy = proxy
     if (proxy !== undefined) ctx.logger.info('dsh-claude: child processes use the Windows system proxy')
   })
+  // The process limit and idle timeout are global settings (Settings page);
+  // these are their defaults when settings.json holds none.
   const defaultLimits = {
-    idleTimeoutMs: config.idleTimeoutMs ?? 30 * 60 * 1_000,
-    maxProcesses: config.maxProcesses ?? 4,
+    idleTimeoutMs: 30 * 60 * 1_000,
+    maxProcesses: 4,
   }
-  const gateway = claudeGateway(config.gatewayUrl, config.gatewayKeyFile)
+  // The Settings page edits this entry's volatile fields live. The ones read
+  // only here at start restart the plugin, as an ordinary config edit would.
+  ctx.on('loader/volatile-update' as never, ((paths: readonly (readonly string[])[]) => {
+    if (needsRestart(paths)) void Promise.resolve().then(() => ctx.fiber.restart())
+  }) as never)
+  const gateway = claudeGateway(configValue(config, 'gatewayUrl'), configValue(config, 'gatewayKeyFile'))
   const readGatewayQuotas = async (fetchedAt: number): Promise<PlanUsageReport | undefined> =>
     gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
   /** The reasoning levels of each gateway model, from its last model list. */
@@ -312,14 +289,16 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   // On by default where a keeper can run; never where it cannot, whatever the
   // setting says (a Desktop Host would fail every Claude start).
-  const keeperOn = config.keeper !== false && keeperSupported()
-  if (config.keeper === true && !keeperSupported()) ctx.logger.warn('dsh-claude: keeper is not supported in this Host (Windows or Electron); Claude runs under the Host')
+  const keeperSetting = configValue(config, 'keeper')
+  const keeperOn = keeperSetting !== false && keeperSupported()
+  if (keeperSetting === true && !keeperSupported()) ctx.logger.warn('dsh-claude: keeper is not supported in this Host (Windows or Electron); Claude runs under the Host')
   const supervisorConfig = {
     nativeToolRows: () => nativeToolRowsSupport,
     ...(keeperOn ? { keeper: () => ({ log: (message: string) => { ctx.logger.info(message) } }) } : {}),
     executablePath: '',
-    defaultModel: config.model ?? 'default',
-    ...(config.foregroundBashBackgroundMs === undefined ? {} : { foregroundBashBackgroundMs: config.foregroundBashBackgroundMs }),
+    // Read at each use, so a Settings edit applies to the next session.
+    get defaultModel(): string { return configValue(config, 'model') || 'default' },
+    get foregroundBashBackgroundMs(): number { return configValue(config, 'foregroundBashBackgroundMs') ?? CLAUDE_FOREGROUND_BASH_BACKGROUND_MS },
     ...defaultLimits,
   }
   // Settings overrides win over the plugin config; the supervisor reads the
@@ -371,7 +350,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     dshTools: sessionId => createDshToolBridge(
       ctx.get('tools') as DshToolRegistry | undefined,
       () => ctx.agents.get(sessionId as never),
-      config.dshTools ?? DEFAULT_BRIDGED_DSH_TOOLS,
+      configValue(config, 'dshTools') ?? DEFAULT_BRIDGED_DSH_TOOLS,
       // A Host whose tool registry cannot list a session's tools leaves the
       // bridge empty; say so in the log instead of failing the session.
       message => { ctx.logger.warn(message) },
@@ -394,9 +373,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   try {
     const resolution = await resolveClaudeExecutable(
       subprocess,
-      config.executablePath === undefined || config.executablePath.length === 0
-        ? undefined
-        : config.executablePath,
+      configValue(config, 'executablePath') || undefined,
     )
     supervisorConfig.executablePath = resolution.path
     executableResolved = true

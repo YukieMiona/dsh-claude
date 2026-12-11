@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  IconChevronDownOutlineRegular, Input, Menu, SegmentedControl, Switch,
+  IconChevronDownOutlineRegular, Input, Menu, SegmentedControl, SegmentedTabs, Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { GlobalSettingView } from './ClaudeCodeSettings.tsx'
 import type { SettingRowSpec } from './settings-manifest.ts'
@@ -50,6 +50,9 @@ const CSS = [
   `${P}-fill[data-level=warn]{background:var(--dsw-alias-state-warn-primary)}`,
   `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
   `${P}-meter-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
+  `${P}-tabs{margin:12px 0 0}`,
+  `${P}-input[data-wide]{width:260px}`,
+  `@media (max-width:767px){${P}-input[data-wide]{width:100%}}`,
   `${P}-footnote{margin:0;padding:24px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-failure{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
   `@media (prefers-reduced-motion:reduce){${P} *{transition:none!important;animation:none!important}}`,
@@ -147,7 +150,57 @@ export function CleanControl({ spec, setting, label, disabled, optionLabel, onCh
   return <CleanMenu value={setting.value} options={options} label={label} disabled={disabled} onChange={onChange} />
 }
 
-/** A segmented choice outside the settings declaration (the layout picker). */
+/** The page's tab strip (DSH SegmentedTabs); panels are the caller's. */
+export function CleanTabs<V extends string>({ tabs, value, label, onChange }: {
+  tabs: readonly [{ value: V; label: string }, ...{ value: V; label: string }[]]
+  value: V
+  label: string
+  onChange: (value: V) => void
+}) {
+  const items = tabs.map(tab => ({ value: tab.value, label: tab.label, id: `dshc-settings-tab-${tab.value}`, panelId: `dshc-settings-panel-${tab.value}` }))
+  return <SegmentedTabs className="dsh-claude-clean-tabs" items={items as [typeof items[number], ...typeof items]} value={value} onChange={onChange} label={label} size="sm" />
+}
+
+/** A text or number field saved on blur or Enter and restored on Escape. */
+export function CleanTextField({ value, label, placeholder, disabled, wide, numeric, onCommit }: {
+  value: string
+  label: string
+  placeholder?: string
+  disabled?: boolean
+  wide?: boolean
+  numeric?: boolean
+  /** Returns false to refuse the draft; the field then shows the saved value again. */
+  onCommit: (value: string) => boolean | void
+}) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => { setDraft(value) }, [value])
+  const save = (): void => { if (draft !== value && onCommit(draft) === false) setDraft(value) }
+  return (
+    <Input
+      className="dsh-claude-clean-input"
+      data-wide={wide === true ? '' : undefined}
+      type="text"
+      inputMode={numeric === true ? 'numeric' : undefined}
+      aria-label={label}
+      value={draft}
+      placeholder={placeholder}
+      disabled={disabled}
+      onChange={event => { setDraft(event.currentTarget.value) }}
+      onBlur={save}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+        else if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur() }
+      }}
+    />
+  )
+}
+
+/** A switch outside the settings declaration (plugin config, tool list). */
+export function CleanSwitch({ checked, label, disabled, onChange }: { checked: boolean; label: string; disabled?: boolean; onChange: (next: boolean) => void }) {
+  return <Switch checked={checked} label={label} disabled={disabled === true} onChange={onChange} />
+}
+
+/** A segmented choice outside the settings declaration. */
 export function CleanChoice({ value, options, label, onChange }: {
   value: string
   options: readonly { value: string; label: string }[]
@@ -213,7 +266,7 @@ function CleanInput({ setting, label, disabled, onChange }: {
       onChange={event => { setDraft(event.currentTarget.value) }}
       onBlur={save}
       onKeyDown={event => {
-        if (event.key === 'Enter') { event.preventDefault(); save(); event.currentTarget.blur() }
+        if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
         else if (event.key === 'Escape') { setDraft(setting.value); event.currentTarget.blur() }
       }}
     />

@@ -8,7 +8,6 @@ import {
   applyClaudeMarkdownTheme,
   ensureClaudeMarkdownTheme,
 } from '../src/client/markdown-theme.ts'
-import { visibleGlobalSettings, type GlobalSettingView } from '../src/client/ClaudeCodeSettings.tsx'
 
 /** The prose hues the enhanced sheet is defined by. Asserting the values —
  *  not just "some colour" — is what keeps a careless edit from silently
@@ -82,36 +81,5 @@ describe('applying the theme', () => {
     // to stand alone rather than assume ensure() ran first.
     applyClaudeMarkdownTheme('enhanced')
     expect(sheet()).toContain('#7C9EFF')
-  })
-})
-
-describe('settings row visibility', () => {
-  const row = (key: string, value: string): GlobalSettingView => ({
-    key,
-    kind: 'select',
-    value,
-    options: [{ value, label: value, source: 'built-in' }],
-    effect: 'immediate',
-  })
-
-  it('hides the prose setting while the Host draws the transcript', () => {
-    // 'native' means DSH's own renderer paints the turn; this package's
-    // stylesheet never reaches it, so the row would promise nothing.
-    const keys = visibleGlobalSettings([row('renderer', 'native'), row('prose', 'plain')]).map(s => s.key)
-    expect(keys).toEqual(['renderer'])
-  })
-
-  it('shows it under the plugin renderer', () => {
-    const keys = visibleGlobalSettings([row('renderer', 'plugin'), row('prose', 'plain')]).map(s => s.key)
-    // The default permission mode only means something under the plugin's selector.
-    expect(visibleGlobalSettings([row('permissionSelector', 'native'), row('permissionMode', 'auto')]).map(s => s.key)).toEqual(['permissionSelector'])
-    expect(visibleGlobalSettings([row('permissionSelector', 'plugin'), row('permissionMode', 'auto')]).map(s => s.key)).toEqual(['permissionSelector', 'permissionMode'])
-    expect(keys).toEqual(['renderer', 'prose'])
-  })
-
-  it('shows it when the renderer setting is missing entirely', () => {
-    // A payload without `renderer` is a Host older than that setting; failing
-    // open keeps the prose row reachable rather than hiding it forever.
-    expect(visibleGlobalSettings([row('prose', 'enhanced')]).map(s => s.key)).toEqual(['prose'])
   })
 })

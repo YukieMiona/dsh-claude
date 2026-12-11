@@ -29,12 +29,7 @@ export function bridgedArguments(name: string, args: Record<string, unknown>): R
   return { ...args, prompt: `${args.prompt.trimEnd()}\n\n${SUBAGENT_REPORT_RULE}` }
 }
 
-export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
-  'sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks',
-  // DSH delegation (the preset loads it, cordis.patch.yml): children on DSH
-  // models, shown in the agent team panel.
-  'subagent', 'wait_agent', 'list_agents', 'list_subagent_models', 'send_message',
-]
+import { DEFAULT_BRIDGED_DSH_TOOLS } from './constants.ts'
 
 /** The model-facing fields of one Host tool, as either listing API returns them. */
 export interface DshToolSchema {

@@ -199,3 +199,22 @@ DSH 的对照：
 - 账号与额度放在最上面。顶部是登录状态和 Claude 自己的额度：5 小时、每周、Fable。网关的其他额度（如 OpenCode）放在下面的"其他额度"。参照 codex-subscription：它的第一个设置页是账号与额度。
 - 测量（每个组合 1 次）：桌面第一屏有 6 项设置。第一项在 0.41 屏，最后一项在 1.54 屏。手机第一屏有 4 项。第一项在 0.60 屏，最后一项在 2.09 屏。
 - 9 个额度窗口全放在顶部时，手机第一屏一项设置都没有。所以网关的额度拆到了下面。
+
+## 8. 分标签页，不再隐藏设置（2026-12-11）
+
+owner 的要求：
+- 设置分到多个标签页。
+- 没有隐藏设置，每项都能在页面上改。
+- 界面自解释，没有必要不写说明文字。
+
+改动：
+
+- 5 个标签页：概览、会话、显示、集成、高级。
+- 概览：账号额度、运行状态、其他额度、插件更新。集成：Jira、Claude 可用的 DSH 工具、模型网关。高级：进程、Claude Code。
+- 旧版 `classic`、版式开关 `settings-layout.ts` 和它们的测试已删除。所有设置行的说明已删除。
+- 只保留 3 种提示：上级设置停用某项时的提示、重新加载插件的提示、安全说明。
+- 插件配置 `llm-claude` 的 7 个字段现在都在页面上。`dshTools` 每个工具一个开关；`foregroundBashBackgroundMs` 按分钟显示。页面通过 DSH 的 `configForms` 写入 `cordis.patch.yml`。清空一个输入框，就恢复默认值。
+- DSH 的设置服务只开放 `.volatile()` 字段（`dsh-settings` README）。所以 `src/plugin-config.ts` 把 7 个字段都标为 volatile。`model`、`foregroundBashBackgroundMs`、`dshTools` 在下一个会话生效，不重新加载插件。
+- `executablePath`、`keeper`、`gatewayUrl`、`gatewayKeyFile` 只在启动时读取。修改后插件自己重启（`loader/volatile-update` → `ctx.fiber.restart()`）。
+- 插件配置里重复的 `maxProcesses`、`idleTimeoutMs` 已删除（第 4 节的问题）。现在只有全局设置里的一份。
+- 新增两项全局设置：`timelineProgress`（时间线进度写法）、`dshToolCards`（DSH 工具显示为原生卡片）。
