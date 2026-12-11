@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CLAUDE_TODO_TREE_TITLE, REMOVED_TREE, claudeTree, syncClaudeTree, treePatches } from '../src/timeline-sync.ts'
+import { CLAUDE_TODO_TREE_TITLE, listKey, sessionTrees, syncClaudeTree, treeDescription, treePatches } from '../src/timeline-sync.ts'
 
 const record = (id: string, subject: string, status: 'pending' | 'in_progress' | 'completed') => ({ id, subject, status })
 const treeEvent = (tasks: { id: string; title: string; status: string }[]) => ({
@@ -9,7 +9,7 @@ const treeEvent = (tasks: { id: string; title: string; status: string }[]) => ({
 
 describe('Claude task list into the Timeline tree', () => {
   it('adds new tasks, notes each status change and retires deleted ones', () => {
-    const tree = claudeTree([
+    const trees = sessionTrees([
       { type: 'plugin:timeline/tree', data: { tree: { id: 'tree-0', title: 'Another goal', tasks: [] } } },
       treeEvent([
         { id: 'claude-1', title: 'Observe Muse', status: 'active' },
@@ -18,7 +18,7 @@ describe('Claude task list into the Timeline tree', () => {
         { id: 'manual', title: 'Written by hand', status: 'pending' },
       ]),
     ])
-    if (tree === REMOVED_TREE) throw new Error('tree was not removed')
+    const tree = trees.find(entry => entry.title === CLAUDE_TODO_TREE_TITLE)
     expect(tree?.id).toBe('tree-1')
     expect(treePatches([
       record('1', 'Observe Muse', 'completed'),
@@ -32,18 +32,25 @@ describe('Claude task list into the Timeline tree', () => {
     ])
   })
 
+  it('keeps a finished task that left the list as history', () => {
+    const before = { tasks: [
+      { id: 'claude-1', title: 'Shipped', status: 'done' as const },
+      { id: 'claude-2', title: 'Dropped', status: 'active' as const },
+    ] }
+    expect(treePatches([], before)).toEqual([{ id: 'claude-2', status: 'retired', note: 'Claude Code: task deleted' }])
+  })
+
   it('leaves a tree that the user removed alone, and does not start another', async () => {
     const calls: string[] = []
     const events = [
       treeEvent([{ id: 'claude-1', title: 'A', status: 'pending' }]),
       { type: 'plugin:timeline/remove', data: { version: 1, sessionId: 's', treeId: 'tree-1' } },
     ]
-    expect(claudeTree(events)).toBe(REMOVED_TREE)
+    expect(sessionTrees(events)[0]?.removed).toBe(true)
     await syncClaudeTree(async (name) => { calls.push(name); return { isError: false, text: '{}' } }, events, [record('1', 'A', 'completed')])
     expect(calls).toEqual([])
     // A removal of another tree does not hide this one.
-    const other = claudeTree([treeEvent([]), { type: 'plugin:timeline/remove', data: { treeId: 'tree-9' } }])
-    expect(other === REMOVED_TREE ? undefined : other?.id).toBe('tree-1')
+    expect(sessionTrees([treeEvent([]), { type: 'plugin:timeline/remove', data: { treeId: 'tree-9' } }])[0]?.removed).toBe(false)
   })
 
   it('writes nothing when the tree already matches', () => {
@@ -150,5 +157,137 @@ describe('treePatches with units Claude wrote itself (tool mode)', () => {
   it('does not set a task with units back to pending', () => {
     const before = { tasks: [{ id: 'claude-1', title: 'A', status: 'active', done: [1, 3] }] as never }
     expect(treePatches([{ id: '1', subject: 'A', status: 'pending' }], before, 'tool')).toEqual([])
+  })
+})
+
+describe('trees and parents from task metadata (owner, 2026-12-11)', () => {
+  const KEY_SESSION = 'a37b3b14-9b44-4acf-894f-76cddafffa6b'
+  const ok = (calls: [string, Record<string, unknown>][], started = 'tree-new') => async (name: string, args: Record<string, unknown>) => {
+    calls.push([name, args])
+    return { isError: false, text: name === 'timeline_tree' ? JSON.stringify({ activeTree: `${started}-${calls.length}` }) : '{}' }
+  }
+
+  it('starts one tree per metadata.tree, marked with the list key', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    await syncClaudeTree(ok(calls), [], [
+      { id: '1', subject: 'A', status: 'pending', tree: 'Settings tabs' },
+      { id: '2', subject: 'B', status: 'pending' },
+    ], 'metadata', KEY_SESSION)
+    expect(listKey(KEY_SESSION)).toBe('a37b3b14')
+    expect(calls.map(([name, args]) => [name, args.title ?? args.tree])).toEqual([
+      ['timeline_tree', 'Settings tabs'], ['timeline_tasks', 'tree-new-1'],
+      ['timeline_tree', CLAUDE_TODO_TREE_TITLE], ['timeline_tasks', 'tree-new-3'],
+    ])
+    expect(calls[0]![1].description).toBe(treeDescription('a37b3b14'))
+  })
+
+  it('keeps status mode in the one default tree', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    await syncClaudeTree(ok(calls), [], [{ id: '1', subject: 'A', status: 'pending', tree: 'Elsewhere', parent: '2' }, { id: '2', subject: 'B', status: 'pending' }], 'status', KEY_SESSION)
+    expect(calls.filter(([name]) => name === 'timeline_tree').map(([, args]) => args.title)).toEqual([CLAUDE_TODO_TREE_TITLE])
+    expect(JSON.stringify(calls)).not.toContain('parent')
+  })
+
+  it('writes a parent before its children and leaves status off a group', () => {
+    const patches = treePatches([
+      { id: '1', subject: 'Step', status: 'in_progress', parent: '3', progress: [1, 2] },
+      { id: '2', subject: 'Other step', status: 'completed', parent: '3' },
+      { id: '3', subject: 'Goal', status: 'in_progress', weight: 3, progress: [1, 4] },
+    ], undefined, 'metadata')
+    expect(patches.map(patch => patch.id)).toEqual(['claude-3', 'claude-1', 'claude-2'])
+    expect(patches[0]).toEqual({ id: 'claude-3', title: 'Goal', weight: 3 })
+    expect(patches[1]).toMatchObject({ id: 'claude-1', parent: 'claude-3', status: 'active', done: [1, 2] })
+  })
+
+  it('moves a task under a new parent, and never sends status to a task that became a group', () => {
+    const before = { tasks: [
+      { id: 'claude-1', title: 'Goal', status: 'active' as const },
+      { id: 'claude-2', title: 'Step', status: 'pending' as const, parent: null },
+    ] }
+    expect(treePatches([
+      { id: '1', subject: 'Goal', status: 'completed' },
+      { id: '2', subject: 'Step', status: 'pending', parent: '1' },
+    ], before, 'fields')).toEqual([
+      { id: 'claude-2', parent: 'claude-1', note: 'Claude Code: moved' },
+    ])
+  })
+
+  it('drops a parent that is missing or leads back to the task', () => {
+    const patches = treePatches([
+      { id: '1', subject: 'A', status: 'pending', parent: '2' },
+      { id: '2', subject: 'B', status: 'pending', parent: '1' },
+      { id: '3', subject: 'C', status: 'pending', parent: '9' },
+    ], undefined, 'fields')
+    expect(patches.every(patch => !('parent' in patch))).toBe(true)
+  })
+
+  it('retires a dropped group and keeps its finished steps at the top level', () => {
+    const before = { tasks: [
+      { id: 'claude-1', title: 'Goal', status: 'active' as const },
+      { id: 'claude-2', title: 'Step', status: 'pending' as const, parent: 'claude-1' },
+      { id: 'claude-3', title: 'Done step', status: 'done' as const, parent: 'claude-1' },
+    ] }
+    expect(treePatches([], before, 'fields')).toEqual([
+      { id: 'claude-3', parent: null, note: 'Claude Code: moved' },
+      { id: 'claude-1', status: 'retired', note: 'Claude Code: task deleted' },
+      { id: 'claude-2', status: 'retired', note: 'Claude Code: task deleted' },
+    ])
+    // A step the user added stays with the subtree.
+    expect(treePatches([], { tasks: [...before.tasks, { id: 'manual', title: 'Mine', status: 'pending' as const, parent: 'claude-1' }] }, 'fields'))
+      .toContainEqual({ id: 'claude-1', status: 'retired', note: 'Claude Code: task deleted', subtree: true })
+  })
+
+  it('sends no status to a task whose only children are finished history', () => {
+    const before = { tasks: [
+      { id: 'claude-1', title: 'Goal', status: 'active' as const },
+      { id: 'claude-2', title: 'Step', status: 'done' as const, parent: 'claude-1' },
+    ] }
+    expect(treePatches([{ id: '1', subject: 'Goal', status: 'completed' }], before, 'status')).toEqual([])
+  })
+
+  it('keeps the legacy tree after a rename or a deleted task', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    const legacy = treeEvent([
+      { id: 'claude-1', title: 'A', status: 'done' },
+      { id: 'claude-2', title: 'B', status: 'active' },
+      { id: 'claude-3', title: 'C', status: 'pending' },
+    ])
+    await syncClaudeTree(ok(calls), [legacy], [
+      { id: '1', subject: 'A', status: 'completed' },
+      { id: '2', subject: 'B renamed', status: 'in_progress' },
+    ], 'fields', KEY_SESSION)
+    expect(calls.map(([name]) => name)).toEqual(['timeline_tasks'])
+    expect(calls[0]![1].tree).toBe('tree-1')
+  })
+
+  it('writes the other trees when one fails, then reports it', async () => {
+    const calls: string[] = []
+    await expect(syncClaudeTree(async (name, args) => {
+      calls.push(`${name}:${String(args.title ?? args.tree)}`)
+      if (name === 'timeline_tree' && args.title === 'Bad') return { isError: true, text: 'too many trees' }
+      return { isError: false, text: name === 'timeline_tree' ? '{"activeTree":"tree-ok"}' : '{}' }
+    }, [], [{ id: '1', subject: 'A', status: 'pending', tree: 'Bad' }, { id: '2', subject: 'B', status: 'pending', tree: 'Good' }], 'fields', KEY_SESSION))
+      .rejects.toThrow(/too many trees/)
+    expect(calls).toContain('timeline_tasks:tree-ok')
+  })
+
+  it('leaves the trees of an earlier task list alone', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    const events = [
+      // An unmarked default tree whose claude-1 is another task: an earlier list.
+      treeEvent([{ id: 'claude-1', title: 'Old task', status: 'done' }]),
+      { type: 'plugin:timeline/tree', data: { tree: { id: 'tree-2', title: 'Goal', description: treeDescription('deadbeef'), tasks: [{ id: 'claude-1', title: 'Old', status: 'active' }] } } },
+    ]
+    await syncClaudeTree(ok(calls), events, [{ id: '1', subject: 'New task', status: 'pending' }], 'fields', KEY_SESSION)
+    expect(calls.map(([name, args]) => [name, args.title ?? args.tree])).toEqual([
+      ['timeline_tree', CLAUDE_TODO_TREE_TITLE], ['timeline_tasks', 'tree-new-1'],
+    ])
+  })
+
+  it('takes over the unmarked default tree of the same list', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    await syncClaudeTree(ok(calls), [treeEvent([{ id: 'claude-1', title: 'A', status: 'done' }])],
+      [{ id: '1', subject: 'A', status: 'completed' }, { id: '2', subject: 'B', status: 'pending' }], 'fields', KEY_SESSION)
+    expect(calls).toEqual([['timeline_tasks', { tree: 'tree-1', tasks: [{ id: 'claude-2', title: 'B', status: 'pending' }] }]])
   })
 })

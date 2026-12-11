@@ -25,6 +25,10 @@ export interface ClaudeTaskRecord {
   readonly progress?: readonly [number, number]
   readonly weight?: number
   readonly result?: string
+  /** The Timeline tree this task belongs to, by title (metadata.tree). */
+  readonly tree?: string
+  /** The id of the Claude task this one is a step of (metadata.parent). */
+  readonly parent?: string
 }
 
 /** Optional fields of one task file; anything malformed is left out. */
@@ -48,6 +52,10 @@ function taskExtras(task: Record<string, unknown>): Omit<ClaudeTaskRecord, 'id' 
   if (typeof metadata.weight === 'number' && Number.isFinite(metadata.weight) && metadata.weight > 0) extras.weight = metadata.weight
   const result = text(metadata.result)
   if (result !== undefined) extras.result = result
+  const tree = text(metadata.tree)
+  if (tree !== undefined) extras.tree = tree
+  const parent = typeof metadata.parent === 'number' && Number.isInteger(metadata.parent) ? String(metadata.parent) : text(metadata.parent)?.replace(/^#/u, '')
+  if (parent !== undefined && parent !== '') extras.parent = parent
   return extras
 }
 

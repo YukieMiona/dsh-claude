@@ -2853,7 +2853,7 @@ export class ClaudeSupervisor {
           ? await readClaudeTaskRecords(claudeTasksDir(entry.claudeSessionId))
           : undefined
         const onDisk = records === undefined ? undefined : todosOf(records)
-        if (records !== undefined) this.#syncTree(active, records)
+        if (records !== undefined && entry.claudeSessionId !== undefined) this.#syncTree(active, records, entry.claudeSessionId)
         if (onDisk !== undefined) await this.#writeTodos(active, onDisk)
         else if (boardChanged) await this.#writeTodos(active, entry.taskBoard.todos())
         await this.#appendActivity(active, {
@@ -3824,13 +3824,13 @@ export class ClaudeSupervisor {
   /** Mirror Claude's task list into the Timeline tree, one sync at a time per
    *  session, off the event pump. The dock is the record; a failed sync only
    *  leaves the tree behind until the next task call. */
-  #syncTree(active: ActiveTurn, records: readonly ClaudeTaskRecord[]): void {
+  #syncTree(active: ActiveTurn, records: readonly ClaudeTaskRecord[], claudeSessionId: string): void {
     const sessionId = active.agent.id as string
     const call = this.#dshToolCall(sessionId)
     if (call === undefined) return
     const previous = this.#treeSyncs.get(sessionId) ?? Promise.resolve()
     const next = previous
-      .then(() => syncClaudeTree(call, active.agent.session.snapshotEvents() as never, records, timelineProgressMode()))
+      .then(() => syncClaudeTree(call, active.agent.session.snapshotEvents() as never, records, timelineProgressMode(), claudeSessionId))
       .catch(error => { this.#logger?.warn(`dsh-claude: Timeline task tree sync failed for ${sessionId}: ${errorSummary(error)}`) })
     this.#treeSyncs.set(sessionId, next)
     void next.finally(() => { if (this.#treeSyncs.get(sessionId) === next) this.#treeSyncs.delete(sessionId) })

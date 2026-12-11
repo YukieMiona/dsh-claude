@@ -41,11 +41,11 @@ describe('task extras (timeline progress experiment)', () => {
     const { join } = await import('node:path')
     const dir = await mkdtemp(join(tmpdir(), 'tasks-extra-'))
     try {
-      await writeFile(join(dir, '1.json'), JSON.stringify({ subject: 'A', status: 'in_progress', description: ' why ', activeForm: 'Doing A', blockedBy: ['2', 3], metadata: { progress: [1, 4], weight: 2, result: 'ok' } }))
-      await writeFile(join(dir, '2.json'), JSON.stringify({ subject: 'B', status: 'pending', metadata: { progress: [5, 4], weight: -1 } }))
+      await writeFile(join(dir, '1.json'), JSON.stringify({ subject: 'A', status: 'in_progress', description: ' why ', activeForm: 'Doing A', blockedBy: ['2', 3], metadata: { progress: [1, 4], weight: 2, result: 'ok', tree: ' Settings ', parent: '#3' } }))
+      await writeFile(join(dir, '2.json'), JSON.stringify({ subject: 'B', status: 'pending', metadata: { progress: [5, 4], weight: -1, tree: '', parent: 1.5 } }))
       const records = await readClaudeTaskRecords(dir)
       expect(records).toEqual([
-        { id: '1', subject: 'A', status: 'in_progress', description: 'why', activeForm: 'Doing A', blockedBy: ['2'], progress: [1, 4], weight: 2, result: 'ok' },
+        { id: '1', subject: 'A', status: 'in_progress', description: 'why', activeForm: 'Doing A', blockedBy: ['2'], progress: [1, 4], weight: 2, result: 'ok', tree: 'Settings', parent: '3' },
         { id: '2', subject: 'B', status: 'pending' },
       ])
     } finally {

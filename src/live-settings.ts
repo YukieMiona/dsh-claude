@@ -32,12 +32,19 @@ export function timelineProgressMode(file = pluginSettingsFile()): TimelineProgr
 }
 
 /** The system prompt lines a progress mode needs; empty for the modes that ask nothing of Claude. */
+/** Tree and parent of a task, read by the sync in every mode but `status`. */
+const TASK_STRUCTURE_PROMPT = [
+  'Task structure: give tasks of one goal the same metadata.tree = a short goal title (a new title starts a new Timeline tree; leave it out for the default tree).',
+  'For a task that is a step of a larger task, set metadata.parent = the larger task\'s id. The larger task then shows the combined progress of its steps; do not report progress on it yourself.',
+].join('\n')
+
 export function timelineProgressPrompt(mode: TimelineProgressMode): string {
   if (mode === 'metadata') {
     return [
       'Task progress: when you create or update a task with TaskCreate or TaskUpdate, put its progress in metadata.',
       'Use metadata.progress = [stepsDone, stepsTotal] (numbers; stepsTotal is your current estimate), metadata.weight = relative effort (1 = a normal task), and on completion metadata.result = one sentence with the outcome.',
       'Update metadata.progress after each step you finish, in the same TaskUpdate call you would make anyway.',
+      TASK_STRUCTURE_PROMPT,
     ].join('\n')
   }
   if (mode === 'tool') {
@@ -45,6 +52,8 @@ export function timelineProgressPrompt(mode: TimelineProgressMode): string {
       'Task progress: your tasks are mirrored into the DSH Timeline tree as ids "claude-<task id>".',
       'After each step you finish, call mcp__dsh__timeline_tasks with { tasks: [{ id: "claude-<task id>", done: [stepsDone, stepsTotal], note: "<what changed>" }] }.',
       'When a task completes, also send details: one to three sentences with the outcome and evidence. Do not change status there; TaskUpdate owns status.',
+      'Pass tree: the id of the task\'s tree, from the Timeline plan in the runtime context (the tree titled with the task\'s metadata.tree, or "Claude 待办").',
+      TASK_STRUCTURE_PROMPT,
     ].join('\n')
   }
   return ''
