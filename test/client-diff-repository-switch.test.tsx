@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { createRoot, type Root } from 'react-dom/client'
 import { act, Simulate } from 'react-dom/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeDiffPanel } from '../src/client/ClaudeDiffPanel.tsx'
 import { clearRepositoryDockOpen } from '../src/client/repository-dock-open.ts'
+import { applyLinkedRepositoriesMode } from '../src/client/linked-repositories-mode.ts'
 import { EMPTY_CLAUDE_PROJECTION, type ClaudeClientProjection } from '../src/client/projection.ts'
 import { en, type ClaudeCodeSettingsKey } from '../src/client/locales.ts'
 
@@ -43,6 +44,11 @@ afterEach(() => {
   mounted.container.remove()
   mounted = undefined
 })
+
+
+// These tests cover the linked checkouts; the setting is off by default since 2026-12-10.
+beforeEach(() => { applyLinkedRepositoriesMode('auto') })
+afterEach(() => { applyLinkedRepositoriesMode('off') })
 
 describe('Claude diff panel repository switch', () => {
   /** The DSH menu trigger, never a native form control. */

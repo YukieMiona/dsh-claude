@@ -216,11 +216,11 @@ describe('Claude Code global settings registry', () => {
     await expect(updateGlobalSettings({ outputStyle: 'Missing private style' }, { paths })).rejects.toThrow('Invalid value')
   })
 
-  it('stores the linkedRepositories display mode in plugin settings with an auto default', async () => {
+  it('stores the linkedRepositories display mode in plugin settings, off by default', async () => {
     const paths = await fixture()
     const initial = await readGlobalSettings({ paths })
     expect(initial.settings.find(setting => setting.key === 'linkedRepositories')).toMatchObject({
-      kind: 'select', value: 'auto', effect: 'immediate',
+      kind: 'select', value: 'off', effect: 'immediate',
     })
 
     const updated = await updateGlobalSettings({ linkedRepositories: 'expanded' }, { paths })
@@ -229,19 +229,19 @@ describe('Claude Code global settings registry', () => {
     await expect(updateGlobalSettings({ linkedRepositories: 'invalid-mode' }, { paths })).rejects.toThrow('Invalid value')
     // A value an earlier version offered reads as the default, not as an error.
     await writeFile(paths.pluginSettingsFile, JSON.stringify({ linkedRepositories: 'collapsed' }))
-    expect((await readGlobalSettings({ paths })).settings.find(setting => setting.key === 'linkedRepositories')).toMatchObject({ value: 'auto' })
+    expect((await readGlobalSettings({ paths })).settings.find(setting => setting.key === 'linkedRepositories')).toMatchObject({ value: 'off' })
   })
 
-  it('stores the turn duration and working dock switches, shown by default', async () => {
+  it('stores the turn duration and working dock switches, hidden by default', async () => {
     const paths = await fixture()
     const initial = await readGlobalSettings({ paths })
     for (const key of ['turnDuration', 'workingDock']) {
-      expect(initial.settings.find(setting => setting.key === key)).toMatchObject({ kind: 'select', value: 'shown', effect: 'immediate' })
+      expect(initial.settings.find(setting => setting.key === key)).toMatchObject({ kind: 'select', value: 'hidden', effect: 'immediate' })
     }
-    await updateGlobalSettings({ turnDuration: 'hidden', workingDock: 'hidden' }, { paths })
-    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ turnDuration: 'hidden', workingDock: 'hidden' })
-    await updateGlobalSettings({ turnDuration: 'shown' }, { paths })
-    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ workingDock: 'hidden' })
+    await updateGlobalSettings({ turnDuration: 'shown', workingDock: 'shown' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ turnDuration: 'shown', workingDock: 'shown' })
+    await updateGlobalSettings({ turnDuration: 'hidden' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ workingDock: 'shown' })
     await expect(updateGlobalSettings({ workingDock: 'off' }, { paths })).rejects.toThrow('Invalid value')
   })
 

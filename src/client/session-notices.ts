@@ -118,7 +118,9 @@ interface NoticeStorage {
 export function desktopNoticesOn(storage: NoticeStorage | undefined, permission: string | undefined): boolean {
   let stored: string | null = null
   try { stored = storage?.getItem(NOTICES_STORAGE_KEY) ?? null } catch { stored = null }
-  return stored !== 'off' && permission === 'granted'
+  // Opt-in: only a switch the reader turned on sends notices (default off,
+  // owner 2026-12-10).
+  return stored === 'on' && permission === 'granted'
 }
 
 export function setDesktopNotices(storage: NoticeStorage | undefined, on: boolean): void {

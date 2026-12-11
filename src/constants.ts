@@ -147,7 +147,8 @@ export const API_RETRY_TITLE = 'Claude API retry'
  *  'expanded' starts with the panel open; 'off' shows no line and no panel. */
 export type ClaudeLinkedRepositoriesMode = 'auto' | 'hidden' | 'expanded' | 'off'
 export const CLAUDE_LINKED_REPOSITORIES_MODES = ['auto', 'hidden', 'expanded', 'off'] as const
-export const DEFAULT_CLAUDE_LINKED_REPOSITORIES_MODE: ClaudeLinkedRepositoriesMode = 'auto'
+/** Off by default: the owner turned it off, it did not work well (2026-12-10). */
+export const DEFAULT_CLAUDE_LINKED_REPOSITORIES_MODE: ClaudeLinkedRepositoriesMode = 'off'
 
 export function isClaudeLinkedRepositoriesMode(value: unknown): value is ClaudeLinkedRepositoriesMode {
   return typeof value === 'string' && (CLAUDE_LINKED_REPOSITORIES_MODES as readonly string[]).includes(value)
