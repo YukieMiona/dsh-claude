@@ -11,6 +11,11 @@ import * as styles from './styles.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
 import { SessionNoticesCard } from './push-devices.tsx'
+import { DshSettingRow, DshSettingsGroup, SettingsPreview, type DshRowCopy } from './SettingsDsh.tsx'
+import {
+  FREQUENCY_GROUPS, FUNCTION_GROUPS, SETTINGS_PREVIEW_STORAGE_KEY, SETTINGS_UI_STORAGE_KEY, SETTINGS_UI_VALUES,
+  browserLayoutStorage, groupSettings, isSettingsUi, readSettingsPreview, readSettingsUi, writeLayoutChoice, type SettingsUi,
+} from './settings-layout.ts'
 
 interface DoctorReport {
   executable: { status: 'found' | 'missing'; path?: string; searched: readonly string[] }
@@ -303,6 +308,12 @@ export const SETTING_COPY: Readonly<Record<string, { label: ClaudeCodeSettingsKe
   idleTimeoutMinutes: { label: 'idleTimeoutSetting', hint: 'idleTimeoutEffect' },
 }
 
+/** Labels of the rows that only the layout picker shows. */
+const LAYOUT_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>> = {
+  settingsUi: 'settingsUi',
+  settingsPreview: 'settingsPreview',
+}
+
 /** Translated display text for the option vocabularies this plugin owns,
  *  keyed `<setting>:<option>`. Options discovered on the machine (output style
  *  names) carry no entry and keep the label the route reported. */
@@ -515,6 +526,8 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
   const [jiraSite, setJiraSite] = useState('')
   const [jiraEmail, setJiraEmail] = useState('')
   const [jiraToken, setJiraToken] = useState('')
+  const [ui, setUi] = useState<SettingsUi>(() => readSettingsUi(browserLayoutStorage()))
+  const [preview, setPreview] = useState(() => readSettingsPreview(browserLayoutStorage()))
   useEffect(() => {
     const controller = new AbortController()
     void loadJiraStatus(controller.signal).then(setJiraStatus, (reason: unknown) => {
@@ -613,8 +626,8 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
     [t('limits'), t('limitSummary', { max: report.limits.maxProcesses, minutes: Math.round(report.limits.idleTimeoutMs / 60_000) })],
   ]
 
-  return (
-    <div style={styles.settingsPage}>
+  const heroBlock = (
+    <>
       <header style={styles.settingsHero}>
         <div style={styles.settingsMark} aria-hidden="true">C</div>
         <div>
@@ -622,7 +635,10 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
           <p style={styles.settingsBody}>{t('description')}</p>
         </div>
       </header>
-
+    </>
+  )
+  const diagnosticsCard = (
+    <>
       <section style={styles.settingsCard}>
         <div style={styles.settingsCardHeader}>
           <div>
@@ -643,9 +659,10 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
         )}
         {error === undefined ? null : <FailureNotice label={t('error')} failure={error} />}
       </section>
-
-      <PlanUsageCard t={t} load={loadPlanUsage} />
-
+    </>
+  )
+  const classicSettingsCard = (
+    <>
       <section style={styles.settingsCard}>
         <div>
           <h3 style={styles.settingsSectionHeading}>{t('globalSettings')}</h3>
@@ -678,7 +695,10 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
         })}
         {globalSettingsError === undefined ? null : <FailureNotice label={t('globalSettingsError')} failure={globalSettingsError} />}
       </section>
-
+    </>
+  )
+  const jiraCard = (
+    <>
       <section style={styles.settingsCard}>
         <div style={styles.settingsCardHeader}>
           <div>
@@ -720,9 +740,10 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
         </>}
         {jiraError === undefined ? null : <FailureNotice label={t('jiraError')} failure={jiraError} />}
       </section>
-
-      <SessionNoticesCard t={t} />
-
+    </>
+  )
+  const updateCard = (
+    <>
       <section style={styles.settingsCard}>
         <div>
           <h3 style={styles.settingsSectionHeading}>{t('pluginUpdate')}</h3>
@@ -754,11 +775,109 @@ export function ClaudeCodeSettings({ t }: ClaudeCodeSettingsInjected) {
           </button>
         </div>
       </section>
-
+    </>
+  )
+  const securityCard = (
+    <>
       <section style={styles.settingsCard}>
         <h3 style={styles.settingsSectionHeading}>{t('security')}</h3>
         <p style={styles.settingsBody}>{t('securityBody')}</p>
       </section>
+    </>
+  )
+
+  const changeSetting = (key: string, nextValue: string): void => { void requestGlobalSettings({ [key]: nextValue }) }
+  const dshCopy: DshRowCopy = {
+    label: key => {
+      const copy = SETTING_COPY[key]
+      if (copy !== undefined) return t(copy.label)
+      const layout = LAYOUT_COPY[key]
+      return layout === undefined ? key : t(layout)
+    },
+    hint: key => {
+      const copy = SETTING_COPY[key]
+      return copy === undefined ? undefined : t(copy.hint)
+    },
+    option: (setting, optionValue) => {
+      const option = setting.kind === 'select' ? setting.options.find(entry => entry.value === optionValue) : undefined
+      return option === undefined ? optionValue : settingOptionLabel(setting.key, option, t)
+    },
+  }
+  const dshRows = (list: readonly GlobalSettingView[]) => list.map(setting => (
+    <DshSettingRow key={setting.key} setting={setting} disabled={globalSettingsBusy} copy={dshCopy} onChange={nextValue => { changeSetting(setting.key, nextValue) }} />
+  ))
+  const settingsFailure = globalSettingsError === undefined ? null : <FailureNotice label={t('globalSettingsError')} failure={globalSettingsError} />
+  const visible = globalSettings === undefined ? undefined : visibleGlobalSettings(globalSettings.settings)
+  const loading = <p style={styles.notice}>{t('globalSettingsLoading')}</p>
+  const dshSettingsCard = (
+    <DshSettingsGroup title={t('globalSettings')}>
+      {visible === undefined ? loading : dshRows(visible)}
+      {settingsFailure}
+    </DshSettingsGroup>
+  )
+  const groupedSettings = visible === undefined ? loading : (
+    <>
+      {groupSettings(visible, ui === 'frequency' ? FREQUENCY_GROUPS : FUNCTION_GROUPS).map(({ group, settings: members }) => (
+        <DshSettingsGroup key={group.id} title={t(group.title)} folded={group.folded === true}>
+          {dshRows(members)}
+          {preview && group.preview === true ? <SettingsPreview t={t} /> : null}
+        </DshSettingsGroup>
+      ))}
+      {settingsFailure}
+    </>
+  )
+  // The layout picker is the rollback: every layout shows it, last on the page.
+  const chooseUi = (nextValue: string): void => {
+    if (!isSettingsUi(nextValue)) return
+    setUi(nextValue)
+    writeLayoutChoice(browserLayoutStorage(), SETTINGS_UI_STORAGE_KEY, nextValue)
+  }
+  const choosePreview = (nextValue: string): void => {
+    setPreview(nextValue === 'on')
+    writeLayoutChoice(browserLayoutStorage(), SETTINGS_PREVIEW_STORAGE_KEY, nextValue)
+  }
+  const layoutPicker = (
+    <DshSettingsGroup title={t('settingsUi')}>
+      <DshSettingRow
+        setting={{ key: 'settingsUi', kind: 'select', value: ui, effect: 'immediate', options: SETTINGS_UI_VALUES.map(option => ({ value: option, label: t(`settingsUi_${option}`), source: 'built-in' as const })) }}
+        disabled={false}
+        copy={dshCopy}
+        onChange={chooseUi}
+      />
+      {ui === 'function' || ui === 'frequency' ? (
+        <DshSettingRow
+          setting={{ key: 'settingsPreview', kind: 'select', value: preview ? 'on' : 'off', effect: 'immediate', options: [{ value: 'on', label: 'on', source: 'built-in' }, { value: 'off', label: 'off', source: 'built-in' }] }}
+          disabled={false}
+          copy={dshCopy}
+          onChange={choosePreview}
+        />
+      ) : null}
+    </DshSettingsGroup>
+  )
+  const noticesCard = <SessionNoticesCard t={t} />
+  const usageCard = <PlanUsageCard t={t} load={loadPlanUsage} />
+
+  return (
+    <div style={styles.settingsPage} data-settings-ui={ui}>
+      {heroBlock}
+      {ui === 'classic' || ui === 'dsh' ? <>
+        {diagnosticsCard}
+        {usageCard}
+        {ui === 'classic' ? classicSettingsCard : dshSettingsCard}
+        {jiraCard}
+        {noticesCard}
+        {updateCard}
+        {securityCard}
+      </> : <>
+        {groupedSettings}
+        {jiraCard}
+        {noticesCard}
+        {diagnosticsCard}
+        {usageCard}
+        {updateCard}
+        {securityCard}
+      </>}
+      {layoutPicker}
     </div>
   )
 }
