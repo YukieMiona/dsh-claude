@@ -23,7 +23,7 @@ elif [ $rc -eq 3 ]; then echo "CHECK NOT RUN: PC busy for 45 min"; cat /tmp/clau
 elif [ $rc -ne 0 ]; then echo "CHECK FAILED (PC)"; cat /tmp/claude-0/check-ship.log; exit 1
 else timeout 900 pnpm run build >> /tmp/claude-0/check-ship.log 2>&1 || { echo "BUILD FAILED"; exit 1; }; fi
 grep -E 'Tests ' /tmp/claude-0/check-ship.log | tail -1
-git add -A src test lib
+git add -A src test lib docs scripts
 git commit -q -F "$1"
 git log --oneline -1
 git -c credential.helper= -c credential.helper='!gh auth git-credential' push -q origin master
