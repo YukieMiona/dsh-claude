@@ -103,9 +103,12 @@ describe('title mark and switch', () => {
     expect(markTitle(`${TITLE_MARK}DSH`, false)).toBe('DSH')
   })
 
-  it('is on by default only where the browser already granted notices', () => {
+  it('is off until the reader turns it on, and then only where the browser granted notices', () => {
+    // Opt-in since 2026-12-10 (owner): on by default they were more noise than help.
     const store = new Map<string, string>()
     const storage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value) } }
+    expect(desktopNoticesOn(storage, 'granted')).toBe(false)
+    store.set(NOTICES_STORAGE_KEY, 'on')
     expect(desktopNoticesOn(storage, 'granted')).toBe(true)
     expect(desktopNoticesOn(storage, 'default')).toBe(false)
     store.set(NOTICES_STORAGE_KEY, 'off')
@@ -154,7 +157,8 @@ function harness(options: { ready?: boolean; throws?: boolean; failFirstWorker?:
   const env: NoticeEnvironment = {
     document,
     window: { addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window), focus },
-    storage: undefined,
+    // The reader turned notices on: they are opt-in.
+    storage: { getItem: (key: string) => key === NOTICES_STORAGE_KEY ? 'on' : null, setItem: () => {} },
     Notification: FakeNotification as unknown as NoticeEnvironment['Notification'],
     serviceWorker: { getRegistration } as unknown as NoticeEnvironment['serviceWorker'],
     MutationObserver,

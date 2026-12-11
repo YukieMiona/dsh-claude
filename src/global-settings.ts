@@ -355,7 +355,8 @@ const LINKED_REPOSITORIES: SelectSettingDescriptor = {
 }
 
 /** A shown/hidden switch for one piece of the plugin's own chat chrome,
- *  applied by the Client at once. Shown is the default and is not stored. */
+ *  applied by the Client at once. Hidden is the default and is not stored:
+ *  the owner hid all of these, and they did not work well (2026-12-10). */
 export const DISPLAY_SWITCH_VALUES = ['shown', 'hidden'] as const
 export type DisplaySwitch = (typeof DISPLAY_SWITCH_VALUES)[number]
 
@@ -369,11 +370,11 @@ function displaySwitch(key: 'turnDuration' | 'workingDock'): SelectSettingDescri
       return DISPLAY_SWITCH_VALUES.map(value => ({ value, label: value, source: 'built-in' as const }))
     },
     read(document) {
-      return document[key] === 'hidden' ? 'hidden' : 'shown'
+      return document[key] === 'shown' ? 'shown' : 'hidden'
     },
     apply(document, value) {
       if (value !== 'shown' && value !== 'hidden') throw new Error(`Invalid value for global setting ${key}`)
-      if (value === 'shown') delete document[key]
+      if (value === 'hidden') delete document[key]
       else document[key] = value
     },
   }
