@@ -297,3 +297,16 @@ describe('native tool rows', () => {
     }).toThrow(/advertised/)
   })
 })
+
+describe('hostToolName for bridged DSH tools (experiment dshToolCards)', () => {
+  it('keeps the bridged name while the experiment is off', () => {
+    expect(hostToolName('mcp__dsh__subagent', false)).toBe('mcp__dsh__subagent')
+  })
+  it('uses the DSH card name for known tools when on, and leaves others alone', () => {
+    expect(hostToolName('mcp__dsh__subagent', true)).toBe('subagent')
+    expect(hostToolName('mcp__dsh__timeline_tasks', true)).toBe('timeline_tasks')
+    expect(hostToolName('mcp__dsh__sentinel_watch', true)).toBe('mcp__dsh__sentinel_watch')
+    expect(hostToolName('mcp__other__subagent', true)).toBe('mcp__other__subagent')
+    expect(hostToolName('Bash', true)).toBe('bash')
+  })
+})

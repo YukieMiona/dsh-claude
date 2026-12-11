@@ -313,7 +313,7 @@ export function planUsageTone(utilization: number | undefined): { fill: string; 
     return { fill: 'var(--dsw-alias-state-error-primary)', text: 'var(--dsw-alias-state-error-primary)' }
   }
   if (utilization !== undefined && utilization >= PLAN_USAGE_WARNING_AT) {
-    return { fill: 'var(--dsw-alias-state-warning-primary, #d69e2e)', text: 'var(--dsw-alias-state-warning-primary, #d69e2e)' }
+    return { fill: 'var(--dsw-alias-state-warn-primary)', text: 'var(--dsw-alias-state-warn-primary)' }
   }
   return {
     fill: utilization === undefined ? 'transparent' : 'var(--dsw-static-blue-450)',
@@ -1491,7 +1491,7 @@ export const dockDot: CSSProperties = {
 export const dockDotTone: Record<'neutral' | 'success' | 'warning' | 'error' | 'merged', CSSProperties> = {
   neutral: { background: 'var(--dsw-alias-label-tertiary, #8a8f98)' },
   success: { background: 'var(--dsw-alias-state-success-primary, #2da44e)' },
-  warning: { background: 'var(--dsw-alias-state-warning-primary, #d69e2e)' },
+  warning: { background: 'var(--dsw-alias-state-warn-primary)' },
   error: { background: 'var(--dsw-alias-state-error-primary, #d64545)' },
   merged: { background: 'var(--dsw-static-purple-450, #8250df)' },
 }
@@ -1741,7 +1741,7 @@ export const repositoryItemSuccess: CSSProperties = {
 }
 
 export const repositoryItemWarning: CSSProperties = {
-  color: 'var(--dsw-alias-state-warning-primary, #d69e2e)',
+  color: 'var(--dsw-alias-state-warn-primary)',
 }
 
 export const repositoryItemError: CSSProperties = {
@@ -1907,9 +1907,9 @@ export const repositoryUpdateTrigger: CSSProperties = {
  *  rather than an available action, so it carries the warning tone. */
 export const repositoryConflictTrigger: CSSProperties = {
   ...repositoryUpdateTrigger,
-  borderColor: 'color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d69e2e) 55%, transparent)',
-  background: 'color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d69e2e) 14%, transparent)',
-  color: 'var(--dsw-alias-state-warning-primary, #d69e2e)',
+  borderColor: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, transparent)',
+  background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent)',
+  color: 'var(--dsw-alias-state-warn-primary)',
 }
 
 export const repositoryChecksFrame: CSSProperties = {

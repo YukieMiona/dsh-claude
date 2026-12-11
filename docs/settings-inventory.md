@@ -1,5 +1,7 @@
 # dsh-claude 设置页现状清单（2026-12-10）
 
+第 1–6 节是 2026-12-10 改版前的基线，之后的改动见第 7 节。
+
 来源：`src/global-settings.ts`（11 个描述符）、`src/client/ClaudeCodeSettings.tsx`（764 行）、`src/client/push-devices.tsx`、`src/client/locales.ts`、`src/index.ts`（插件配置）、本机 `~/.dsh/plugins/dsh-claude/settings.json`、`/root/.dsh/profiles/web/cordis.patch.yml`。默认值和本机值由 `readGlobalSettings()` 实际读出（空目录 = 默认）。
 
 ## 1. 页面结构（从上到下）
@@ -115,7 +117,7 @@ DSH 的对照：
 | `function` | 设置在前，分为会话、显示、进程；状态类卡片在后 | 同 `dsh` |
 | `frequency` | "常用"5 项展开，"高级"5 项折叠；状态类卡片在后 | 同 `dsh` |
 
-测量方法：PC 上的 headless Chrome，浏览器只能访问 `127.0.0.1`（见 `remote-pc-compute` 技能）。脚本 `measure-layout.mjs` 先写入开关，再打开设置页。位置单位是"屏"，即元素顶边到内容顶部的距离除以可见高度。每个组合测 1 次。原始数据在 `/root/Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/prototypes/measurements.jsonl`，截图在同一目录。本机显示 10 项设置（`prose` 被隐藏）。
+测量方法：PC 上的 headless Chrome，只打开 DSH 页面（`127.0.0.1`）。脚本 `measure-layout.mjs` 先写入开关，再打开设置页。位置单位是"屏"，即元素顶边到内容顶部的距离除以可见高度。每个组合测 1 次。原始数据在 `/root/Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/prototypes/measurements.jsonl`，截图在同一目录。本机显示 10 项设置（`prose` 被隐藏）。
 
 | 版式 | 尺寸 | 第一屏内的设置 | 第一项 | 最后一项 | 额外点击 | 整页屏数 | DOM 节点 |
 |---|---|---|---|---|---|---|---|
@@ -145,3 +147,49 @@ DSH 的对照：
 - 分组版式里，Jira 和通知两张卡片还是旧样式（衬线标题、标签在左）。正式改版时要一起换成 DSH 行。
 - DSH 行里的说明文字很长。"默认权限模式"的说明有 6 行，直接显示会让行变得很高，所以原型把说明放进 ⓘ 提示。
 - `prose` 在原生渲染器下被隐藏，但仍然生效（第 4 节）。所有版式都受影响。
+
+## 7. 按 dsh-plugin-ui 规范改版（2026-12-10）
+
+规范：技能 `dsh-plugin-ui`（`~/.dsh/skills/dsh-plugin-ui/`），每条规则有一份 ADR（U1–U7）。检查脚本 `scripts/ui_lint.py` 读取设置清单和样式文件。
+
+**删除的功能（已确认的决定）**
+- Web Push：服务端推送、设备列表、推送延迟、测试按钮，连同 `src/notices/` 和 `push-devices.tsx`。
+- dsh-claude 的桌面通知：它和 dsh-claude-style 的 `systemNotifications` 重复。两者在同样的事件上通知：会话需要输入，或任务结束。标签页标题前的"●"标记保留（`watchTabMark`）。
+- 设置页原型 `dsh`、`function`、`frequency` 和实时预览。
+
+**新版式 `clean`**
+- 由 `src/client/settings-manifest.ts` 声明生成：每项设置一行，写明控件、分组、父项和文案键。`scripts/settings-manifest.mts` 把它导出成 lint 用的清单。
+- 不用卡片，只用分组标签和细线分隔的行（U2）。两到四个选项用分段控件，开关类用开关，其余用菜单（U3）。
+- 依赖：`permissionMode` 挂在 `permissionSelector` 下面。权限选择器是 DSH 原生时，这一行保留，变灰，并附一句原因（U4）。`prose` 在原生渲染器下也照样显示。
+- 说明文字按 D98 重写，只写影响范围（U5）。
+
+**lint 结果**（`/root/Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/lint/`）
+- 旧版清单：18 条。说明超长 13 条，说明重复标题 2 条，两项选择用菜单 3 条。
+- 新版清单：0 条。
+- 设置页文件里的颜色字面量：1 条（`#d69e2e`，已删除）。
+- 令牌名检查发现 `--dsw-alias-state-warning-primary` 在 DSH 中不存在，共 8 处，一直显示后备颜色。已改为 `--dsw-alias-state-warn-primary`。`styles.ts` 里另有 8 个未定义的令牌名，共 20 处，属于聊天区，留待之后处理。
+
+**测量**：PC 上的 headless Chrome，只打开 DSH 页面。每个组合测 1 次。数据和截图在 `notes/settings-redo/clean/`。
+
+| 版式 | 尺寸 | 第一屏内的设置 | 第一项 | 最后一项 | 整页屏数 |
+|---|---|---|---|---|---|
+| classic | 桌面 | 0 / 10 | 1.40 | 2.39 | 4.0 |
+| classic | 手机 | 0 / 10 | 1.77 | 2.86 | 4.7 |
+| clean | 桌面 | 9 / 11 | 0.10 | 1.23 | 3.2 |
+| clean | 手机 | 7 / 11 | 0.11 | 1.61 | 4.1 |
+
+单一变量的对照（clean 为基准，只改一项）：
+
+| 变量 | 桌面最后一项 | 手机最后一项 | 手机第一屏设置 | 手机平均行高 | 其他 |
+|---|---|---|---|---|---|
+| 基准 | 1.23 | 1.61 | 7 | 91px | |
+| 卡片 | 1.25 | 1.74 | 6 | 100px | 手机整页 4.6 屏 |
+| 全部用菜单 | 1.23 | 1.39 | 8 | 79px | 改一项要 2 次点击，分段控件是 1 次 |
+| 说明放进 ⓘ | 1.05 | 1.29 | 8 | 71px | 每读一条说明要 1 次点击或悬停 |
+
+渲染时间 471–954 ms。单次测量的波动大于版式之间的差，所以没有可测量的差别。两种尺寸都没有横向溢出。
+
+**按数据的推荐**
+- 不用卡片：卡片在桌面上几乎不变，在手机上更长（+0.13 屏），第一屏少一项。
+- 保留分段控件：它在手机上多占 0.22 屏，因为控件会换到文字下面。但改一项少 1 次点击，当前值和所有选项也一眼可见。
+- 说明直接显示：放进 ⓘ 能省 0.18–0.32 屏，但每条说明多 1 次操作。按 D98 重写后，每条说明只有一行。

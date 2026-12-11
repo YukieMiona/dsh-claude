@@ -18,9 +18,6 @@ import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, MAX_EXTRA_REPOSITORIES,
 import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
-import { mountSessionNotices } from './notices/mount.ts'
-import { WEB_PUSH_ENABLED } from './notices/contract.ts'
-import { registerPushRoutes } from './notices/push-routes.ts'
 import { keeperSupported, keeperTrace, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
@@ -342,9 +339,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // file read; refreshed whenever the Settings panel writes.
   let permissionSelector: ClaudePermissionSelector = await readPermissionSelector()
   const sidecar = new ClaudeSidecarRepository()
-  // Web Push of turn ends, permissions and questions; a sibling of the
-  // sidecar's sessions folder.
-  const sessionNotices = WEB_PUSH_ENABLED ? mountSessionNotices(ctx, dshHomePath('plugins', 'dsh-claude', 'push')) : undefined
   const repositoryStatus = new RepositoryStatusService(subprocess)
   const repositorySetup = new RepositorySetupService(subprocess, {
     branchPrefix: () => readWorktreeBranchPrefix(),
@@ -366,7 +360,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     runtime: subprocess,
     // Approvals push from the Host's approval events, for every session.
     approval: ctx.approval,
-    userQuestions: sessionNotices === undefined ? ctx.userQuestions : sessionNotices.notices.wrapQuestions(ctx.userQuestions),
+    userQuestions: ctx.userQuestions,
     config: supervisorConfig,
     resolveAgent: sessionId => ctx.agents.get(sessionId as never),
     hostStopping: () => hostStopping(ctx),
@@ -804,7 +798,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.effect(() => () => repositoryStatus.dispose(), 'dsh-claude: repository status cache')
   ctx.inject(['webServer'], webCtx => {
     registerClaudeClientDiagnosticsRoute(webCtx)
-    if (sessionNotices !== undefined) registerPushRoutes(webCtx, { store: sessionNotices.store, send: sessionNotices.send })
     registerClaudeDoctorRoutes(webCtx, subprocess, supervisor, supervisorConfig, bootFailure)
     const desktopActions = webCtx.get('desktopActions') as { requestRestart?: () => void } | undefined
     registerClaudeUpdateRoutes(webCtx, subprocess, {

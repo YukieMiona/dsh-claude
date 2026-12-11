@@ -58,8 +58,7 @@ import { bindRepositoryLease, prepareRepository, sweepWorktrees, type Repository
 import { assignJiraTicket, ticketContext, ticketPrompt } from './jira-api.ts'
 import { en, zh, type ClaudeCodeSettingsKey } from './locales.ts'
 import { mainSessionId } from './main-session.ts'
-import type { SessionNoticeEvent } from '../notices/contract.ts'
-import { browserNoticeEnvironment, openWhenReady, watchOpenRequests, watchSessionNotices, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
+import { browserTabMarkEnvironment, watchTabMark, type NoticeSessionList, type NoticeStatusTable } from './session-notices.ts'
 import { releaseAfterSubmission, retainForHandoff } from './session-handoff.ts'
 import { createOverlayChannel } from './ClaudePromptList.tsx'
 import { ClaudeHistorySearch } from './ClaudeHistorySearch.tsx'
@@ -124,16 +123,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 export const name = 'dsh-claude-client'
-
-const NOTICE_LABELS: Readonly<Record<SessionNoticeEvent, ClaudeCodeSettingsKey>> = {
-  finished: 'noticeFinished',
-  failed: 'noticeFailed',
-  permission: 'noticePermission',
-  question: 'noticeQuestion',
-}
-
-/** How long a `?dshc-open` request waits for the session list to be ready. */
-export const OPEN_REQUEST_WAIT_MS = 120_000
 
 export const inject = ['slots', 'locale', 'remote', 'remote.agentPresets', 'remote.workspaceFiles', 'remote.session', 'sessions', 'uiSession', 'uiConversation', 'workspaces', 'inputTriggers', 'conversation', 'connection', 'sidebarRight', 'sidebarRightTabs']
 
@@ -213,7 +202,7 @@ export function apply(ctx: Context): void {
       console.warn(`dsh-claude: cannot open session ${id}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  // Tab mark and desktop notice for every top-level session, DeepSeek ones too.
+  // Tab mark for every top-level session, DeepSeek ones too.
   // The status table is the Host's own (ui-session-status); reading it here
   // keeps the plugin off any timer.
   // Optional: a profile without the status table (any but the Web bundle)
@@ -222,45 +211,13 @@ export function apply(ctx: Context): void {
     const sessionStatus = (inner.get('uiSession') as { sessionStatus?: NoticeStatusTable } | undefined)?.sessionStatus
     if (sessionStatus === undefined) return
     const list = sessions.list as unknown as NoticeSessionList
-    inner.effect(() => watchSessionNotices({
+    inner.effect(() => watchTabMark({
       status: sessionStatus,
       sessions: list,
       onScreen: () => mainSessionId(sessions.list.getSnapshot()),
-      open: id => { openSession(id as SessionId) },
-      label: event => t(NOTICE_LABELS[event]),
-      untitled: t('noticesUntitled'),
-      env: browserNoticeEnvironment(),
-    }), 'dsh-claude: session notices')
+      env: browserTabMarkEnvironment(),
+    }), 'dsh-claude: tab mark')
   })
-  if (typeof window !== 'undefined') {
-    // At page load the session list is still filling, and after a restart
-    // it fills only once the connection is up (about 33 s on this Host,
-    // measured 2026-12-06). A request waits for the list to be ready, not for
-    // a fixed time: a 15 s cap gave up first, and the Host's own restore then
-    // showed the previous tab. 120 s bounds a Host that never gets ready.
-    const pendingOpens = new Set<() => void>()
-    const openWhenListed = (id: string): void => {
-      if (sessions === undefined) {
-        openSession(id as SessionId)
-        return
-      }
-      // Declared first: a listed session settles inside openWhenReady.
-      let stop: (() => void) | undefined
-      let settled = false
-      stop = openWhenReady(sessions.list, id, ready => { openSession(ready as SessionId) }, message => { console.warn(`dsh-claude: ${message}`) }, OPEN_REQUEST_WAIT_MS, () => {
-        settled = true
-        if (stop !== undefined) pendingOpens.delete(stop)
-      })
-      if (!settled) pendingOpens.add(stop)
-    }
-    ctx.effect(() => () => { for (const stop of [...pendingOpens]) stop() }, 'dsh-claude: pending session opens')
-    ctx.effect(() => watchOpenRequests(
-      openWhenListed,
-      window.location,
-      window.history,
-      'serviceWorker' in navigator ? navigator.serviceWorker : undefined,
-    ), 'dsh-claude: open a session from a notice')
-  }
   // Deleting a workspace only mutates the durable registry -- no agent edge,
   // no server-side event -- so the Host would never tell the plugin its
   // worktree is now unclaimed. Watching the list here is the only place that

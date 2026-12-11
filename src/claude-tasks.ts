@@ -16,6 +16,39 @@ export interface ClaudeTaskRecord {
   readonly id: string
   readonly subject: string
   readonly status: TodoItem['status']
+  readonly description?: string
+  /** The present-tense line Claude shows while the task runs. */
+  readonly activeForm?: string
+  /** Ids of the tasks this one waits for. */
+  readonly blockedBy?: readonly string[]
+  /** Progress Claude reported through TaskUpdate metadata (timeline-sync.ts). */
+  readonly progress?: readonly [number, number]
+  readonly weight?: number
+  readonly result?: string
+}
+
+/** Optional fields of one task file; anything malformed is left out. */
+function taskExtras(task: Record<string, unknown>): Omit<ClaudeTaskRecord, 'id' | 'subject' | 'status'> {
+  const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+  const extras: { -readonly [K in keyof Omit<ClaudeTaskRecord, 'id' | 'subject' | 'status'>]?: ClaudeTaskRecord[K] } = {}
+  const description = text(task.description)
+  if (description !== undefined) extras.description = description
+  const activeForm = text(task.activeForm)
+  if (activeForm !== undefined) extras.activeForm = activeForm
+  if (Array.isArray(task.blockedBy)) {
+    const ids = task.blockedBy.filter((id): id is string => typeof id === 'string' && id !== '')
+    if (ids.length > 0) extras.blockedBy = ids
+  }
+  const metadata = task.metadata !== null && typeof task.metadata === 'object' ? task.metadata as Record<string, unknown> : {}
+  const progress = metadata.progress
+  if (Array.isArray(progress) && progress.length === 2 && progress.every(n => typeof n === 'number' && Number.isFinite(n))) {
+    const [done, total] = progress as [number, number]
+    if (total > 0 && done >= 0 && done <= total) extras.progress = [done, total]
+  }
+  if (typeof metadata.weight === 'number' && Number.isFinite(metadata.weight) && metadata.weight > 0) extras.weight = metadata.weight
+  const result = text(metadata.result)
+  if (result !== undefined) extras.result = result
+  return extras
 }
 
 /** The list in task id order, or undefined when the folder cannot be read
@@ -43,11 +76,11 @@ export async function readClaudeTaskRecords(dir: string): Promise<readonly Claud
   const records: ClaudeTaskRecord[] = []
   for (const name of names) {
     try {
-      const task = JSON.parse(await readFile(join(dir, name), 'utf8')) as { subject?: unknown; status?: unknown }
+      const task = JSON.parse(await readFile(join(dir, name), 'utf8')) as { subject?: unknown; status?: unknown } & Record<string, unknown>
       const subject = typeof task.subject === 'string' ? task.subject.trim() : ''
       const status = task.status === 'in_progress' || task.status === 'completed' ? task.status : task.status === 'pending' ? 'pending' : undefined
       if (subject === '' || status === undefined) continue
-      records.push({ id: name.slice(0, -'.json'.length), subject, status })
+      records.push({ id: name.slice(0, -'.json'.length), subject, status, ...taskExtras(task) })
     } catch {
       // A file being written right now: the next task call reads it.
     }

@@ -47,7 +47,8 @@ import { normalizeSdkMessage, type NormalizedSdkMessage } from './sdk-messages.t
 import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './native-tool-rows.ts'
 import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
 import { claudeTasksDir, readClaudeTaskRecords, todosOf, type ClaudeTaskRecord } from './claude-tasks.ts'
-import { syncClaudeTree, type DshToolCall } from './timeline-sync.ts'
+import { syncClaudeTree, type DshToolCall, type TimelineProgressMode } from './timeline-sync.ts'
+import { timelineProgressMode, timelineProgressPrompt } from './experiments.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -229,6 +230,12 @@ export const FILE_LINK_PROMPT =
   + 'adding only enough parent directories to distinguish files; keep full paths out of labels. Never write a file path as bare inline code.'
 
 export const SYSTEM_PROMPT_APPEND = `${PLAN_MODE_HANDOFF_PROMPT}\n\n${FILE_LINK_PROMPT}`
+
+/** The append for a new Claude process; a progress experiment adds its lines (experiments.ts). */
+export function systemPromptAppend(mode: TimelineProgressMode): string {
+  const progress = timelineProgressPrompt(mode)
+  return progress === '' ? SYSTEM_PROMPT_APPEND : `${SYSTEM_PROMPT_APPEND}\n\n${progress}`
+}
 
 /** The live equivalent of a thinking mode, or undefined when the mode is a
  *  start-time shape the CLI will not take later: `off` disables thinking through
@@ -2380,7 +2387,7 @@ export class ClaudeSupervisor {
       pathToClaudeCodeExecutable: this.#config.executablePath,
       cwd,
       settingSources: ['user', 'project', 'local'],
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: SYSTEM_PROMPT_APPEND },
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: systemPromptAppend(timelineProgressMode()) },
       tools: { type: 'preset', preset: 'claude_code' },
       includePartialMessages: true,
       // The Host job list renders a per-task stop control (see host-jobs.ts).
@@ -3823,7 +3830,7 @@ export class ClaudeSupervisor {
     if (call === undefined) return
     const previous = this.#treeSyncs.get(sessionId) ?? Promise.resolve()
     const next = previous
-      .then(() => syncClaudeTree(call, active.agent.session.snapshotEvents() as never, records))
+      .then(() => syncClaudeTree(call, active.agent.session.snapshotEvents() as never, records, timelineProgressMode()))
       .catch(error => { this.#logger?.warn(`dsh-claude: Timeline task tree sync failed for ${sessionId}: ${errorSummary(error)}`) })
     this.#treeSyncs.set(sessionId, next)
     void next.finally(() => { if (this.#treeSyncs.get(sessionId) === next) this.#treeSyncs.delete(sessionId) })

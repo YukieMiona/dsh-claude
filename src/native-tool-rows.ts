@@ -42,14 +42,29 @@ export const HOST_TOOL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   TodoWrite: 'todo_write',
 })
 
+import { dshToolCardsOn } from './experiments.ts'
+
 /** Claude tools the plugin keeps drawing: a Task or Agent card nests its
  *  subagent's calls, an AskUserQuestion card shows the answers, and the Host
  *  has no card for a Workflow (it drew a generic row with the raw script). */
 export const PLUGIN_DRAWN_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent', 'AskUserQuestion', 'Workflow'])
 
+/** Bridged DSH tools (`mcp__dsh__<name>`) whose DSH card reads the same
+ *  arguments and the same result text the bridge passes through, so the
+ *  card can take the bare name (experiment `dshToolCards`, 2026-12-10). */
+export const DSH_CARD_TOOLS: ReadonlySet<string> = new Set([
+  'subagent', 'wait_agent', 'list_agents', 'send_message', 'list_subagent_models', 'timeline_tasks', 'timeline_tree',
+])
+const DSH_BRIDGE_PREFIX = 'mcp__dsh__'
+
 /** The Host card name for one Claude tool. */
-export function hostToolName(name: string): string {
-  return Object.hasOwn(HOST_TOOL_NAMES, name) ? HOST_TOOL_NAMES[name]! : name
+export function hostToolName(name: string, dshCards: boolean = dshToolCardsOn()): string {
+  if (Object.hasOwn(HOST_TOOL_NAMES, name)) return HOST_TOOL_NAMES[name]!
+  if (dshCards && name.startsWith(DSH_BRIDGE_PREFIX)) {
+    const bare = name.slice(DSH_BRIDGE_PREFIX.length)
+    if (DSH_CARD_TOOLS.has(bare)) return bare
+  }
+  return name
 }
 
 /** A tool result kept in the log is capped: the full output stays in Claude's

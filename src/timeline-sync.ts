@@ -10,8 +10,35 @@ import type { ClaudeTaskRecord } from './claude-tasks.ts'
 
 export const CLAUDE_TODO_TREE_TITLE = 'Claude 待办'
 
-type TreeStatus = 'pending' | 'active' | 'done' | 'retired'
-interface TreeTask { readonly id: string; readonly title: string; readonly status: TreeStatus }
+type TreeStatus = 'pending' | 'active' | 'done' | 'retired' | 'blocked' | 'paused'
+interface TreeTask {
+  readonly id: string
+  readonly title: string
+  readonly status: TreeStatus
+  readonly description?: string
+  readonly note?: string
+  readonly details?: string
+  readonly done?: readonly [number, number]
+  readonly timeShare?: number
+}
+
+/**
+ * How much of a Claude task the sync copies (experiment, 2026-12-10). Read
+ * from `timelineProgress` in the plugin's experiments file; absent means
+ * `status`, the behaviour before the experiment.
+ * - `status`: title and status only. Progress jumps from 0 to 100 %.
+ * - `fields`: also the description, the active line as the note, and
+ *   `blocked` while a task waits for an unfinished one.
+ * - `metadata`: `fields`, plus the progress, weight and result Claude puts
+ *   in TaskUpdate's metadata (SYSTEM_PROMPT_PROGRESS asks for them).
+ * - `tool`: `fields`; Claude writes progress itself with timeline_tasks.
+ */
+export const TIMELINE_PROGRESS_MODES = ['status', 'fields', 'metadata', 'tool'] as const
+export type TimelineProgressMode = typeof TIMELINE_PROGRESS_MODES[number]
+
+export function isTimelineProgressMode(value: unknown): value is TimelineProgressMode {
+  return typeof value === 'string' && (TIMELINE_PROGRESS_MODES as readonly string[]).includes(value)
+}
 interface TreeSnapshot { readonly id: string; readonly title: string; readonly tasks: readonly TreeTask[] }
 
 /** Runs one DSH tool for the session; the text is its result. */
@@ -23,7 +50,14 @@ const STATUS_NOTE: Record<TreeStatus, string> = {
   active: 'Claude Code: in progress',
   done: 'Claude Code: completed',
   retired: 'Claude Code: task deleted',
+  blocked: 'Claude Code: waiting for another task',
+  paused: 'Claude Code: paused',
 }
+const NOTE_MAX = 400
+/** The Timeline's own limits (dsh-timeline records.ts): a longer value refuses the whole batch. */
+const TITLE_MAX = 120
+const DESCRIPTION_MAX = 320
+const clip = (text: string, max: number): string => text.length > max ? `${text.slice(0, max - 1)}…` : text
 
 /** Marks a Claude tree that the user removed from the session. */
 export const REMOVED_TREE = 'removed'
@@ -46,26 +80,88 @@ export function claudeTree(events: readonly { type: string; data: unknown }[]): 
   return undefined
 }
 
+/** The tree status a task should have: blocked while a task it waits for is unfinished. */
+function wantedStatus(record: ClaudeTaskRecord, byId: ReadonlyMap<string, ClaudeTaskRecord>, mode: TimelineProgressMode): TreeStatus {
+  const status = TREE_STATUS[record.status]
+  // Progress reported before Claude marked the task in progress: the work has
+  // started, and the Timeline refuses units on a pending task.
+  if (mode === 'metadata' && status === 'pending' && (record.progress?.[0] ?? 0) > 0) return 'active'
+  if (mode === 'status' || status !== 'pending') return status
+  const waiting = (record.blockedBy ?? []).some(id => { const other = byId.get(id); return other !== undefined && other.status !== 'completed' })
+  return waiting ? 'blocked' : status
+}
+
+/** Units done for an open task; the Timeline completes all units itself when a task is done. */
+function wantedDone(record: ClaudeTaskRecord, status: TreeStatus): readonly [number, number] | undefined {
+  // Done completes every unit itself; pending and blocked tasks hold none.
+  if (record.progress === undefined || status === 'done' || status === 'blocked' || status === 'pending') return undefined
+  const [done, total] = record.progress
+  // An open task never reads as finished: the last unit lands with `done`.
+  return [done >= total ? total - 1 : done, total]
+}
+
 /** The timeline_tasks patches that bring the tree to the task list. */
-export function treePatches(records: readonly ClaudeTaskRecord[], tree: Pick<TreeSnapshot, 'tasks'> | undefined): Record<string, unknown>[] {
+export function treePatches(
+  records: readonly ClaudeTaskRecord[],
+  tree: Pick<TreeSnapshot, 'tasks'> | undefined,
+  mode: TimelineProgressMode = 'status',
+): Record<string, unknown>[] {
   const known = new Map((tree?.tasks ?? []).map(task => [task.id, task]))
+  const byId = new Map(records.map(record => [record.id, record]))
   const patches: Record<string, unknown>[] = []
   const listed = new Set<string>()
+  const rich = mode !== 'status'
+  const withMetadata = mode === 'metadata'
   for (const record of records) {
     const id = `claude-${record.id}`
     listed.add(id)
-    const status = TREE_STATUS[record.status]
     const before = known.get(id)
+    const wanted = wantedStatus(record, byId, mode)
+    // Units already in the tree (Claude wrote them with timeline_tasks) mean
+    // the work started; the Timeline refuses units on a pending task.
+    const status = wanted === 'pending' && (before?.done?.[0] ?? 0) > 0 ? before!.status : wanted
+    const title = clip(record.subject, TITLE_MAX)
+    const description = rich ? clip(record.description ?? '', DESCRIPTION_MAX) : undefined
+    const activeNote = rich && status === 'active' && record.activeForm !== undefined ? clip(record.activeForm, NOTE_MAX) : undefined
+    const done = withMetadata ? wantedDone(record, status) : undefined
+    const weight = withMetadata ? record.weight : undefined
+    const details = withMetadata && status === 'done' && record.result !== undefined ? clip(record.result, 4000) : undefined
     if (before === undefined) {
-      patches.push({ id, title: record.subject, status })
+      patches.push({
+        id, title, status,
+        // Entering blocked or paused needs a reason, also for a new task.
+        ...(status === 'blocked' || status === 'paused' ? { note: STATUS_NOTE[status] } : {}),
+        ...(description ? { description } : {}),
+        ...(done === undefined ? {} : { done }),
+        ...(weight === undefined ? {} : { weight }),
+      })
       continue
     }
     const patch: Record<string, unknown> = { id }
+    const notes: string[] = []
     // The timeline asks a note only for status and structure changes; one on
     // a rename too costs nothing and keeps the atomic batch from a refusal.
-    if (before.title !== record.subject) Object.assign(patch, { title: record.subject, note: 'Claude Code: renamed' })
-    if (before.status !== status) Object.assign(patch, { status, note: STATUS_NOTE[status] })
-    if (Object.keys(patch).length > 1) patches.push(patch)
+    if (before.title !== title) { patch.title = title; notes.push('Claude Code: renamed') }
+    if (description !== undefined && (before.description ?? '') !== description) patch.description = description
+    if (before.status !== status) { patch.status = status; notes.push(STATUS_NOTE[status]) }
+    if (done !== undefined && (before.done?.[0] !== done[0] || before.done?.[1] !== done[1])) {
+      patch.done = done
+      notes.push(`Claude Code: ${done[0]} / ${done[1]}`)
+    }
+    if (weight !== undefined && before.timeShare !== weight) { patch.weight = weight; notes.push(`Claude Code: weight ${weight}`) }
+    if (details !== undefined && (before.details ?? '') !== details) patch.details = details
+    // The note is the task's current line: the active line, then what changed.
+    // The Timeline needs one for a status, done or weight change.
+    const noteChanged = activeNote !== undefined && (before.note ?? '') !== activeNote
+    if (!rich) {
+      // The note before the experiment: the status note wins over the rename note.
+      if (notes.length > 0) patch.note = 'status' in patch ? STATUS_NOTE[status] : notes[0]
+    } else if (notes.length > 0 || noteChanged) {
+      patch.note = clip([activeNote, ...notes].filter(part => part !== undefined).join(' · '), NOTE_MAX)
+    }
+    if (Object.keys(patch).length > 1) {
+      patches.push(patch)
+    }
   }
   for (const [id, task] of known) {
     if (!id.startsWith('claude-') || listed.has(id) || task.status === 'retired') continue
@@ -79,12 +175,13 @@ export async function syncClaudeTree(
   call: DshToolCall,
   events: readonly { type: string; data: unknown }[],
   records: readonly ClaudeTaskRecord[],
+  mode: TimelineProgressMode = 'status',
 ): Promise<void> {
   const found = claudeTree(events)
   // The Timeline tells the model to leave a removed tree removed; so does the sync.
   if (found === REMOVED_TREE) return
   let tree: Pick<TreeSnapshot, 'id' | 'tasks'> | undefined = found
-  const patches = treePatches(records, tree)
+  const patches = treePatches(records, tree, mode)
   if (patches.length === 0) return
   if (tree === undefined) {
     if (records.length === 0) return
