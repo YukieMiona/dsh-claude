@@ -6,6 +6,7 @@ import { dirname, extname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { DEFAULT_TIMELINE_PROGRESS, TIMELINE_PROGRESS_MODES, isTimelineProgressMode } from './timeline-sync.ts'
 import {
   CLAUDE_GLOBAL_SETTINGS_PATH,
   CLAUDE_RENDER_MODES,
@@ -357,6 +358,8 @@ const LINKED_REPOSITORIES: SelectSettingDescriptor = {
 /** A shown/hidden switch for one piece of the plugin's own chat chrome,
  *  applied by the Client at once. Hidden is the default and is not stored:
  *  the owner hid all of these, and they did not work well (2026-12-10). */
+const ON_OFF = ['on', 'off'] as const
+
 export const DISPLAY_SWITCH_VALUES = ['shown', 'hidden'] as const
 export type DisplaySwitch = (typeof DISPLAY_SWITCH_VALUES)[number]
 
@@ -384,6 +387,49 @@ function displaySwitch(key: 'turnDuration' | 'workingDock'): SelectSettingDescri
 const TURN_DURATION = displaySwitch('turnDuration')
 /** The running turn's step and clock above the composer while scrolled up. */
 const WORKING_DOCK = displaySwitch('workingDock')
+
+/** How much of Claude's task list reaches the Timeline tree (timeline-sync.ts).
+ *  "metadata" is the default, chosen by the 2026-12-10 experiment
+ *  (docs/timeline-and-tool-cards-2026-12-10.md). Read on each sync; the
+ *  system prompt line it adds is fixed when a Claude process starts. */
+const TIMELINE_PROGRESS: SelectSettingDescriptor = {
+  key: 'timelineProgress',
+  kind: 'select',
+  document: 'plugin',
+  effect: 'new-session',
+  async options() {
+    return TIMELINE_PROGRESS_MODES.map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    return isTimelineProgressMode(document.timelineProgress) ? document.timelineProgress : DEFAULT_TIMELINE_PROGRESS
+  },
+  apply(document, value) {
+    if (!isTimelineProgressMode(value)) throw new Error('Invalid value for global setting timelineProgress')
+    if (value === DEFAULT_TIMELINE_PROGRESS) delete document.timelineProgress
+    else document.timelineProgress = value
+  },
+}
+
+/** Whether Claude's calls of bridged DSH tools use DSH's own tool cards
+ *  (native-tool-rows.ts). On by default since the 2026-12-10 experiment;
+ *  only the native renderer draws these rows. */
+const DSH_TOOL_CARDS: SelectSettingDescriptor = {
+  key: 'dshToolCards',
+  kind: 'select',
+  document: 'plugin',
+  effect: 'immediate',
+  async options() {
+    return ON_OFF.map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    return document.dshToolCards === 'off' ? 'off' : 'on'
+  },
+  apply(document, value) {
+    if (value !== 'on' && value !== 'off') throw new Error('Invalid value for global setting dshToolCards')
+    if (value === 'on') delete document.dshToolCards
+    else document.dshToolCards = value
+  },
+}
 
 function isBoundedInteger(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
@@ -417,7 +463,7 @@ function integerSetting(
 const MAX_PROCESSES = integerSetting('maxProcesses', 1, MAX_PROCESSES_LIMIT, limits => limits.maxProcesses, 'immediate')
 const IDLE_TIMEOUT_MINUTES = integerSetting('idleTimeoutMinutes', 1, MAX_IDLE_TIMEOUT_MINUTES, limits => Math.max(1, Math.round(limits.idleTimeoutMs / 60_000)))
 
-const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES]
+const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES]
 const DESCRIPTOR_BY_KEY = new Map(DESCRIPTORS.map(descriptor => [descriptor.key, descriptor]))
 let pendingWrite: Promise<unknown> = Promise.resolve()
 

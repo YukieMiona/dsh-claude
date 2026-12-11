@@ -23,9 +23,8 @@ interface TreeTask {
 }
 
 /**
- * How much of a Claude task the sync copies (experiment, 2026-12-10). Read
- * from `timelineProgress` in the plugin's experiments file; absent means
- * `status`, the behaviour before the experiment.
+ * How much of a Claude task the sync copies: the global setting
+ * `timelineProgress` (global-settings.ts), default `metadata`.
  * - `status`: title and status only. Progress jumps from 0 to 100 %.
  * - `fields`: also the description, the active line as the note, and
  *   `blocked` while a task waits for an unfinished one.
@@ -35,6 +34,7 @@ interface TreeTask {
  */
 export const TIMELINE_PROGRESS_MODES = ['status', 'fields', 'metadata', 'tool'] as const
 export type TimelineProgressMode = typeof TIMELINE_PROGRESS_MODES[number]
+export const DEFAULT_TIMELINE_PROGRESS: TimelineProgressMode = 'metadata'
 
 export function isTimelineProgressMode(value: unknown): value is TimelineProgressMode {
   return typeof value === 'string' && (TIMELINE_PROGRESS_MODES as readonly string[]).includes(value)
@@ -154,7 +154,7 @@ export function treePatches(
     // The Timeline needs one for a status, done or weight change.
     const noteChanged = activeNote !== undefined && (before.note ?? '') !== activeNote
     if (!rich) {
-      // The note before the experiment: the status note wins over the rename note.
+      // In status mode the note is the original one: the status note wins over the rename note.
       if (notes.length > 0) patch.note = 'status' in patch ? STATUS_NOTE[status] : notes[0]
     } else if (notes.length > 0 || noteChanged) {
       patch.note = clip([activeNote, ...notes].filter(part => part !== undefined).join(' · '), NOTE_MAX)

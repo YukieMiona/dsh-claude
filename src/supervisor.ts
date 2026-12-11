@@ -48,7 +48,7 @@ import { NativeToolRows, type NativeRowsSupport, type ProseBlock } from './nativ
 import { NativeSteps, type ProxyResult, type StepToolCall } from './native-steps.ts'
 import { claudeTasksDir, readClaudeTaskRecords, todosOf, type ClaudeTaskRecord } from './claude-tasks.ts'
 import { syncClaudeTree, type DshToolCall, type TimelineProgressMode } from './timeline-sync.ts'
-import { timelineProgressMode, timelineProgressPrompt } from './experiments.ts'
+import { timelineProgressMode, timelineProgressPrompt } from './live-settings.ts'
 import { claudeModelRow, claudeModelValue, recordClaudeModels } from './model-catalog.ts'
 import { readPlanUsageFrom } from './plan-usage.ts'
 import {
@@ -231,7 +231,7 @@ export const FILE_LINK_PROMPT =
 
 export const SYSTEM_PROMPT_APPEND = `${PLAN_MODE_HANDOFF_PROMPT}\n\n${FILE_LINK_PROMPT}`
 
-/** The append for a new Claude process; a progress experiment adds its lines (experiments.ts). */
+/** The append for a new Claude process; the Timeline progress setting adds its lines (live-settings.ts). */
 export function systemPromptAppend(mode: TimelineProgressMode): string {
   const progress = timelineProgressPrompt(mode)
   return progress === '' ? SYSTEM_PROMPT_APPEND : `${SYSTEM_PROMPT_APPEND}\n\n${progress}`

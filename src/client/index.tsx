@@ -20,7 +20,7 @@ import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeAct
 import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
 import { backgroundToolCall } from './background-task-api.ts'
 import { cachedExists, sessionFileAddress, type FileMentionSource } from './file-mentions.ts'
-import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeSettingsInjected } from './ClaudeCodeSettings.tsx'
+import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeSettingsInjected, type PluginConfigForm } from './ClaudeCodeSettings.tsx'
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
 import { applyDisplaySwitches } from './display-switches.ts'
@@ -947,6 +947,20 @@ ${error.stack ?? ''}`
     id: 'claude-code',
     order: 16,
     label: () => t('nav'),
-    inject: (): ClaudeCodeSettingsInjected => ({ t }),
+    inject: (): ClaudeCodeSettingsInjected => ({ t, pluginConfig: pluginConfigForm(ctx) }),
   }, ClaudeCodeSettings))
+}
+
+/** The profile entry id of this plugin (the server's `name`). */
+const PLUGIN_CONFIG_ENTRY = 'llm-claude'
+
+/** The plugin's own profile entry (`llm-claude`) as a Host config form, or
+ *  undefined where the Host serves no config forms. Not in `inject`, so a
+ *  Host without the settings service still loads the plugin. */
+function pluginConfigForm(ctx: Context): PluginConfigForm | undefined {
+  try {
+    return (ctx.get('configForms') as { get(id: string): PluginConfigForm } | undefined)?.get(PLUGIN_CONFIG_ENTRY)
+  } catch {
+    return undefined
+  }
 }

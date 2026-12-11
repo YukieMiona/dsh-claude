@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { timelineProgressMode } from '../src/experiments.ts'
+import { timelineProgressMode } from '../src/live-settings.ts'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
