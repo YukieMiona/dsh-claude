@@ -349,6 +349,29 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: [] } } })
   })
 
+  it('keeps the picker checklist locked until every overlapping save answers', async () => {
+    // Review of 5767a4a: one pendingKey slot was cleared by the first answer, so a
+    // toggle during a later pending reset could send the old list and undo it.
+    const page = await render()
+    const pickerRow = row(page, 'modelPicker')
+    await act(async () => { (pickerRow.querySelector('.dsh-claude-clean-drill') as HTMLButtonElement).click() })
+    const resolvers: Array<() => void> = []
+    vi.mocked(transport.pluginWrite).mockImplementation(() => new Promise(resolve => { resolvers.push(() => { resolve(view) }) }))
+    try {
+      const toggle = row(page, 'autoCompactEnabled').querySelector('[role=switch]') as HTMLElement
+      await act(async () => { toggle.click() })
+      await act(async () => { (pickerRow.querySelector('.dsh-claude-clean-reset') as HTMLButtonElement).click() })
+      expect(resolvers).toHaveLength(2)
+      await act(async () => { resolvers[0]!() })
+      const boxes = [...page.querySelectorAll('[data-list-option] input[type=checkbox]')] as HTMLInputElement[]
+      expect(boxes.every(box => box.disabled)).toBe(true)
+      await act(async () => { resolvers[1]!() })
+      expect(boxes.every(box => !box.disabled)).toBe(true)
+    } finally {
+      vi.mocked(transport.pluginWrite).mockImplementation(async () => view)
+    }
+  })
+
   it('sends off from the auto-compact switch', async () => {
     const page = await render()
     const toggle = row(page, 'autoCompactEnabled').querySelector('[role=switch]') as HTMLElement
@@ -356,9 +379,10 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { autoCompactEnabled: 'off' } } })
   })
 
-  it('keeps small text at 4.5:1 in both schemes', async () => {
+  it('uses the text colours that axe measured at 4.5:1 or more', async () => {
     // axe color-contrast (2026-12-12): label-tertiary meta text gave 3.44:1 in light,
-    // the info Tag's text on its own tint 2.81:1 light and 4.1:1 dark.
+    // the info Tag's text on its own tint 2.81:1 light and 4.1:1 dark. This test pins the
+    // CSS only; the ratios come from contrast.mjs in the live page (dsh-ui-probe).
     await render()
     const css = document.head.querySelector('style[data-dsh-claude-settings-clean]')!.textContent!
     expect(css).toContain('-label-meta{flex:none;font-size:calc(12px * var(--dsh-claude-interface-font-scale,1));font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-secondary)}')

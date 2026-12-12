@@ -260,6 +260,9 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   /** A failed read belongs to the page; a failed write belongs to its row. */
   const [globalSettingsError, setGlobalSettingsError] = useState<{ key: string | undefined; failure: RequestFailure }>()
   const [pendingKey, setPendingKey] = useState<string>()
+  // Saves can overlap (a switch, then a reset): count them, so the first answer does not unlock a row whose own save is still pending.
+  const inFlight = useRef(0)
+  const [savesInFlight, setSavesInFlight] = useState(0)
   const [revision, setRevision] = useState(0)
   const [jiraStatus, setJiraStatus] = useState<JiraStatus>()
   const [jiraError, setJiraError] = useState<RequestFailure>()
@@ -323,6 +326,8 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const requestGlobalSettings = useCallback(async (changes?: Record<string, string | readonly string[]>) => {
     const key = changes === undefined ? undefined : Object.keys(changes)[0]
     setPendingKey(key)
+    inFlight.current += 1
+    setSavesInFlight(inFlight.current)
     setGlobalSettingsError(undefined)
     try {
       const payload = changes === undefined
@@ -342,7 +347,9 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       // A refused text value goes back to the saved one.
       if (key !== undefined) setRevision(value => value + 1)
     } finally {
-      setPendingKey(undefined)
+      inFlight.current -= 1
+      setSavesInFlight(inFlight.current)
+      if (inFlight.current === 0) setPendingKey(undefined)
     }
   }, [])
   useEffect(() => { void requestGlobalSettings() }, [requestGlobalSettings])
@@ -403,7 +410,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     const modified = defaultValue !== undefined && JSON.stringify(setting.value) !== JSON.stringify(defaultValue)
     const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
     // Each toggle builds on setting.value, so wait for any save in flight to answer.
-    const busy = blocked || pendingKey !== undefined
+    const busy = blocked || savesInFlight > 0
     const toggle = (model: string, on: boolean): void => {
       changeSetting(spec.key, on ? [...setting.value.filter(value => value !== model), model] : setting.value.filter(value => value !== model))
     }
