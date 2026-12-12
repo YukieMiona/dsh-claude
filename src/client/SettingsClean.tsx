@@ -21,16 +21,32 @@ import type { SettingRowSpec } from './settings-manifest.ts'
 const P = '.dsh-claude-clean'
 const CSS = [
   `${P}{display:flex;flex-direction:column;min-width:0;padding:8px 0 24px;color:var(--dsw-alias-label-primary)}`,
-  `${P} h2${P}-title{margin:0;padding:8px 0 0;font-family:var(--dsw-font-family);font-size:15px;line-height:24px;font-weight:600;letter-spacing:0;color:var(--dsw-alias-label-primary)}`,
+  `${P}-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:8px 0 0}`,
+  `${P}-head>${P}-title{flex:1 1 auto}`,
+  `${P} h2${P}-title{margin:0;padding:0;font-family:var(--dsw-font-family);font-size:15px;line-height:24px;font-weight:600;letter-spacing:0;color:var(--dsw-alias-label-primary)}`,
   `${P}-group{display:flex;flex-direction:column;min-width:0}`,
   `${P} h3${P}-label{font-family:var(--dsw-font-family)}`,
   `${P}-label{display:flex;align-items:center;gap:8px;margin:0;padding:24px 0 4px;border-top:0.5px solid var(--dsw-alias-border-l2);font-size:12px;line-height:18px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}`,
-  `${P}-title+${P}-group>${P}-label{border-top:none;padding-top:16px}`,
+  `${P}-head+${P}-group>${P}-label{border-top:none;padding-top:16px}`,
+  `${P}-group-desc{margin:0 0 4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-panel>${P}-group:first-child>${P}-label{border-top:none;padding-top:16px}`,
+  `${P}-section{scroll-margin-top:64px}`,
+  `${P} h3${P}-section-title{margin:0;padding:16px 0 0;font-family:var(--dsw-font-family);font-size:14px;line-height:22px;font-weight:600;color:var(--dsw-alias-label-primary)}`,
+  `${P}-section+${P}-section>${P}-section-title{margin-top:32px;padding-top:24px;border-top:1px solid var(--dsw-alias-border-l1)}`,
+  `${P}-section-title+${P}-group>${P}-label{border-top:none;padding-top:8px}`,
+  `${P}-jump{position:sticky;top:0;z-index:1;display:flex;margin-top:12px;padding:8px 0;background:var(--dshc-surface,var(--dsw-alias-bg-layer-2))}`,
   `${P}-label>span{flex:1;min-width:0}`,
+  `${P}-label>${P}-label-meta{flex:none;font-size:12px;font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-quota{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 24px;padding:12px 0 4px}`,
+  `${P}-quota-item{display:flex;flex-direction:column;gap:6px;min-width:0}`,
+  `${P}-quota-name{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
+  `${P}-quota-item ${P}-track{width:100%}`,
   `${P}-rows{display:flex;flex-direction:column;min-width:0}`,
   `${P}-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px 8px;padding:16px 0;border-top:0.5px solid var(--dsw-alias-border-l2)}`,
   `${P}-rows>${P}-row:first-child{border-top:none}`,
   `${P}-row[data-dense]{padding:10px 0}`,
+  `${P}-rows[data-columns]{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));column-gap:32px}`,
+  `${P}-rows[data-columns]>${P}-row:first-child{border-top:0.5px solid var(--dsw-alias-border-l2)}`,
   `${P}-text{flex:1 1 140px;min-width:0;display:flex;flex-direction:column;gap:4px}`,
   `${P}-row[data-control=segmented]>${P}-text{flex-basis:220px}`,
   `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
@@ -50,7 +66,7 @@ const CSS = [
   `${P}-fill[data-level=warn]{background:var(--dsw-alias-state-warn-primary)}`,
   `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
   `${P}-meter-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
-  `${P}-tabs{margin:12px 0 0}`,
+  `${P}-tabs{margin:20px 0 0}`,
   `${P}-input[data-wide]{width:260px}`,
   `@media (max-width:767px){${P}-input[data-wide]{width:100%}}`,
   `${P}-footnote{margin:0;padding:24px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
@@ -69,22 +85,32 @@ function ensureCss(): void {
 }
 
 /** The page. `bare` drops the title, for a block that follows a page. */
-export function CleanPage({ title, bare, children }: { title: string; bare?: boolean; children: ReactNode }) {
+export function CleanPage({ title, bare, aside, children }: { title: string; bare?: boolean; aside?: ReactNode; children: ReactNode }) {
   ensureCss()
   return (
     <div className="dsh-claude-clean" data-settings-clean="">
-      {bare === true ? null : <h2 className="dsh-claude-clean-title">{title}</h2>}
+      {bare === true ? null : <div className="dsh-claude-clean-head"><h2 className="dsh-claude-clean-title">{title}</h2>{aside}</div>}
       {children}
     </div>
   )
 }
 
 /** A group: a quiet label, an optional action at its right end, and rows. */
-export function CleanGroup({ label, aside, children }: { label: string; aside?: ReactNode; children: ReactNode }) {
+export function CleanGroup({ label, meta, aside, description, columns, children }: {
+  label: string
+  /** Short read-only text at the right of the label, before the action. */
+  meta?: string | undefined
+  aside?: ReactNode
+  description?: string | undefined
+  /** Lay short rows (a list of switches) out in columns where there is room. */
+  columns?: boolean
+  children: ReactNode
+}) {
   return (
     <section className="dsh-claude-clean-group" data-group={label}>
-      <h3 className="dsh-claude-clean-label"><span>{label}</span>{aside}</h3>
-      <div className="dsh-claude-clean-rows">{children}</div>
+      <h3 className="dsh-claude-clean-label"><span>{label}</span>{meta === undefined ? null : <small className="dsh-claude-clean-label-meta">{meta}</small>}{aside}</h3>
+      {description === undefined ? null : <p className="dsh-claude-clean-group-desc">{description}</p>}
+      <div className="dsh-claude-clean-rows" data-columns={columns === true ? '' : undefined}>{children}</div>
     </section>
   )
 }
@@ -159,6 +185,64 @@ export function CleanTabs<V extends string>({ tabs, value, label, onChange }: {
 }) {
   const items = tabs.map(tab => ({ value: tab.value, label: tab.label, id: `dshc-settings-tab-${tab.value}`, panelId: `dshc-settings-panel-${tab.value}` }))
   return <SegmentedTabs className="dsh-claude-clean-tabs" items={items as [typeof items[number], ...typeof items]} value={value} onChange={onChange} label={label} size="sm" />
+}
+
+/** The one-page layout: a jump control, then every section under its own
+ *  heading. The control follows the section at the top of the view. */
+export function CleanSections<V extends string>({ sections, label }: {
+  sections: readonly { value: V; label: string; content: ReactNode }[]
+  label: string
+}) {
+  const [active, setActive] = useState<V | undefined>(sections[0]?.value)
+  const nodes = useRef(new Map<V, HTMLElement>())
+  const bar = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // The sticky bar covers rows as they scroll under it, so it takes the
+    // colour of the surface it sits on; DSH draws the desktop panel and the
+    // phone sheet in different colours, and a theme can re-map both.
+    const node = bar.current
+    if (node === null || typeof getComputedStyle !== 'function') return
+    for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+      const colour = getComputedStyle(parent).backgroundColor
+      if (colour !== '' && colour !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(colour)) { node.style.setProperty('--dshc-surface', colour); return }
+    }
+  }, [])
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined
+    const observer = new IntersectionObserver(entries => {
+      const top = entries.filter(entry => entry.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]
+      const value = top === undefined ? undefined : [...nodes.current].find(([, node]) => node === top.target)?.[0]
+      if (value !== undefined) setActive(value)
+    }, { rootMargin: '-64px 0px -60% 0px' })
+    for (const node of nodes.current.values()) observer.observe(node)
+    return () => { observer.disconnect() }
+  }, [sections.length])
+  const jump = (value: string): void => {
+    const node = nodes.current.get(value as V)
+    if (node === undefined) return
+    setActive(value as V)
+    const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    node.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+  }
+  return (
+    <>
+      <div ref={bar} className="dsh-claude-clean-jump">
+        <CleanSegmented value={active ?? ''} options={sections.map(section => ({ value: section.value, label: section.label }))} label={label} disabled={false} onChange={jump} />
+      </div>
+      {sections.map(section => (
+        <section
+          key={section.value}
+          className="dsh-claude-clean-section"
+          id={`dshc-settings-section-${section.value}`}
+          aria-label={section.label}
+          ref={node => { if (node === null) nodes.current.delete(section.value); else nodes.current.set(section.value, node) }}
+        >
+          <h3 className="dsh-claude-clean-section-title">{section.label}</h3>
+          {section.content}
+        </section>
+      ))}
+    </>
+  )
 }
 
 /** A text or number field saved on blur or Enter and restored on Escape. */
@@ -281,6 +365,18 @@ export function CleanMeter({ used, text }: { used: number | undefined; text: str
       <span className="dsh-claude-clean-track"><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
       <span className="dsh-claude-clean-meter-text">{text}</span>
     </span>
+  )
+}
+
+/** One usage window in the quota strip: its name, a bar, the figure. */
+export function CleanQuota({ label, used, text }: { label: string; used: number | undefined; text: string }) {
+  const level = used === undefined || used < 70 ? 'ok' : used < 90 ? 'warn' : 'high'
+  return (
+    <div className="dsh-claude-clean-quota-item" data-quota={label}>
+      <span className="dsh-claude-clean-quota-name">{label}</span>
+      <span className="dsh-claude-clean-track"><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
+      <span className="dsh-claude-clean-meter-text">{text}</span>
+    </div>
   )
 }
 

@@ -9,7 +9,7 @@ import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
 import { SETTING_OPTION_COPY } from './settings-copy.ts'
-import { CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanRow, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
+import { CleanChoice, CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanQuota, CleanRow, CleanSections, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
 import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup } from './settings-manifest.ts'
 
 interface DoctorReport {
@@ -225,14 +225,21 @@ export interface ClaudeCodeSettingsInjected {
   pluginConfig?: PluginConfigForm | undefined
 }
 
-export const SETTINGS_TABS = ['overview', 'sessions', 'display', 'integrations', 'advanced'] as const
+/** Tabs name the thing the owner looks at (card sort draft, 2026-12-12). */
+export const SETTINGS_TABS = ['conversation', 'display', 'connections', 'runtime'] as const
 export type SettingsTab = typeof SETTINGS_TABS[number]
 const TAB_LABELS: Readonly<Record<SettingsTab, ClaudeCodeSettingsKey>> = {
-  overview: 'tabOverview',
-  sessions: 'tabSessions',
+  conversation: 'tabConversation',
   display: 'tabDisplay',
-  integrations: 'tabIntegrations',
-  advanced: 'tabAdvanced',
+  connections: 'tabConnections',
+  runtime: 'tabRuntime',
+}
+
+/** Tabs or one page: a per-device prototype choice while the owner compares them. */
+export type SettingsLayout = 'tabs' | 'scroll'
+const LAYOUT_KEY = 'dsh-claude.settings-layout'
+function storedLayout(): SettingsLayout {
+  return globalThis.localStorage?.getItem(LAYOUT_KEY) === 'scroll' ? 'scroll' : 'tabs'
 }
 
 /** The schema's limit for a timer in milliseconds (setTimeout's maximum). */
@@ -248,7 +255,12 @@ function usePluginConfig(form: PluginConfigForm | undefined): ReturnType<PluginC
 }
 
 export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInjected) {
-  const [tab, setTab] = useState<SettingsTab>('overview')
+  const [tab, setTab] = useState<SettingsTab>('conversation')
+  const [layout, setLayoutState] = useState<SettingsLayout>(storedLayout)
+  const setLayout = (next: SettingsLayout): void => {
+    setLayoutState(next)
+    globalThis.localStorage?.setItem(LAYOUT_KEY, next)
+  }
   const [report, setReport] = useState<DoctorReport>()
   const [error, setError] = useState<CardFailure>()
   const [busy, setBusy] = useState(false)
@@ -362,7 +374,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
 
   const signIn = report === undefined ? undefined
     : value(report.authentication.status, [report.authentication.method, report.authentication.subscription].filter(Boolean).join(' · ') || report.authentication.message)
-  // The sign-in state opens the Overview tab; the status group lists the rest.
+  // The sign-in state rides in the quota label; the diagnostics group lists the rest.
   const statusRows = report === undefined ? [] : [
     [t('executable'), report.executable.status === 'found' ? report.executable.path ?? t('unknown') : `${t('missing')} · ${report.executable.searched.join(', ')}`],
     [t('version'), value(report.version.status, report.version.value ?? report.version.message)],
@@ -398,9 +410,10 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       />
     )
   })
-  const settingsGroup = (group: RowGroup) => (
+  const settingsGroup = (group: RowGroup, extra?: ReactNode) => (
     <CleanGroup label={t(ROW_GROUP_TITLES[group])}>
       {globalSettings === undefined ? <CleanRow title={t('globalSettingsLoading')} /> : settingRows(group)}
+      {extra}
       {globalSettingsError === undefined ? null : <CleanFailure text={`${t('globalSettingsError')}: ${globalSettingsError.detail}`} />}
     </CleanGroup>
   )
@@ -429,37 +442,48 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   }
   const bashMinutes = configValue?.foregroundBashBackgroundMs === undefined ? '' : String(Math.round(configValue.foregroundBashBackgroundMs / 60_000))
 
-  const overview = (
+  const configRows = (rows: ReactNode): ReactNode => <>{configUnavailable ?? rows}{configFailure}</>
+  const modelRow = <CleanRow title={t('configModel')} control={<CleanTextField value={configValue?.model ?? ''} label={t('configModel')} placeholder="default" disabled={configDisabled} onCommit={next => { setConfig('model', next.trim()) }} />} />
+  const bashRow = <CleanRow title={t('configBashBackground')} control={<CleanTextField numeric value={bashMinutes} label={t('configBashBackground')} disabled={configDisabled} onCommit={next => {
+    if (next.trim() === '') { setConfig('foregroundBashBackgroundMs', ''); return true }
+    const minutes = Number(next.trim())
+    if (!Number.isFinite(minutes) || minutes < 0) return false
+    setConfig('foregroundBashBackgroundMs', Math.min(MAX_TIMER_MS, Math.round(minutes * 60_000)))
+    return true
+  }} />} />
+  const keeperRow = <CleanRow title={t('configKeeper')} description={t('reloadsPlugin')} control={<CleanSwitch checked={configValue?.keeper !== false} label={t('configKeeper')} disabled={configDisabled} onChange={on => { setConfig('keeper', on) }} />} />
+  const executableRow = <CleanRow title={t('configExecutablePath')} description={t('reloadsPlugin')} control={<CleanTextField wide value={configValue?.executablePath ?? ''} label={t('configExecutablePath')} placeholder={t('configExecutableAuto')} disabled={configDisabled} onCommit={next => { setConfig('executablePath', next.trim()) }} />} />
+
+  const conversation = (
     <>
-      <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
-      <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
-        {statusRows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : statusRows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
-        {error === undefined ? null : <CleanFailure text={`${t('error')}: ${error.detail}`} />}
-      </CleanGroup>
-      <CleanUsageGroup t={t} usage={usage} part="other" account={undefined} />
-      <CleanGroup
-        label={t('pluginUpdate')}
-        aside={<>
-          <Button size="sm" variant="outline" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('check') }}>{updateBusy === 'check' ? t('checkingUpdates') : t('checkUpdates')}</Button>
-          {updateStatus?.canUpdate === true ? <Button size="sm" variant="primary" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('update') }}>{updateBusy === 'update' ? t('updatingPlugin') : t('updatePlugin')}</Button> : null}
-        </>}
-      >
-        {updateStatus === undefined ? <CleanRow title={t('updateNotChecked')} /> : <>
-          <CleanValueRow label={t('installedVersion')} value={updateStatus.currentVersion} />
-          <CleanValueRow label={t('installSource')} value={t(`updateSource_${updateStatus.source}`)} />
-          <CleanValueRow label={t('updateStatus')} value={t(`updateState_${updateStatus.state}`)} />
-          {updateStatus.latestVersion === undefined ? null : <CleanValueRow label={t('latestVersion')} value={updateStatus.latestVersion} />}
-        </>}
-        {updateStatus?.message === undefined ? null : <CleanRow title={updateStatus.message} />}
-        {updateStatus?.restartRequired !== true ? null : <CleanRow title={t('restartRequired')} />}
-        {updateError === undefined ? null : <CleanFailure text={`${t('updateError')}: ${updateError.detail}`} />}
-      </CleanGroup>
+      {settingsGroup('permissions')}
+      {settingsGroup('sessionDefaults', configRows(<>{modelRow}{bashRow}</>))}
+      <CleanFootnote>{t('securityBody')}</CleanFootnote>
     </>
   )
 
+  const display = <>{settingsGroup('output')}{settingsGroup('conversationView')}</>
+
   const jiraConnectedNow = jiraStatus?.connected === true
-  const integrations = (
+  const connections = (
     <>
+      <CleanGroup label={t('groupDshTools')} description={t('configReloadNote')} columns>
+        {configUnavailable ?? toolNames.map(name => (
+          <CleanRow
+            key={name}
+            dense
+            title={toolLabel(name)}
+            control={<CleanSwitch checked={tools.includes(name)} label={toolLabel(name)} disabled={configDisabled} onChange={on => { toggleTool(name, on) }} />}
+          />
+        ))}
+      </CleanGroup>
+      <CleanGroup label={t('groupGateway')} description={t('configReloadNote')}>
+        {configRows(<>
+          <CleanRow title={t('configGatewayUrl')} control={<CleanTextField wide value={configValue?.gatewayUrl ?? ''} label={t('configGatewayUrl')} placeholder="http://127.0.0.1:3425" disabled={configDisabled} onCommit={next => { setConfig('gatewayUrl', next.trim()) }} />} />
+          <CleanRow title={t('configGatewayKeyFile')} control={<CleanTextField wide value={configValue?.gatewayKeyFile ?? ''} label={t('configGatewayKeyFile')} disabled={configDisabled} onCommit={next => { setConfig('gatewayKeyFile', next.trim()) }} />} />
+        </>)}
+      </CleanGroup>
+      <CleanUsageGroup t={t} usage={usage} part="other" account={undefined} />
       <CleanGroup
         label={t('jiraTitle')}
         aside={jiraConnectedNow ? <Button size="sm" variant="outline" disabled={jiraBusy} onClick={() => { void disconnectJiraNow() }}>{t('jiraDisconnect')}</Button> : undefined}
@@ -481,68 +505,61 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
           </>}
         {jiraError === undefined ? null : <CleanFailure text={`${t('jiraError')}: ${jiraError.detail}`} />}
       </CleanGroup>
-      <CleanGroup label={t('groupDshTools')}>
-        {configUnavailable ?? toolNames.map(name => (
-          <CleanRow
-            key={name}
-            title={toolLabel(name)}
-            control={<CleanSwitch checked={tools.includes(name)} label={toolLabel(name)} disabled={configDisabled} onChange={on => { toggleTool(name, on) }} />}
-          />
-        ))}
-      </CleanGroup>
-      <CleanGroup label={t('groupGateway')}>
-        {configUnavailable ?? <>
-          <CleanRow title={t('configGatewayUrl')} control={<CleanTextField wide value={configValue?.gatewayUrl ?? ''} label={t('configGatewayUrl')} placeholder="http://127.0.0.1:3425" disabled={configDisabled} onCommit={next => { setConfig('gatewayUrl', next.trim()) }} />} />
-          <CleanRow title={t('configGatewayKeyFile')} control={<CleanTextField wide value={configValue?.gatewayKeyFile ?? ''} label={t('configGatewayKeyFile')} disabled={configDisabled} onCommit={next => { setConfig('gatewayKeyFile', next.trim()) }} />} />
-        </>}
-        {configFailure}
-      </CleanGroup>
-      <CleanFootnote>{t('configReloadNote')}</CleanFootnote>
     </>
   )
 
-  const advanced = (
+  // Settings first, then the read-only status of what runs (ADR U2).
+  const runtime = (
     <>
-      {settingsGroup('processes')}
-      <CleanGroup label={t('groupClaudeCode')}>
-        {configUnavailable ?? <>
-          <CleanRow title={t('configKeeper')} control={<CleanSwitch checked={configValue?.keeper !== false} label={t('configKeeper')} disabled={configDisabled} onChange={on => { setConfig('keeper', on) }} />} />
-          <CleanRow title={t('configModel')} control={<CleanTextField value={configValue?.model ?? ''} label={t('configModel')} placeholder="default" disabled={configDisabled} onCommit={next => { setConfig('model', next.trim()) }} />} />
-          <CleanRow title={t('configBashBackground')} control={<CleanTextField numeric value={bashMinutes} label={t('configBashBackground')} disabled={configDisabled} onCommit={next => {
-            if (next.trim() === '') { setConfig('foregroundBashBackgroundMs', ''); return true }
-            const minutes = Number(next.trim())
-            if (!Number.isFinite(minutes) || minutes < 0) return false
-            setConfig('foregroundBashBackgroundMs', Math.min(MAX_TIMER_MS, Math.round(minutes * 60_000)))
-            return true
-          }} />} />
-          <CleanRow title={t('configExecutablePath')} control={<CleanTextField wide value={configValue?.executablePath ?? ''} label={t('configExecutablePath')} placeholder={t('configExecutableAuto')} disabled={configDisabled} onCommit={next => { setConfig('executablePath', next.trim()) }} />} />
-        </>}
-        {configFailure}
+      {settingsGroup('processes', configRows(keeperRow))}
+      {settingsGroup('program', configRows(executableRow))}
+      <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
+        {statusRows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : statusRows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
+        {error === undefined ? null : <CleanFailure text={`${t('error')}: ${error.detail}`} />}
       </CleanGroup>
-      <CleanFootnote>{t('configRestartFieldsNote')}</CleanFootnote>
-      <CleanFootnote>{t('securityBody')}</CleanFootnote>
+      <CleanGroup
+        label={t('pluginUpdate')}
+        aside={<>
+          <Button size="sm" variant="outline" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('check') }}>{updateBusy === 'check' ? t('checkingUpdates') : t('checkUpdates')}</Button>
+          {updateStatus?.canUpdate === true ? <Button size="sm" variant="primary" disabled={updateBusy !== undefined} onClick={() => { void requestUpdate('update') }}>{updateBusy === 'update' ? t('updatingPlugin') : t('updatePlugin')}</Button> : null}
+        </>}
+      >
+        {updateStatus === undefined ? <CleanRow title={t('updateNotChecked')} /> : <>
+          <CleanValueRow label={t('installedVersion')} value={updateStatus.currentVersion} />
+          <CleanValueRow label={t('installSource')} value={t(`updateSource_${updateStatus.source}`)} />
+          <CleanValueRow label={t('updateStatus')} value={t(`updateState_${updateStatus.state}`)} />
+          {updateStatus.latestVersion === undefined ? null : <CleanValueRow label={t('latestVersion')} value={updateStatus.latestVersion} />}
+        </>}
+        {updateStatus?.message === undefined ? null : <CleanRow title={updateStatus.message} />}
+        {updateStatus?.restartRequired !== true ? null : <CleanRow title={t('restartRequired')} />}
+        {updateError === undefined ? null : <CleanFailure text={`${t('updateError')}: ${updateError.detail}`} />}
+      </CleanGroup>
     </>
   )
 
-  const panels: Readonly<Record<SettingsTab, ReactNode>> = {
-    overview,
-    sessions: settingsGroup('session'),
-    display: settingsGroup('display'),
-    integrations,
-    advanced,
-  }
+  const panels: Readonly<Record<SettingsTab, ReactNode>> = { conversation, display, connections, runtime }
+  const tabs = SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]
+  const layoutChoice = (
+    <CleanChoice
+      value={layout}
+      options={[{ value: 'tabs', label: t('layoutTabs') }, { value: 'scroll', label: t('layoutScroll') }]}
+      label={t('layoutLabel')}
+      onChange={next => { setLayout(next === 'scroll' ? 'scroll' : 'tabs') }}
+    />
+  )
   return (
-    <div data-settings-tab={tab}>
-      <CleanPage title={t('title')}>
-        <CleanTabs
-          tabs={SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]}
-          value={tab}
-          label={t('title')}
-          onChange={setTab}
-        />
-        <div id={`dshc-settings-panel-${tab}`} role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
-          {panels[tab]}
-        </div>
+    <div data-settings-tab={layout === 'tabs' ? tab : 'all'} data-settings-layout={layout}>
+      <CleanPage title={t('title')} aside={layoutChoice}>
+        {/* Sign-in and Claude's own quota stay above the tabs (ADR U2). */}
+        <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
+        {layout === 'tabs'
+          ? <>
+            <CleanTabs tabs={tabs} value={tab} label={t('title')} onChange={setTab} />
+            <div id={`dshc-settings-panel-${tab}`} className="dsh-claude-clean-panel" role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
+              {panels[tab]}
+            </div>
+          </>
+          : <CleanSections sections={tabs.map(entry => ({ ...entry, content: panels[entry.value] }))} label={t('title')} />}
       </CleanPage>
     </div>
   )
@@ -561,18 +578,26 @@ function CleanUsageGroup({ t, usage, part, account }: {
   const now = Date.now()
   const windows = (report?.windows ?? []).filter(usageWindow => isClaudeWindow(usageWindow) === (part === 'claude'))
   if (part === 'other' && windows.length === 0) return null
-  const rows = windows.map(usageWindow => {
+  const windowView = (usageWindow: PlanUsageWindow) => {
     const resetsIn = usageWindow.resetsAt === undefined ? undefined : Date.parse(usageWindow.resetsAt)
     const used = usageWindow.utilization
     const text = (used === undefined ? '—' : t('planUsageUsed', { percent: Math.round(used) }))
       + (resetsIn === undefined || !Number.isFinite(resetsIn) ? '' : ` · ${t('planUsageResets', { age: durationLabel(resetsIn - now) })}`)
     const label = usageWindow.label ?? (TRANSLATED_WINDOWS.has(usageWindow.id) ? t(`planWindow_${usageWindow.id}` as ClaudeCodeSettingsKey) : usageWindow.id)
-    return <CleanValueRow key={usageWindow.id} label={label} value={<CleanMeter used={used} text={text} />} />
-  })
-  if (part === 'other') return <CleanGroup label={t('planUsageOther')}>{rows}</CleanGroup>
+    return { id: usageWindow.id, label, used, text }
+  }
+  if (part === 'other') {
+    return <CleanGroup label={t('planUsageOther')}>{windows.map(windowView).map(view => <CleanValueRow key={view.id} label={view.label} value={<CleanMeter used={view.used} text={view.text} />} />)}</CleanGroup>
+  }
+  // Claude's own windows sit side by side in one strip, and the sign-in state
+  // rides in the label, so the first screen keeps room for settings (ADR U2).
+  const rows = <div className="dsh-claude-clean-quota">{windows.map(windowView).map(view => <CleanQuota key={view.id} label={view.label} used={view.used} text={view.text} />)}</div>
   return (
-    <CleanGroup label={t('planUsage')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}>
-      {account === undefined ? null : <CleanValueRow label={t('authentication')} value={account} />}
+    <CleanGroup
+      label={t('planUsage')}
+      meta={account}
+      aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}
+    >
       {report === undefined
         ? <CleanRow title={busy ? t('planUsageLoading') : t('planUsageNever')} />
         : windows.length === 0
