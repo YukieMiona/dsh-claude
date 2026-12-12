@@ -638,7 +638,8 @@ const MODEL_PICKER: ListSettingDescriptor = {
     return modelChoices(context)
   },
   read(document) {
-    return pickerEntries(document).map(entry => entry.model as string)
+    // A hand-written file can name one model twice; the row lists it once.
+    return [...new Set(pickerEntries(document).map(entry => entry.model as string))]
   },
   apply(document, value, options) {
     if (!Array.isArray(value) || value.some(model => typeof model !== 'string' || !options.some(option => option.value === model))
@@ -649,9 +650,14 @@ const MODEL_PICKER: ListSettingDescriptor = {
       delete document.modelPicker
       return
     }
-    const kept = new Map(pickerEntries(document).map(entry => [entry.model as string, entry]))
+    const kept = new Map<string, JsonObject>()
+    for (const entry of pickerEntries(document)) if (!kept.has(entry.model as string)) kept.set(entry.model as string, entry)
     const entries = (value as string[]).map(model => kept.get(model) ?? { model, label: options.find(option => option.value === model)!.label })
-    document.modelPicker = { ...pickerObject(document), options: entries }
+    // A list this row starts is the whole picker: without the flag the CLI adds
+    // the entries after its built-in lineup (sdk.d.ts modelPicker). An existing
+    // object keeps whatever its owner set.
+    const current = pickerObject(document)
+    document.modelPicker = current === undefined ? { replaceBuiltInOptions: true, options: entries } : { ...current, options: entries }
   },
 }
 
