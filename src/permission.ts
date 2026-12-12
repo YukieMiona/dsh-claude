@@ -62,6 +62,11 @@ export interface ActivePermissionContext {
  *  "no turn" and denying the request as if the user had refused. */
 export type ActivePermissionContextProvider = () => ActivePermissionContext | undefined | Promise<ActivePermissionContext | undefined>
 
+function rejectAlwaysMessage(suggestions: readonly PermissionUpdate[] | undefined): string {
+  const rule = alwaysRuleText(suggestions)
+  return `The user rejected this action in DeepSeek Harness and chose not to be asked again${rule === undefined ? '' : ` for ${rule}`}. Do not retry it or ask for it again in this session.`
+}
+
 function denialMessage(outcome: ApprovalOutcome): string {
   switch (outcome) {
     case 'rejected': return 'The user rejected this action in DeepSeek Harness.'
@@ -142,11 +147,21 @@ export function permissionReason(
 }
 
 export function mapApprovalOutcome(
-  outcome: ApprovalOutcome | 'allowed-always',
+  outcome: ApprovalOutcome | 'allowed-always' | 'rejected-always',
   input: Record<string, unknown>,
   toolUseID: string,
   suggestions?: PermissionUpdate[],
 ): PermissionResult {
+  if (outcome === 'rejected-always') {
+    // Claude Code takes no lasting rule with a denial, so the answer reaches
+    // the model as words: refused, and not to be asked again this session.
+    return {
+      behavior: 'deny',
+      message: rejectAlwaysMessage(suggestions),
+      toolUseID,
+      decisionClassification: 'user_reject',
+    }
+  }
   if (outcome === 'allowed-always') {
     // Claude Code's own "always allow": the rules it suggested go back as
     // updatedPermissions, and it stops asking for matching calls.
@@ -295,10 +310,10 @@ export function createPermissionBridge(
       // offers a lasting rule, ask a DSH question instead: the same decision
       // with a third answer that grants the rule.
       const rule = plan === undefined && questions !== undefined ? alwaysRuleText(options.suggestions) : undefined
-      const asked: Promise<ApprovalOutcome | 'allowed-always'> = alreadyFullAccess
+      const asked: Promise<ApprovalOutcome | 'allowed-always' | 'rejected-always'> = alreadyFullAccess
         ? Promise.resolve<ApprovalOutcome>('allowed-once')
         : rule !== undefined
-          ? askWithAlways(questions!, active.agent, reason, `Always allow ${rule} ${alwaysScope(options.suggestions!)}`, scopeDetail(rule, input), options.signal)
+          ? askWithAlways(questions!, active.agent, reason, `Always allow ${rule} ${alwaysScope(options.suggestions!)}`, `Always reject ${rule}`, scopeDetail(rule, input), options.signal)
           : approval.request({
             agent: active.agent,
             toolName,
@@ -367,7 +382,9 @@ export function createPermissionBridge(
             ? `Always allowed in DeepSeek Harness · ${alwaysRuleText(options.suggestions) ?? toolName}`
             : effectiveOutcome === 'allowed-once'
               ? 'Allowed once in DeepSeek Harness'
-              : denialMessage(effectiveOutcome),
+              : effectiveOutcome === 'rejected-always'
+                ? rejectAlwaysMessage(options.suggestions)
+                : denialMessage(effectiveOutcome),
       })
       return result
     } catch (error) {
@@ -407,32 +424,62 @@ export function createPermissionBridge(
   }
 }
 
-/** Ask a permission as a DSH question with three answers, the third a lasting
- *  grant. The `approval` intent lets a capable UI draw it as an approval card;
- *  others show the three answers as options. Any answer other than the two
- *  grants is a rejection, and a withdrawn question is a cancellation. */
+/** The approval intent shape the host accepts. DSH 0.3.0 pairs the lasting
+ *  answers behind a remember toggle (`remember: { approve, reject }`, four
+ *  options); earlier hosts take one lasting grant (`always`, three options).
+ *  Each host rejects the other shape with BAD_INTENT before it shows a card,
+ *  so the first refusal settles the shape for this process. Drop `always`
+ *  once no installed host predates 0.3.0. */
+let approvalShape: 'remember' | 'always' = 'remember'
+
+/** For tests: start again from the newest shape. */
+export function resetApprovalShapeForTest(): void {
+  approvalShape = 'remember'
+}
+
+function permissionQuestion(shape: 'remember' | 'always', reason: string, always: string, rejectAlways: string, detail: string) {
+  return shape === 'remember'
+    ? {
+        id: 'permission', header: 'Permission', question: reason, detail,
+        options: [{ label: ALLOW_ONCE }, { label: REJECT }, { label: always }, { label: rejectAlways }],
+        intent: { kind: 'approval' as const, approve: ALLOW_ONCE, reject: REJECT, remember: { approve: always, reject: rejectAlways } },
+      }
+    : {
+        id: 'permission', header: 'Permission', question: reason, detail,
+        options: [{ label: ALLOW_ONCE }, { label: always }, { label: REJECT }],
+        // The pre-0.3.0 intent field; the 0.3.0 types no longer declare it.
+        intent: { kind: 'approval' as const, approve: ALLOW_ONCE, reject: REJECT, always } as never,
+      }
+}
+
+function isShapeRefusal(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'BAD_INTENT'
+}
+
+/** Ask a permission as a DSH question whose answers include a lasting grant.
+ *  The `approval` intent lets a capable UI draw it as an approval card;
+ *  others show the answers as options. Any answer other than the grants is a
+ *  rejection, and a withdrawn question is a cancellation. */
 async function askWithAlways(
   questions: PermissionQuestionAsker,
   agent: Agent,
   reason: string,
   always: string,
+  rejectAlways: string,
   detail: string,
   signal: AbortSignal,
-): Promise<ApprovalOutcome | 'allowed-always'> {
+): Promise<ApprovalOutcome | 'allowed-always' | 'rejected-always'> {
+  const ask = (shape: 'remember' | 'always') => questions.ask({ agent, signal, questions: [permissionQuestion(shape, reason, always, rejectAlways, detail)] })
   let response
   try {
-    response = await questions.ask({
-      agent,
-      signal,
-      questions: [{
-        id: 'permission',
-        header: 'Permission',
-        question: reason,
-        detail,
-        options: [{ label: ALLOW_ONCE }, { label: always }, { label: REJECT }],
-        intent: { kind: 'approval', approve: ALLOW_ONCE, reject: REJECT, always },
-      }],
-    })
+    try {
+      response = await ask(approvalShape)
+    } catch (error) {
+      if (signal.aborted || !isShapeRefusal(error)) throw error
+      const other = approvalShape === 'remember' ? 'always' : 'remember'
+      response = await ask(other)
+      approvalShape = other
+    }
   } catch (error) {
     if (signal.aborted) return 'cancelled'
     throw error
@@ -440,6 +487,7 @@ async function askWithAlways(
   const selected = response.answers.find(answer => answer.id === 'permission')?.selected ?? []
   if (selected.includes(always)) return 'allowed-always'
   if (selected.includes(ALLOW_ONCE)) return 'allowed-once'
+  if (selected.includes(rejectAlways)) return 'rejected-always'
   return 'rejected'
 }
 
