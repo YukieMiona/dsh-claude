@@ -67,8 +67,7 @@ const config = {
 let root: Root | undefined
 let host: HTMLElement | undefined
 
-async function render(layout: 'tabs' | 'scroll'): Promise<HTMLElement> {
-  localStorage.setItem('dsh-claude.settings-layout', layout)
+async function render(): Promise<HTMLElement> {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -80,14 +79,13 @@ async function render(layout: 'tabs' | 'scroll'): Promise<HTMLElement> {
 afterEach(() => {
   act(() => { root?.unmount() })
   host?.remove()
-  localStorage.clear()
 })
 
 const rowsIn = (element: HTMLElement): string[] => [...element.querySelectorAll('[data-setting]')].map(node => node.getAttribute('data-setting')!)
 
 describe('settings page layouts', () => {
   it('shows every declared setting once across the tabs', async () => {
-    const page = await render('tabs')
+    const page = await render()
     const seen: string[] = []
     for (const tab of SETTINGS_TABS) {
       await act(async () => { (page.querySelector(`#dshc-settings-tab-${tab}`) as HTMLElement).click() })
@@ -96,23 +94,8 @@ describe('settings page layouts', () => {
     expect(seen.sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
   })
 
-  it('shows every declared setting once on the single page, under one heading per tab', async () => {
-    const page = await render('scroll')
-    expect(rowsIn(page).sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
-    expect([...page.querySelectorAll('.dsh-claude-clean-section-title')].map(node => node.textContent))
-      .toEqual(['Conversation', 'Display', 'Connections', 'Runtime'])
-  })
-
-  it('keeps the chosen layout on this device', async () => {
-    const page = await render('tabs')
-    const onePage = [...page.querySelectorAll('button, [role=radio]')].find(node => node.textContent === 'One page') as HTMLElement
-    await act(async () => { onePage.click() })
-    expect(localStorage.getItem('dsh-claude.settings-layout')).toBe('scroll')
-    expect(page.querySelector('[data-settings-layout]')?.getAttribute('data-settings-layout')).toBe('scroll')
-  })
-
   it('shows Claude\'s quota as one strip with the sign-in state in its label', async () => {
-    const page = await render('tabs')
+    const page = await render()
     const group = page.querySelector(`[data-group="${en.planUsage}"]`)!
     expect(group.querySelector('.dsh-claude-clean-label-meta')?.textContent).toBe('signed-in · oauth_token')
     expect([...group.querySelectorAll('[data-quota]')].map(node => node.getAttribute('data-quota'))).toEqual([en.planWindow_five_hour, en.planWindow_seven_day, 'Fable'])
@@ -120,7 +103,8 @@ describe('settings page layouts', () => {
   })
 
   it('puts the reload note on the rows that reload the plugin', async () => {
-    const page = await render('scroll')
+    const page = await render()
+    await act(async () => { (page.querySelector('#dshc-settings-tab-runtime') as HTMLElement).click() })
     const described = [...page.querySelectorAll('.dsh-claude-clean-row')]
       .filter(row => row.querySelector('.dsh-claude-clean-desc')?.textContent === en.reloadsPlugin)
       .map(row => row.querySelector('.dsh-claude-clean-row-title')?.textContent)
