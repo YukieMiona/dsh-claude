@@ -337,6 +337,9 @@ describe('settings page states', () => {
     expect(pickerRow.querySelector('.dsh-claude-clean-tag')?.textContent).toBe(en.beta)
     const drill = pickerRow.querySelector('.dsh-claude-clean-drill') as HTMLButtonElement
     expect(drill.getAttribute('aria-expanded')).toBe('false')
+    // axe label-content-name-mismatch: the accessible name must contain the visible count.
+    const visible = drill.textContent!.trim()
+    expect(drill.getAttribute('aria-label')).toContain(visible)
     await act(async () => { drill.click() })
     const boxes = [...page.querySelectorAll('[data-list-option] input[type=checkbox]')] as HTMLInputElement[]
     expect(boxes.map(box => box.checked)).toEqual([true, true, false])
