@@ -143,7 +143,7 @@ describe('DSH approval bridge', () => {
     expect(never.result).toMatchObject({ behavior: 'deny', decisionClassification: 'user_reject' })
     expect(never.result).toHaveProperty('message', expect.stringContaining('chose not to be asked again for Bash(npm test:*)'))
     expect(never.result).not.toHaveProperty('updatedPermissions')
-    expect((never.state.events.at(-1)!.data as { phase: string }).phase).toBe('denied')
+    expect(never.state.events.at(-1)!.data).toMatchObject({ phase: 'denied', summary: 'Always rejected in DeepSeek Harness · Bash(npm test:*)' })
   })
 
   describe('approval question shape against the host validator', () => {
@@ -176,6 +176,19 @@ describe('DSH approval bridge', () => {
       const ask = realAsk()
       await expect(run(ask)).resolves.toMatchObject({ behavior: 'allow', updatedPermissions: suggestions })
       expect(ask).toHaveBeenCalledOnce()
+    })
+
+    it('the 0.3.0 validator refuses the one-grant shape before any card', async () => {
+      resetApprovalShapeForTest()
+      const ask = vi.fn(async (request: { questions: Array<{ options: unknown[] }> }) => {
+        if (request.questions[0]!.options.length === 3) return realAsk()(request)
+        throw Object.assign(new Error('force the old shape'), { code: 'BAD_INTENT' })
+      })
+      // First ask (new shape) is refused by the stub, the fallback sends the
+      // old shape to the real validator, which must refuse it too: deny.
+      await expect(run(ask)).resolves.toMatchObject({ behavior: 'deny' })
+      expect(ask).toHaveBeenCalledTimes(2)
+      resetApprovalShapeForTest()
     })
 
     it('falls back to the one-grant shape on an older host, then keeps it', async () => {
