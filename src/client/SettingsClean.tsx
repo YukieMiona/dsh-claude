@@ -33,7 +33,7 @@ const CSS = [
   `${P}-group-desc{margin:0 0 4px;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-panel>${P}-group:first-child>${P}-label{border-top:none;padding-top:16px}`,
   `${P}-label>span{flex:1;min-width:0}`,
-  `${P}-label>${P}-label-meta{flex:none;font-size:${fs(12)};font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-label>${P}-label-meta{flex:none;font-size:${fs(12)};font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-secondary)}`,
   `${P}-quota{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 24px;padding:12px 0 4px}`,
   `${P}-quota-item{display:flex;flex-direction:column;gap:6px;min-width:0}`,
   `${P}-quota-name{font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
@@ -70,6 +70,9 @@ const CSS = [
   `${P}-row[data-sub][data-disabled]>${P}-control{opacity:1}`,
   `@media (min-width:768px){${P}-text{padding-right:48px}}`,
   `${P}-tag{flex:none}`,
+  // DSH's info Tag puts its accent on a 10% tint of itself: 2.81:1 light, 4.1:1 dark. Mixing in
+  // the primary label colour keeps the hue and passes 4.5:1 in both (axe, 2026-12-12).
+  `${P}-tag${P}-tag[data-tone]{color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-label-primary))}`,
   // DSH sizes its columns 1fr, whose minimum is the label width: on a phone the
   // longest label kept its width, the others shrank, and the selection pill
   // (drawn as an equal share) sat off its option. Force equal columns; narrow
@@ -87,7 +90,7 @@ const CSS = [
   `${P}-fill{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:var(--dsw-alias-brand-primary)}`,
   `${P}-fill[data-level=warn]{background:var(--dsw-alias-state-warn-primary)}`,
   `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
-  `${P}-meter-text{font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
+  `${P}-meter-text{font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-secondary);white-space:nowrap}`,
   `${P}-tabs{margin:20px 0 0}`,
   `${P}-input-wide{width:260px}`,
   `@media (max-width:767px){${P}-input-wide{width:auto;flex:1 1 auto;min-width:0}${P}-control:has(>${P}-input-wide){flex:1 1 100%}}`,
