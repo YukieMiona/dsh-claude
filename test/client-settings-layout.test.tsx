@@ -8,12 +8,20 @@ import { SETTING_ROWS } from '../src/client/settings-manifest.ts'
 
 // A settings view built from the manifest: the real reader needs node:fs,
 // which this jsdom suite cannot load.
+// Effects as the live server reports them (settings polish round 2, raw/settings-global.json).
+const EFFECTS: Record<string, string> = {
+  outputStyle: 'new-session', permissionMode: 'new-session', renderer: 'next-turn',
+  timelineProgress: 'new-session', worktreeBranchPrefix: 'next-worktree', idleTimeoutMinutes: 'new-session',
+}
 const view = {
   settings: SETTING_ROWS.map(row => {
-    const values = row.switchValues !== undefined ? [row.switchValues.on, row.switchValues.off] : Object.keys(row.optionLabels ?? { a: '', b: '' })
+    const values = row.key === 'permissionMode' ? ['default', 'acceptEdits', 'bypassPermissions']
+      : row.switchValues !== undefined ? [row.switchValues.on, row.switchValues.off] : Object.keys(row.optionLabels ?? { a: '', b: '' })
+    const effect = EFFECTS[row.key] ?? 'immediate'
     return row.control === 'input'
-      ? { key: row.key, kind: 'text', value: '', maxLength: 40, effect: 'immediate' }
-      : { key: row.key, kind: 'select', value: values[0], options: values.map(value => ({ value, label: value, source: 'built-in' })), effect: 'immediate' }
+      ? { key: row.key, kind: 'text', value: 'x', defaultValue: 'x', maxLength: 40, effect }
+      // One select differs from its default, so its row is marked.
+      : { key: row.key, kind: 'select', value: values[0], defaultValue: row.key === 'outputStyle' ? values[1] : values[0], options: values.map(value => ({ value, label: value, source: 'built-in' })), effect }
   }),
 }
 const usage = {
@@ -35,7 +43,9 @@ const doctor = {
   processes: { count: 0, active: 0 },
 }
 vi.mock('../src/client/plugin-transport.ts', () => ({
-  PluginRequestError: class extends Error {},
+  PluginRequestError: class extends Error {
+    constructor(readonly reason: string, message: string, readonly status?: number) { super(message) }
+  },
   pluginRead: vi.fn(async (path: string) => {
     if (path.endsWith('/settings/global')) return view
     if (path.endsWith('/usage')) return usage
@@ -51,6 +61,7 @@ vi.mock('../src/client/jira-api.ts', () => ({
 }))
 
 const { ClaudeCodeSettings, SETTINGS_TABS } = await import('../src/client/ClaudeCodeSettings.tsx')
+const transport = await import('../src/client/plugin-transport.ts')
 
 const t = (key: keyof typeof en, params?: Record<string, unknown>): string =>
   Object.entries(params ?? {}).reduce((text, [name, value]) => text.replace(`{${name}}`, String(value)), en[key] ?? key)
@@ -67,7 +78,9 @@ const config = {
 let root: Root | undefined
 let host: HTMLElement | undefined
 
-async function render(): Promise<HTMLElement> {
+async function render(proto?: Record<string, string>): Promise<HTMLElement> {
+  if (proto === undefined) localStorage.removeItem('dsh-claude.settings-proto')
+  else localStorage.setItem('dsh-claude.settings-proto', JSON.stringify(proto))
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -77,6 +90,7 @@ async function render(): Promise<HTMLElement> {
 }
 
 afterEach(() => {
+  vi.mocked(transport.pluginWrite).mockClear()
   act(() => { root?.unmount() })
   host?.remove()
 })
@@ -91,13 +105,14 @@ describe('settings page layouts', () => {
       await act(async () => { (page.querySelector(`#dshc-settings-tab-${tab}`) as HTMLElement).click() })
       seen.push(...rowsIn(page))
     }
-    expect(seen.sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
+    expect(seen.filter(key => !key.startsWith('config:')).sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
+    expect(seen.filter(key => key.startsWith('config:')).sort()).toEqual(['config:executablePath', 'config:foregroundBashBackgroundMs', 'config:gatewayKeyFile', 'config:gatewayUrl', 'config:keeper', 'config:model'])
   })
 
   it('shows Claude\'s quota as one strip with the sign-in state in its label', async () => {
     const page = await render()
     const group = page.querySelector(`[data-group="${en.planUsage}"]`)!
-    expect(group.querySelector('.dsh-claude-clean-label-meta')?.textContent).toBe('signed-in · oauth_token')
+    expect(group.querySelector('.dsh-claude-clean-label-meta')?.textContent).toBe(`${en.authSignedIn} · ${en.authMethodSubscription}`)
     expect([...group.querySelectorAll('[data-quota]')].map(node => node.getAttribute('data-quota'))).toEqual([en.planWindow_five_hour, en.planWindow_seven_day, 'Fable'])
     expect(group.querySelectorAll('.dsh-claude-clean-row')).toHaveLength(0)
   })
@@ -109,5 +124,150 @@ describe('settings page layouts', () => {
       .filter(row => row.querySelector('.dsh-claude-clean-desc')?.textContent === en.reloadsPlugin)
       .map(row => row.querySelector('.dsh-claude-clean-row-title')?.textContent)
     expect(described).toEqual([en.configKeeper, en.configExecutablePath])
+  })
+
+  it('reads the quota bars as progress bars', async () => {
+    const page = await render()
+    const bars = [...page.querySelectorAll('[data-group="' + en.planUsage + '"] [role=progressbar]')]
+    expect(bars.map(bar => bar.getAttribute('aria-valuenow'))).toEqual(['4', '45', '0'])
+    expect(bars.every(bar => (bar.getAttribute('aria-label') ?? '') !== '')).toBe(true)
+  })
+})
+
+const tabRows = async (page: HTMLElement, tab: string): Promise<HTMLElement> => {
+  await act(async () => { (page.querySelector(`#dshc-settings-tab-${tab}`) as HTMLElement).click() })
+  return page
+}
+const row = (page: HTMLElement, key: string): HTMLElement => page.querySelector(`[data-setting="${key}"]`) as HTMLElement
+
+describe('settings page states', () => {
+  it('discards a text edit on Escape', async () => {
+    const page = await tabRows(await render(), 'runtime')
+    const input = row(page, 'worktreeBranchPrefix').querySelector('input')!
+    await act(async () => {
+      input.focus()
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(input, 'typo')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(transport.pluginWrite).not.toHaveBeenCalled()
+    expect(input.value).toBe('x')
+  })
+
+  it('marks a row that differs from its default and resets it', async () => {
+    const page = await render()
+    const changed = row(page, 'outputStyle')
+    expect(changed.hasAttribute('data-modified')).toBe(true)
+    expect(row(page, 'permissionSelector').hasAttribute('data-modified')).toBe(false)
+    const reset = changed.querySelector(`button[aria-label^="${en.resetDefault}"]`) as HTMLElement
+    await act(async () => { reset.click() })
+    const outputStyle = view.settings.find(setting => setting.key === 'outputStyle')!
+    expect(transport.pluginWrite).toHaveBeenCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { outputStyle: outputStyle.defaultValue } } })
+  })
+
+  it('tags only the rows that do not take effect at once (prototype A)', async () => {
+    const page = await render({ effect: 'A' })
+    const tagged = [...page.querySelectorAll('[data-setting]')].filter(node => node.querySelector('[data-effect]')).map(node => node.getAttribute('data-setting'))
+    expect(tagged.sort()).toEqual(['config:foregroundBashBackgroundMs', 'config:model', 'outputStyle', 'permissionMode'])
+    expect(row(page, 'outputStyle').querySelector('[data-effect]')?.textContent).toBe(en.effectNewSession)
+  })
+
+  it('says a failed first read failed to load, and retries', async () => {
+    const read = vi.mocked(transport.pluginRead)
+    const real = read.getMockImplementation()!
+    let failed = false
+    read.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (!failed && path.endsWith('/settings/global')) { failed = true; throw new transport.PluginRequestError('timeout', 'The plugin route did not answer inside its budget.') }
+      return (real as (...args: unknown[]) => unknown)(path, ...rest)
+    })
+    const page = await render()
+    const alert = page.querySelector('[data-group="' + en.groupPermissions + '"] [role=alert]')!
+    expect(alert.textContent).toContain(`${en.loadFailed}: ${en.failureTimeout}`)
+    expect(alert.textContent).not.toContain(en.globalSettingsError)
+    await act(async () => { (alert.querySelector('button') as HTMLElement).click() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(row(page, 'permissionSelector')).not.toBeNull()
+    read.mockImplementation(real)
+  })
+
+  it('puts a refused write on its own row, in the reader\'s words', async () => {
+    const page = await tabRows(await render(), 'runtime')
+    vi.mocked(transport.pluginWrite).mockImplementationOnce(async () => { throw new transport.PluginRequestError('http', 'Invalid value for global setting maxProcesses', 400) })
+    const input = row(page, 'maxProcesses').querySelector('input')!
+    await act(async () => {
+      input.focus()
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(input, '99')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.blur() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    const alerts = [...page.querySelectorAll('[role=alert]')]
+    expect(alerts).toHaveLength(1)
+    expect(row(page, 'maxProcesses').querySelector('[role=alert]')?.textContent).toBe(`${en.saveFailed}: ${en.failureInvalid}`)
+    expect(input.value).toBe('x')
+  })
+
+  it('names the shown value in the menu button', async () => {
+    const page = await render()
+    const pill = row(page, 'outputStyle').querySelector('button[aria-haspopup=menu]')!
+    expect(pill.getAttribute('aria-label')).toContain(pill.textContent!.trim())
+  })
+
+  it('folds the DSH tools into one row that opens in place (prototype C)', async () => {
+    const page = await tabRows(await render({ tools: 'C' }), 'connections')
+    const group = page.querySelector(`[data-group="${en.groupDshTools}"]`)!
+    expect(group.querySelectorAll('[role=switch]')).toHaveLength(0)
+    const drill = group.querySelector('button[aria-expanded]') as HTMLElement
+    await act(async () => { drill.click() })
+    expect(drill.getAttribute('aria-expanded')).toBe('true')
+    expect(group.querySelectorAll('[role=switch]').length).toBeGreaterThan(0)
+  })
+
+  it('asks before it makes skipping permissions the default', async () => {
+    const page = await render()
+    const pill = row(page, 'permissionMode').querySelector('button[aria-haspopup=menu]') as HTMLElement
+    await act(async () => { pill.click() })
+    const item = [...document.querySelectorAll('[role=menuitem],[role=menuitemradio],[role=option]')].find(node => node.textContent?.trim() === en.permissionModeBypass) as HTMLElement
+    await act(async () => { item.click() })
+    expect(transport.pluginWrite).not.toHaveBeenCalled()
+    const dialog = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find(node => node.textContent?.includes(en.permissionBypassTitle)) as HTMLElement
+    expect(dialog).toBeDefined()
+    await act(async () => { (dialog.querySelector('input[type=checkbox],[role=checkbox]') as HTMLElement).click() })
+    const confirm = [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === en.permissionBypassConfirm) as HTMLElement
+    await act(async () => { confirm.click() })
+    expect(transport.pluginWrite).toHaveBeenCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { permissionMode: 'bypassPermissions' } } })
+  })
+
+  it('connects Jira on Enter in the token field', async () => {
+    const jira = await import('../src/client/jira-api.ts')
+    vi.mocked(jira.connectJira).mockResolvedValueOnce({ connected: true, siteUrl: 'https://x.atlassian.net', email: 'a@b.c' } as never)
+    const page = await tabRows(await render(), 'connections')
+    const fill = async (input: HTMLInputElement, text: string): Promise<void> => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await fill(page.querySelector('input[type=url]')!, 'https://x.atlassian.net')
+    await fill(page.querySelector('input[type=email]')!, 'a@b.c')
+    const token = page.querySelector('input[type=password]') as HTMLInputElement
+    await fill(token, 'secret')
+    await act(async () => { token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(jira.connectJira).toHaveBeenCalledTimes(1)
+  })
+
+  it('widens path and URL fields on the element that carries the width', async () => {
+    // DSH's Input puts className on a wrapper span and other props on the inner input,
+    // so a width rule on the class must not depend on an attribute of the input.
+    const page = await tabRows(await render(), 'connections')
+    const wrapper = row(page, 'config:gatewayUrl').querySelector('input')!.parentElement!
+    expect(wrapper.classList.contains('dsh-claude-clean-input-wide')).toBe(true)
+  })
+
+  it('does not call a tool-list change a plugin reload', async () => {
+    const page = await tabRows(await render(), 'connections')
+    expect(page.querySelector(`[data-group="${en.groupDshTools}"]`)!.textContent).not.toContain(en.configReloadNote)
   })
 })
