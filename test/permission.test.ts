@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { alwaysRuleText, createAutoModeEscalation, createPermissionBridge, mapApprovalOutcome, permissionReason, planText } from '../src/permission.ts'
+import { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
+import { alwaysRuleText, createAutoModeEscalation, createPermissionBridge, mapApprovalOutcome, permissionReason, planText, resetApprovalShapeForTest } from '../src/permission.ts'
 import { normalizeActivity } from '../src/events.ts'
 import { PlanFeedbackGate } from '../src/plan-feedback.ts'
 
@@ -127,8 +128,8 @@ describe('DSH approval bridge', () => {
     const granted = await answer(always)
     expect(granted.request).not.toHaveBeenCalled()
     expect(granted.ask.mock.calls[0]![0].questions[0]).toMatchObject({
-      options: [{ label: 'Allow once' }, { label: always }, { label: 'Reject' }],
-      intent: { kind: 'approval', approve: 'Allow once', reject: 'Reject', always },
+      options: [{ label: 'Allow once' }, { label: 'Reject' }, { label: always }, { label: 'Always reject Bash(npm test:*)' }],
+      intent: { kind: 'approval', approve: 'Allow once', reject: 'Reject', remember: { approve: always, reject: 'Always reject Bash(npm test:*)' } },
       detail: expect.stringContaining('Rule: Bash(npm test:*)'),
     })
     expect(granted.result).toMatchObject({ behavior: 'allow', updatedPermissions: suggestions, decisionClassification: 'user_permanent' })
@@ -138,6 +139,62 @@ describe('DSH approval bridge', () => {
     expect(once.result).toMatchObject({ behavior: 'allow', decisionClassification: 'user_temporary' })
     expect(once.result).not.toHaveProperty('updatedPermissions')
     expect((await answer('Reject')).result).toMatchObject({ behavior: 'deny' })
+    const never = await answer('Always reject Bash(npm test:*)')
+    expect(never.result).toMatchObject({ behavior: 'deny', decisionClassification: 'user_reject' })
+    expect(never.result).toHaveProperty('message', expect.stringContaining('chose not to be asked again for Bash(npm test:*)'))
+    expect(never.result).not.toHaveProperty('updatedPermissions')
+    expect((never.state.events.at(-1)!.data as { phase: string }).phase).toBe('denied')
+  })
+
+  describe('approval question shape against the host validator', () => {
+    const suggestions = [{ type: 'addRules' as const, rules: [{ toolName: 'Bash', ruleContent: 'npm test:*' }], behavior: 'allow' as const, destination: 'session' as const }]
+    const always = 'Always allow Bash(npm test:*) for this session'
+    // The real 0.3.0 `ask`: its intent checks run before any answerer; the
+    // waterfall stands in for the card and picks the lasting grant.
+    const realAsk = () => vi.fn(function (request: unknown) {
+      const service = {
+        assertLiveRoot() {},
+        ctx: { waterfall: async () => ({ answers: [{ id: 'permission', selected: [always] }] }) },
+      }
+      return (UserQuestionService.prototype as unknown as { ask: (request: unknown) => Promise<unknown> }).ask.call(service, request)
+    })
+    // A pre-0.3.0 host: it reads `always`, ignores `remember`, and requires
+    // one option per action label.
+    const oldHostAsk = () => vi.fn(async (request: { questions: Array<{ options: unknown[]; intent: { always?: string } }> }) => {
+      const question = request.questions[0]!
+      const labels = 2 + (question.intent.always === undefined ? 0 : 1)
+      if (question.options.length !== labels) throw Object.assign(new Error(`requires ${labels} options matching its actions`), { code: 'BAD_INTENT' })
+      return { answers: [{ id: 'permission', selected: [always] }] }
+    })
+    const run = async (ask: ReturnType<typeof vi.fn>) => {
+      const canUseTool = createPermissionBridge({ request: vi.fn() }, () => active(), undefined, undefined, { ask } as never)
+      return canUseTool('Bash', { command: 'npm test' }, { ...toolOptions(), suggestions })
+    }
+
+    it('passes the 0.3.0 validator on the first ask', async () => {
+      resetApprovalShapeForTest()
+      const ask = realAsk()
+      await expect(run(ask)).resolves.toMatchObject({ behavior: 'allow', updatedPermissions: suggestions })
+      expect(ask).toHaveBeenCalledOnce()
+    })
+
+    it('falls back to the one-grant shape on an older host, then keeps it', async () => {
+      resetApprovalShapeForTest()
+      const ask = oldHostAsk()
+      await expect(run(ask)).resolves.toMatchObject({ behavior: 'allow', updatedPermissions: suggestions })
+      expect(ask).toHaveBeenCalledTimes(2)
+      await expect(run(ask)).resolves.toMatchObject({ behavior: 'allow' })
+      expect(ask).toHaveBeenCalledTimes(3)
+      resetApprovalShapeForTest()
+    })
+
+    it('denies when neither shape is accepted', async () => {
+      resetApprovalShapeForTest()
+      const ask = vi.fn(async () => { throw Object.assign(new Error('bad'), { code: 'BAD_INTENT' }) })
+      await expect(run(ask)).resolves.toMatchObject({ behavior: 'deny' })
+      expect(ask).toHaveBeenCalledTimes(2)
+      resetApprovalShapeForTest()
+    })
   })
 
   it('keeps the plain approval when Claude Code suggests no rule', async () => {
