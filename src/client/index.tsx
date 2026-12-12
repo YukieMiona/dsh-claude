@@ -24,6 +24,8 @@ import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeS
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
 import { applyDisplaySwitches } from './display-switches.ts'
+import { setQuotaAlertSettings } from './quota-alert.ts'
+import { ClaudeQuotaAlert, type ClaudeQuotaAlertInjected } from './ClaudeQuotaAlert.tsx'
 import { pluginRead, hostCallSignal } from './plugin-transport.ts'
 import { CLAUDE_GLOBAL_SETTINGS_PATH } from '../constants.ts'
 import { ClaudePlanHeaderAction, type ClaudePlanHeaderActionInjected } from './ClaudePlanHeaderAction.tsx'
@@ -168,6 +170,7 @@ export function apply(ctx: Context): void {
       applyClaudeMarkdownTheme(proseModeOf(payload.settings))
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
       applyDisplaySwitches(payload.settings)
+      setQuotaAlertSettings(payload.settings)
     })
     .catch(() => {})
   // A carrier that loses a line leaves the projection quietly behind the
@@ -568,6 +571,14 @@ ${error.stack ?? ''}`
     locale: namespace,
     inject: (sessionId: string): { readonly t: ClaudeRepositoryStatusInjected['t']; readonly sessionId: string } => ({ t, sessionId }),
   }, ClaudeRepositoryLine))
+  // Beside the repository line: a plan window at or under its alert threshold.
+  ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+    name: 'conversation.composer.dock',
+    id: 'claude-quota-alert',
+    order: -0.5,
+    locale: namespace,
+    inject: (): ClaudeQuotaAlertInjected => ({ t }),
+  }, ClaudeQuotaAlert))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock',
     id: 'claude-repository-status',

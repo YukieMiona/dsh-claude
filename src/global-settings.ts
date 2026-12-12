@@ -48,18 +48,23 @@ export type GlobalSettingView = {
   key: string
   kind: 'select'
   value: string
+  /** The value an empty settings document gives; the page marks rows that differ. */
+  defaultValue: string
   options: readonly GlobalSettingOption[]
   effect: GlobalSettingEffect
 } | {
   key: string
   kind: 'text'
   value: string
+  defaultValue: string
   maxLength: number
   effect: GlobalSettingEffect
 }
 
 export interface GlobalSettingsView {
   settings: readonly GlobalSettingView[]
+  /** Choices for the plugin's default model: the rows the composer picker lists. */
+  models?: readonly { value: string; label: string }[]
 }
 
 interface GlobalSettingsPaths {
@@ -80,6 +85,8 @@ export interface GlobalSettingsDependencies {
   defaultLimits?: SupervisorLimits
   /** Invoked after a successful update so live runtime state can follow. */
   onUpdated?: () => void | Promise<void>
+  /** The default-model choices sent with every answer. */
+  models?: () => readonly { value: string; label: string }[]
 }
 
 interface SelectSettingDescriptor {
@@ -436,7 +443,7 @@ function isBoundedInteger(value: unknown, min: number, max: number): value is nu
 }
 
 function integerSetting(
-  key: 'maxProcesses' | 'idleTimeoutMinutes',
+  key: 'maxProcesses' | 'idleTimeoutMinutes' | 'quotaAlertShort' | 'quotaAlertLong',
   min: number,
   max: number,
   defaultFor: (limits: SupervisorLimits) => number,
@@ -463,7 +470,34 @@ function integerSetting(
 const MAX_PROCESSES = integerSetting('maxProcesses', 1, MAX_PROCESSES_LIMIT, limits => limits.maxProcesses, 'immediate')
 const IDLE_TIMEOUT_MINUTES = integerSetting('idleTimeoutMinutes', 1, MAX_IDLE_TIMEOUT_MINUTES, limits => Math.max(1, Math.round(limits.idleTimeoutMs / 60_000)))
 
-const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES]
+/** When the composer warns about Claude's plan quota (client quota-alert.ts):
+ *  never, at 20% or 10% remaining in every window, or at the two custom
+ *  thresholds below. Default 20%, as in the Codex plugin's preset. */
+const QUOTA_ALERT_LEVELS = ['off', '20', '10', 'custom'] as const
+const DEFAULT_QUOTA_ALERT = '20'
+const QUOTA_ALERT: SelectSettingDescriptor = {
+  key: 'quotaAlert',
+  kind: 'select',
+  document: 'plugin',
+  effect: 'immediate',
+  async options() {
+    return QUOTA_ALERT_LEVELS.map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    const value = document.quotaAlert
+    return typeof value === 'string' && (QUOTA_ALERT_LEVELS as readonly string[]).includes(value) ? value : DEFAULT_QUOTA_ALERT
+  },
+  apply(document, value) {
+    if (typeof value !== 'string' || !(QUOTA_ALERT_LEVELS as readonly string[]).includes(value)) throw new Error('Invalid value for global setting quotaAlert')
+    if (value === DEFAULT_QUOTA_ALERT) delete document.quotaAlert
+    else document.quotaAlert = value
+  },
+}
+/** Custom thresholds, in percent remaining: the 5-hour window, and the weekly ones. */
+const QUOTA_ALERT_SHORT = integerSetting('quotaAlertShort', 1, 100, () => 20, 'immediate')
+const QUOTA_ALERT_LONG = integerSetting('quotaAlertLong', 1, 100, () => 20, 'immediate')
+
+const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES, QUOTA_ALERT, QUOTA_ALERT_SHORT, QUOTA_ALERT_LONG]
 const DESCRIPTOR_BY_KEY = new Map(DESCRIPTORS.map(descriptor => [descriptor.key, descriptor]))
 let pendingWrite: Promise<unknown> = Promise.resolve()
 
@@ -480,6 +514,7 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
           key: descriptor.key,
           kind: descriptor.kind,
           value: descriptor.read(document, defaults),
+          defaultValue: descriptor.read({}, defaults),
           maxLength: descriptor.maxLength,
           effect: descriptor.effect,
         }
@@ -493,6 +528,7 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
         key: descriptor.key,
         kind: descriptor.kind,
         value,
+        defaultValue: descriptor.read({}, discovered),
         options,
         effect: descriptor.effect,
       }
@@ -637,7 +673,7 @@ export function registerClaudeGlobalSettingsRoute(ctx: Context, deps: GlobalSett
           ? await readGlobalSettings(deps)
           : await updateGlobalSettings(await requestJson(io), deps)
         if (io.method === 'PATCH') await deps.onUpdated?.()
-        return { status: 200, value: result }
+        return { status: 200, value: deps.models === undefined ? result : { ...result, models: deps.models() } }
       } catch (error) {
         return { status: 400, value: { error: error instanceof Error ? error.message : 'Invalid global settings request' } }
       }
