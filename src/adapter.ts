@@ -1,3 +1,4 @@
+import { claudeEffortLevel } from './live-settings.ts'
 import {
   LlmAdapter,
   ReasoningEffortId,
@@ -406,6 +407,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
   override async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     const known = claudeModelRow(model)
     const contextWindow = this.#supervisor.contextWindow(model) ?? known?.contextWindow
+    const defaultEffort = claudeEffortLevel()
     return {
       provider,
       id: model,
@@ -414,6 +416,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       ...(contextWindow === undefined ? {} : { context: { contextWindow } }),
       inputModalities: ['text', 'image'],
       reasoning: {
+        // The Settings page's default effort: a new selection starts there.
+        ...(defaultEffort === undefined ? {} : { defaultEffort: ReasoningEffortId(defaultEffort) }),
         efforts: THINKING_MODES.map(mode => ({
           id: ReasoningEffortId(mode.id),
           name: mode.name,

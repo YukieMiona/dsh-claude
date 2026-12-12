@@ -63,8 +63,8 @@ export function rateLimitWindows(activities: readonly Pick<ClaudeActivityEvent, 
 }
 
 /** The thresholds the settings ask for, or undefined when alerts are off. */
-export function quotaAlertThresholds(settings: readonly { readonly key: string; readonly value: string }[]): QuotaThresholds | undefined {
-  const value = (key: string): string | undefined => settings.find(setting => setting.key === key)?.value
+export function quotaAlertThresholds(settings: readonly { readonly key: string; readonly value: string | readonly string[] }[]): QuotaThresholds | undefined {
+  const value = (key: string): string | undefined => { const found = settings.find(setting => setting.key === key)?.value; return typeof found === 'string' ? found : undefined }
   const level = value('quotaAlert') ?? '20'
   if (level === 'off') return undefined
   if (level === 'custom') {
@@ -93,7 +93,7 @@ export function quotaAlerts(readings: readonly QuotaReading[], thresholds: Quota
 let current: QuotaThresholds | undefined = { short: 20, long: 20 }
 const listeners = new Set<() => void>()
 
-export function setQuotaAlertSettings(settings: readonly { readonly key: string; readonly value: string }[]): void {
+export function setQuotaAlertSettings(settings: readonly { readonly key: string; readonly value: string | readonly string[] }[]): void {
   const next = quotaAlertThresholds(settings)
   if (next?.short === current?.short && next?.long === current?.long) return
   current = next

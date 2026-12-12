@@ -8,6 +8,7 @@ import { readGlobalSettings } from '../src/global-settings.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { SETTING_OPTION_COPY } from '../src/client/settings-copy.ts'
 import { SETTING_ROWS } from '../src/client/settings-manifest.ts'
+import { latestClaudeModels } from '../src/model-catalog.ts'
 
 type Key = keyof typeof en
 const both = (key: Key) => ({ zh: zh[key], en: en[key] })
@@ -15,14 +16,16 @@ const both = (key: Key) => ({ zh: zh[key], en: en[key] })
 const empty = mkdtempSync(join(tmpdir(), 'settings-manifest-'))
 let view
 try {
-  view = await readGlobalSettings({ paths: { settingsFile: join(empty, 's.json'), outputStylesDir: join(empty, 'styles'), pluginSettingsFile: join(empty, 'p.json') } })
+  view = await readGlobalSettings({ paths: { settingsFile: join(empty, 's.json'), outputStylesDir: join(empty, 'styles'), pluginSettingsFile: join(empty, 'p.json') },
+    // Model rows list what the CLI reports; with no CLI here, the seed lineup.
+    cliModels: () => latestClaudeModels().map(row => ({ value: row.value, label: row.name })) })
 } finally {
   rmSync(empty, { recursive: true, force: true })
 }
 const byKey = new Map(view.settings.map(setting => [setting.key, setting]))
 const values = (key: string) => {
   const setting = byKey.get(key)
-  return setting?.kind === 'select' ? setting.options.map(option => option.value) : []
+  return setting?.kind === 'select' || setting?.kind === 'list' ? setting.options.map(option => option.value) : []
 }
 const oldLabel = (key: string, value: string) => {
   const copy = SETTING_OPTION_COPY[`${key}:${value}`] as Key | undefined
@@ -31,7 +34,8 @@ const oldLabel = (key: string, value: string) => {
 
 const rows = SETTING_ROWS.map(row => ({
   key: row.key,
-  control: row.control,
+  // A list row is a button that opens its checklist in place (like the tool list).
+  control: row.control === 'list' ? 'button' : row.control,
   options: row.control === 'input' ? [] : values(row.key).map(value => ({
     value,
     label: row.optionLabels?.[value] !== undefined ? both(row.optionLabels[value]!) : oldLabel(row.key, value),

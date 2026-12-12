@@ -48,15 +48,13 @@ const CSS = [
   `${P}-row[data-control=segmented]>${P}-text{flex-basis:220px}`,
   `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:${fs(14)};line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
   `${P}-desc{font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-effect{flex:none;font-size:${fs(12)};line-height:18px;font-weight:400;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-effect-icon{display:inline-flex;align-items:center;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-effect-icon svg{width:14px;height:14px}`,
+  `${P}-effect-icon{display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-tertiary);width:24px;height:24px;margin:-5px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;font:inherit;cursor:pointer}`,
   `${P}-mark{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary)}`,
   `${P}-reset{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}`,
   `@media (hover:hover){${P}-reset:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}`,
   `${P}-reset svg{width:14px;height:14px}`,
   `${P}-row-failure{flex-basis:100%;display:flex;align-items:center;gap:8px;margin:0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
-  `${P}-group-foot{margin:0;padding:8px 0 0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-drill{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:none;border-radius:var(--dsw-radius-md);background:transparent;font:inherit;font-size:${fs(14)};color:var(--dsw-alias-label-secondary);cursor:pointer}`,
   `@media (hover:hover){${P}-drill:hover{background:var(--dsw-alias-interactive-bg-hover)}}`,
   `${P}-drill svg{width:16px;height:16px;transition:transform 120ms}`,
@@ -120,7 +118,7 @@ export function CleanPage({ title, bare, children }: { title: string; bare?: boo
 }
 
 /** A group: a quiet label, an optional action at its right end, and rows. */
-export function CleanGroup({ label, meta, aside, description, columns, footnote, children }: {
+export function CleanGroup({ label, meta, aside, description, columns, children }: {
   label: string
   /** Short read-only text at the right of the label, before the action. */
   meta?: string | undefined
@@ -128,8 +126,6 @@ export function CleanGroup({ label, meta, aside, description, columns, footnote,
   description?: string | undefined
   /** Lay short rows (a list of switches) out in columns where there is room. */
   columns?: boolean
-  /** One quiet line under the rows (effect timing in prototype C). */
-  footnote?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -137,7 +133,6 @@ export function CleanGroup({ label, meta, aside, description, columns, footnote,
       <h3 className="dsh-claude-clean-label"><span>{label}</span>{meta === undefined ? null : <small className="dsh-claude-clean-label-meta">{meta}</small>}{aside}</h3>
       {description === undefined ? null : <p className="dsh-claude-clean-group-desc">{description}</p>}
       <div className="dsh-claude-clean-rows" data-columns={columns === true ? '' : undefined}>{children}</div>
-      {footnote === undefined || footnote === null ? null : <p className="dsh-claude-clean-group-foot">{footnote}</p>}
     </section>
   )
 }
@@ -193,12 +188,13 @@ export function CleanRow({ title, description, note, sub, disabled, control, con
   )
 }
 
-/** When a change takes effect. A: a quiet word after the title. B: a clock with the words in a tooltip. */
-export function CleanEffect({ variant, text }: { variant: 'A' | 'B'; text: string }) {
-  if (variant === 'A') return <span className="dsh-claude-clean-effect" data-effect="">{text}</span>
+/** When a change takes effect: a clock whose words show on hover, focus or a
+ *  tap. Tooltips do not open on hover on a touch screen, so a tap pins this one
+ *  (owner's pick B, phone behaviour measured 2026-12-12). */
+export function CleanEffect({ text }: { text: string }) {
   return (
-    <Tooltip label={text} side="top">
-      <span className="dsh-claude-clean-effect-icon" role="img" aria-label={text} data-effect="" tabIndex={0}><IconClockOutlineRegular /></span>
+    <Tooltip label={text} side="top" openOnClick portal>
+      <button type="button" className="dsh-claude-clean-effect-icon" aria-label={text} data-effect=""><IconClockOutlineRegular aria-hidden="true" /></button>
     </Tooltip>
   )
 }
@@ -223,6 +219,8 @@ export function CleanControl({ spec, setting, label, disabled, revision, optionL
   optionLabel: (value: string) => string
   onChange: (value: string) => void
 }) {
+  // A list opens in place under its row (ClaudeCodeSettings listRow); it has no inline control.
+  if (setting.kind === 'list') return null
   if (setting.kind === 'text') return <CleanInput setting={setting} label={label} disabled={disabled} revision={revision} onChange={onChange} />
   const options = setting.options.map(option => ({ value: option.value, label: optionLabel(option.value) }))
   if (spec.control === 'switch' && spec.switchValues !== undefined) {
