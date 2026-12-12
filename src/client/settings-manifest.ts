@@ -10,7 +10,7 @@
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
 export type RowControl = 'switch' | 'segmented' | 'menu' | 'input'
-export type RowGroup = 'session' | 'display' | 'processes'
+export type RowGroup = 'permissions' | 'sessionDefaults' | 'output' | 'conversationView' | 'processes' | 'program'
 
 export interface SettingRowSpec {
   readonly key: string
@@ -29,35 +29,38 @@ export interface SettingRowSpec {
 }
 
 export const SETTING_ROWS: readonly SettingRowSpec[] = [
-  { key: 'permissionSelector', control: 'segmented', group: 'session', title: 'permissionSelector', description: null,
+  { key: 'permissionSelector', control: 'segmented', group: 'permissions', title: 'permissionSelector', description: null,
     optionLabels: { plugin: 'optionPlugin', native: 'optionDshNative' } },
-  { key: 'permissionMode', control: 'menu', group: 'session', title: 'defaultPermissionMode', description: null,
+  { key: 'permissionMode', control: 'menu', group: 'permissions', title: 'defaultPermissionMode', description: null,
     parent: 'permissionSelector', disabledWhen: { values: ['native'], note: 'rowPermissionModeNote' } },
-  { key: 'outputStyle', control: 'menu', group: 'session', title: 'outputStyle', description: null },
-  { key: 'worktreeBranchPrefix', control: 'input', group: 'session', title: 'worktreeBranchPrefix', description: null },
-  { key: 'renderer', control: 'segmented', group: 'display', title: 'renderer', description: null,
+  { key: 'outputStyle', control: 'menu', group: 'sessionDefaults', title: 'outputStyle', description: null },
+  { key: 'worktreeBranchPrefix', control: 'input', group: 'program', title: 'worktreeBranchPrefix', description: null },
+  { key: 'renderer', control: 'segmented', group: 'output', title: 'renderer', description: null,
     optionLabels: { plugin: 'optionPlugin', native: 'optionDshNative' } },
-  { key: 'dshToolCards', control: 'switch', group: 'display', title: 'dshToolCardsSetting', description: null,
+  { key: 'dshToolCards', control: 'switch', group: 'output', title: 'dshToolCardsSetting', description: null,
     parent: 'renderer', disabledWhen: { values: ['plugin'], note: 'rowDshToolCardsNote' },
     switchValues: { on: 'on', off: 'off' } },
-  { key: 'prose', control: 'switch', group: 'display', title: 'prose', description: null,
+  { key: 'prose', control: 'switch', group: 'output', title: 'prose', description: null,
     switchValues: { on: 'enhanced', off: 'plain' } },
-  { key: 'linkedRepositories', control: 'segmented', group: 'display', title: 'linkedRepositories', description: null,
+  { key: 'linkedRepositories', control: 'segmented', group: 'conversationView', title: 'linkedRepositories', description: null,
     optionLabels: { auto: 'optionLinkedAuto', hidden: 'optionLinkedHidden', expanded: 'optionLinkedExpanded', off: 'optionLinkedOff' } },
-  { key: 'turnDuration', control: 'switch', group: 'display', title: 'turnDurationSetting', description: null,
+  { key: 'turnDuration', control: 'switch', group: 'conversationView', title: 'turnDurationSetting', description: null,
     switchValues: { on: 'shown', off: 'hidden' } },
-  { key: 'workingDock', control: 'switch', group: 'display', title: 'workingDockSetting', description: null,
+  { key: 'workingDock', control: 'switch', group: 'conversationView', title: 'workingDockSetting', description: null,
     switchValues: { on: 'shown', off: 'hidden' } },
-  { key: 'timelineProgress', control: 'segmented', group: 'display', title: 'timelineProgressSetting', description: null,
+  { key: 'timelineProgress', control: 'segmented', group: 'conversationView', title: 'timelineProgressSetting', description: null,
     optionLabels: { status: 'optionProgressStatus', fields: 'optionProgressFields', metadata: 'optionProgressMetadata', tool: 'optionProgressTool' } },
   { key: 'maxProcesses', control: 'input', group: 'processes', title: 'maxProcessesSetting', description: null },
   { key: 'idleTimeoutMinutes', control: 'input', group: 'processes', title: 'idleTimeoutSetting', description: null },
 ]
 
 export const ROW_GROUP_TITLES: Readonly<Record<RowGroup, ClaudeCodeSettingsKey>> = {
-  session: 'groupSession',
-  display: 'groupDisplay',
+  permissions: 'groupPermissions',
+  sessionDefaults: 'groupSessionDefaults',
+  output: 'groupOutput',
+  conversationView: 'groupConversationView',
   processes: 'groupProcesses',
+  program: 'groupProgram',
 }
 
 /** The row spec for a setting key, if the page declares one. */
