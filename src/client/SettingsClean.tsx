@@ -72,6 +72,12 @@ const CSS = [
   `${P}-row[data-sub][data-disabled]>${P}-control{opacity:1}`,
   `@media (min-width:768px){${P}-text{padding-right:48px}}`,
   `${P}-tag{flex:none}`,
+  // DSH sizes its columns 1fr, whose minimum is the label width: on a phone the
+  // longest label kept its width, the others shrank, and the selection pill
+  // (drawn as an equal share) sat off its option. Force equal columns; narrow
+  // the side padding and cut a label that still does not fit.
+  `${P}-seg${P}-seg{max-width:100%;grid-auto-columns:minmax(0,1fr)}`,
+  `@media (max-width:767px){${P}-seg>button{min-width:0;padding:0 4px;overflow:hidden;text-overflow:ellipsis}}`,
   `${P}-control{flex:none;display:flex;align-items:center;gap:8px;max-width:100%}`,
   `${P}-value{flex:none;max-width:100%;font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;text-align:right}`,
   `${P}-pill{display:inline-flex;align-items:center;gap:12px;height:32px;padding:0 12px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}`,
@@ -292,7 +298,7 @@ function CleanSegmented({ value, options, label, disabled, onChange }: {
   onChange: (value: string) => void
 }) {
   const id = useId().replace(/:/g, '')
-  return <SegmentedControl id={`dshc-${id}`} value={value} options={options} label={label} disabled={disabled} onChange={onChange} />
+  return <SegmentedControl id={`dshc-${id}`} className="dsh-claude-clean-seg" value={value} options={options} label={label} disabled={disabled} onChange={onChange} />
 }
 
 export function CleanMenu({ value, options, label, disabled, onChange }: {
