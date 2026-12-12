@@ -356,6 +356,16 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { autoCompactEnabled: 'off' } } })
   })
 
+  it('keeps small text at 4.5:1 in both schemes', async () => {
+    // axe color-contrast (2026-12-12): label-tertiary meta text gave 3.44:1 in light,
+    // the info Tag's text on its own tint 2.81:1 light and 4.1:1 dark.
+    await render()
+    const css = document.head.querySelector('style[data-dsh-claude-settings-clean]')!.textContent!
+    expect(css).toContain('-label-meta{flex:none;font-size:calc(12px * var(--dsh-claude-interface-font-scale,1));font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-secondary)}')
+    expect(css).toMatch(/-meter-text\{[^}]*color:var\(--dsw-alias-label-secondary\)/)
+    expect(css).toContain('-tag.dsh-claude-clean-tag[data-tone]{color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 70%,var(--dsw-alias-label-primary))}')
+  })
+
   it('has no prototype switch left', async () => {
     const page = await render()
     expect(page.querySelector('[data-settings-proto]')).toBeNull()
