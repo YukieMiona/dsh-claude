@@ -9,7 +9,7 @@ import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
 import { SETTING_OPTION_COPY } from './settings-copy.ts'
-import { CleanChoice, CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanQuota, CleanRow, CleanSections, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
+import { CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanQuota, CleanRow, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
 import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup } from './settings-manifest.ts'
 
 interface DoctorReport {
@@ -235,13 +235,6 @@ const TAB_LABELS: Readonly<Record<SettingsTab, ClaudeCodeSettingsKey>> = {
   runtime: 'tabRuntime',
 }
 
-/** Tabs or one page: a per-device prototype choice while the owner compares them. */
-export type SettingsLayout = 'tabs' | 'scroll'
-const LAYOUT_KEY = 'dsh-claude.settings-layout'
-function storedLayout(): SettingsLayout {
-  return globalThis.localStorage?.getItem(LAYOUT_KEY) === 'scroll' ? 'scroll' : 'tabs'
-}
-
 /** The schema's limit for a timer in milliseconds (setTimeout's maximum). */
 const MAX_TIMER_MS = 2_147_483_647
 
@@ -256,11 +249,6 @@ function usePluginConfig(form: PluginConfigForm | undefined): ReturnType<PluginC
 
 export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInjected) {
   const [tab, setTab] = useState<SettingsTab>('conversation')
-  const [layout, setLayoutState] = useState<SettingsLayout>(storedLayout)
-  const setLayout = (next: SettingsLayout): void => {
-    setLayoutState(next)
-    globalThis.localStorage?.setItem(LAYOUT_KEY, next)
-  }
   const [report, setReport] = useState<DoctorReport>()
   const [error, setError] = useState<CardFailure>()
   const [busy, setBusy] = useState(false)
@@ -539,27 +527,15 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
 
   const panels: Readonly<Record<SettingsTab, ReactNode>> = { conversation, display, connections, runtime }
   const tabs = SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]
-  const layoutChoice = (
-    <CleanChoice
-      value={layout}
-      options={[{ value: 'tabs', label: t('layoutTabs') }, { value: 'scroll', label: t('layoutScroll') }]}
-      label={t('layoutLabel')}
-      onChange={next => { setLayout(next === 'scroll' ? 'scroll' : 'tabs') }}
-    />
-  )
   return (
-    <div data-settings-tab={layout === 'tabs' ? tab : 'all'} data-settings-layout={layout}>
-      <CleanPage title={t('title')} aside={layoutChoice}>
+    <div data-settings-tab={tab}>
+      <CleanPage title={t('title')}>
         {/* Sign-in and Claude's own quota stay above the tabs (ADR U2). */}
         <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
-        {layout === 'tabs'
-          ? <>
-            <CleanTabs tabs={tabs} value={tab} label={t('title')} onChange={setTab} />
-            <div id={`dshc-settings-panel-${tab}`} className="dsh-claude-clean-panel" role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
-              {panels[tab]}
-            </div>
-          </>
-          : <CleanSections sections={tabs.map(entry => ({ ...entry, content: panels[entry.value] }))} label={t('title')} />}
+        <CleanTabs tabs={tabs} value={tab} label={t('title')} onChange={setTab} />
+        <div id={`dshc-settings-panel-${tab}`} className="dsh-claude-clean-panel" role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
+          {panels[tab]}
+        </div>
       </CleanPage>
     </div>
   )

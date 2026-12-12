@@ -54,9 +54,6 @@ declare const en: {
   readonly tabDisplay: "Display";
   readonly tabConnections: "Connections";
   readonly tabRuntime: "Runtime";
-  readonly layoutLabel: "Layout";
-  readonly layoutTabs: "Tabs";
-  readonly layoutScroll: "One page";
   readonly dshToolCardsSetting: "DSH tool cards";
   readonly rowDshToolCardsNote: "Only with the DSH native renderer.";
   readonly timelineProgressSetting: "Task tree progress";
