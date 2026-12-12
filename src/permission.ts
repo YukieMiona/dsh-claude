@@ -383,7 +383,7 @@ export function createPermissionBridge(
             : effectiveOutcome === 'allowed-once'
               ? 'Allowed once in DeepSeek Harness'
               : effectiveOutcome === 'rejected-always'
-                ? rejectAlwaysMessage(options.suggestions)
+                ? `Always rejected in DeepSeek Harness · ${alwaysRuleText(options.suggestions) ?? toolName}`
                 : denialMessage(effectiveOutcome),
       })
       return result
