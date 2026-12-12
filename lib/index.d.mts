@@ -11,6 +11,13 @@ import { CommandDescriptor } from "@deepseek-ai/dsh-commands";
 import { ApprovalService } from "@deepseek-ai/dsh-user-approval";
 import { UserQuestionService } from "@deepseek-ai/dsh-user-questions";
 import { JobRegistry } from "@deepseek-ai/dsh-jobs";
+//#region src/constants.d.ts
+/** Cordis service this package publishes so a steered message can reach the
+ *  turn a Claude session is running. That turn owns the only process that can
+ *  read it into Claude at the next model step. */
+declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
+type ClaudeRenderMode = 'plugin' | 'native';
+//#endregion
 //#region src/plugin-config.d.ts
 interface Config {
   /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
@@ -121,13 +128,6 @@ interface SavedLoop {
   /** Crons by the id CronCreate returned, live or paused with their process. */
   crons: [string, TrackedCron][];
 }
-//#endregion
-//#region src/constants.d.ts
-/** Cordis service this package publishes so a steered message can reach the
- *  turn a Claude session is running. That turn owns the only process that can
- *  read it into Claude at the next model step. */
-declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
-type ClaudeRenderMode = 'plugin' | 'native';
 //#endregion
 //#region src/events.d.ts
 type ClaudeActivityKind = 'text' |

@@ -157,6 +157,18 @@ describe('Claude Code global settings registry', () => {
     await expect(readRenderMode({ paths })).resolves.toBe('plugin')
   })
 
+  it('reports each setting\'s default beside its value, so the page can mark changed rows', async () => {
+    const paths = await fixture()
+    const deps = { paths, defaultLimits: { maxProcesses: 6, idleTimeoutMs: 45 * 60_000 } }
+    const changed = await updateGlobalSettings({ outputStyle: 'Concise', maxProcesses: '3', worktreeBranchPrefix: 'wt' }, deps)
+    const byKey = new Map(changed.settings.map(setting => [setting.key, setting]))
+    expect(byKey.get('outputStyle')).toMatchObject({ value: 'Concise', defaultValue: 'Default' })
+    expect(byKey.get('maxProcesses')).toMatchObject({ value: '3', defaultValue: '6' })
+    expect(byKey.get('worktreeBranchPrefix')).toMatchObject({ value: 'wt', defaultValue: 'claude' })
+    expect(byKey.get('idleTimeoutMinutes')).toMatchObject({ value: '45', defaultValue: '45' })
+    for (const setting of changed.settings) expect(typeof setting.defaultValue).toBe('string')
+  })
+
   it('exposes supervisor limits as bounded integers seeded from the plugin config', async () => {
     const paths = await fixture()
     const deps = { paths, defaultLimits: { maxProcesses: 6, idleTimeoutMs: 45 * 60_000 } }

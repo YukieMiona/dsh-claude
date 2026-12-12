@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  IconChevronDownOutlineRegular, Input, Menu, SegmentedControl, SegmentedTabs, Switch,
+  Button, IconChevronDownOutlineRegular, IconClockOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl, SegmentedTabs, Switch, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { GlobalSettingView } from './ClaudeCodeSettings.tsx'
 import type { SettingRowSpec } from './settings-manifest.ts'
@@ -44,6 +44,20 @@ const CSS = [
   `${P}-row[data-control=segmented]>${P}-text{flex-basis:220px}`,
   `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
   `${P}-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-effect{flex:none;font-size:12px;line-height:18px;font-weight:400;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-effect-icon{display:inline-flex;align-items:center;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-effect-icon svg{width:14px;height:14px}`,
+  `${P}-mark{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary)}`,
+  `${P}-reset{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}`,
+  `@media (hover:hover){${P}-reset:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}`,
+  `${P}-reset svg{width:14px;height:14px}`,
+  `${P}-row-failure{flex-basis:100%;display:flex;align-items:center;gap:8px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
+  `${P}-group-foot{margin:0;padding:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-drill{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:none;border-radius:var(--dsw-radius-md);background:transparent;font:inherit;font-size:14px;color:var(--dsw-alias-label-secondary);cursor:pointer}`,
+  `@media (hover:hover){${P}-drill:hover{background:var(--dsw-alias-interactive-bg-hover)}}`,
+  `${P}-drill svg{width:16px;height:16px;transition:transform 120ms}`,
+  `${P}-drill[aria-expanded=true] svg{transform:rotate(90deg)}`,
+  `${P}-sheet{display:flex;flex-direction:column;gap:0;min-width:min(560px,80vw)}`,
   `${P}-note{display:block;margin-top:2px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-business-primary)}`,
   `${P}-row[data-sub]{border-top:none;padding:6px 0 12px 14px;margin-left:8px;border-left:1.5px solid var(--dsw-alias-border-l1)}`,
   `${P}-row[data-disabled]>${P}-control{opacity:.5}`,
@@ -60,10 +74,10 @@ const CSS = [
   `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
   `${P}-meter-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
   `${P}-tabs{margin:20px 0 0}`,
-  `${P}-input[data-wide]{width:260px}`,
-  `@media (max-width:767px){${P}-input[data-wide]{width:100%}}`,
+  `${P}-input-wide{width:260px}`,
+  `@media (max-width:767px){${P}-input-wide{width:auto;flex:1 1 auto;min-width:0}${P}-control:has(>${P}-input-wide){flex:1 1 100%}}`,
   `${P}-footnote{margin:0;padding:24px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-failure{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
+  `${P}-failure{display:flex;align-items:center;gap:8px;margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
   `@media (prefers-reduced-motion:reduce){${P} *{transition:none!important;animation:none!important}}`,
 ].join('')
 
@@ -89,7 +103,7 @@ export function CleanPage({ title, bare, children }: { title: string; bare?: boo
 }
 
 /** A group: a quiet label, an optional action at its right end, and rows. */
-export function CleanGroup({ label, meta, aside, description, columns, children }: {
+export function CleanGroup({ label, meta, aside, description, columns, footnote, children }: {
   label: string
   /** Short read-only text at the right of the label, before the action. */
   meta?: string | undefined
@@ -97,6 +111,8 @@ export function CleanGroup({ label, meta, aside, description, columns, children 
   description?: string | undefined
   /** Lay short rows (a list of switches) out in columns where there is room. */
   columns?: boolean
+  /** One quiet line under the rows (effect timing in prototype C). */
+  footnote?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -104,14 +120,23 @@ export function CleanGroup({ label, meta, aside, description, columns, children 
       <h3 className="dsh-claude-clean-label"><span>{label}</span>{meta === undefined ? null : <small className="dsh-claude-clean-label-meta">{meta}</small>}{aside}</h3>
       {description === undefined ? null : <p className="dsh-claude-clean-group-desc">{description}</p>}
       <div className="dsh-claude-clean-rows" data-columns={columns === true ? '' : undefined}>{children}</div>
+      {footnote === undefined || footnote === null ? null : <p className="dsh-claude-clean-group-foot">{footnote}</p>}
     </section>
   )
 }
 
-export function CleanRow({ title, description, note, sub, disabled, control, controlKind, rowKey, dense }: {
+export function CleanRow({ title, description, note, sub, disabled, control, controlKind, rowKey, dense, effect, modified, reset, failure }: {
   title: string
   description?: string | undefined
   note?: string | undefined
+  /** When a change takes effect, if not at once (see CleanEffect). */
+  effect?: ReactNode
+  /** The value differs from the default: a dot before the title. */
+  modified?: boolean
+  /** Put the default back; shown only on a modified row. */
+  reset?: { label: string; onReset: () => void } | undefined
+  /** This row's own failure, under the row. */
+  failure?: ReactNode
   sub?: boolean
   disabled?: boolean
   control?: ReactNode
@@ -127,14 +152,35 @@ export function CleanRow({ title, description, note, sub, disabled, control, con
       data-sub={sub === true ? '' : undefined}
       data-disabled={disabled === true ? '' : undefined}
       data-dense={dense === true ? '' : undefined}
+      data-modified={modified === true ? '' : undefined}
     >
       <div className="dsh-claude-clean-text">
-        <div className="dsh-claude-clean-row-title">{title}</div>
+        <div className="dsh-claude-clean-row-title">{modified === true ? <span className="dsh-claude-clean-mark" aria-hidden="true" /> : null}{title}{effect}</div>
         {description === undefined ? null : <div className="dsh-claude-clean-desc">{description}</div>}
         {note === undefined ? null : <span className="dsh-claude-clean-note">{note}</span>}
       </div>
-      {control === undefined ? null : <div className="dsh-claude-clean-control">{control}</div>}
+      {control === undefined ? null : (
+        <div className="dsh-claude-clean-control">
+          {modified === true && reset !== undefined ? (
+            <Tooltip label={reset.label} side="top">
+              <button type="button" className="dsh-claude-clean-reset" aria-label={`${reset.label}: ${title}`} disabled={disabled} onClick={reset.onReset}><IconRefreshOutlineRegular /></button>
+            </Tooltip>
+          ) : null}
+          {control}
+        </div>
+      )}
+      {failure === undefined || failure === null ? null : <div className="dsh-claude-clean-row-failure" role="alert">{failure}</div>}
     </div>
+  )
+}
+
+/** When a change takes effect. A: a quiet word after the title. B: a clock with the words in a tooltip. */
+export function CleanEffect({ variant, text }: { variant: 'A' | 'B'; text: string }) {
+  if (variant === 'A') return <span className="dsh-claude-clean-effect" data-effect="">{text}</span>
+  return (
+    <Tooltip label={text} side="top">
+      <span className="dsh-claude-clean-effect-icon" role="img" aria-label={text} data-effect="" tabIndex={0}><IconClockOutlineRegular /></span>
+    </Tooltip>
   )
 }
 
@@ -149,15 +195,16 @@ export function CleanValueRow({ label, value }: { label: string; value: ReactNod
 }
 
 /** The control a row spec asks for (ADR U3). */
-export function CleanControl({ spec, setting, label, disabled, optionLabel, onChange }: {
+export function CleanControl({ spec, setting, label, disabled, revision, optionLabel, onChange }: {
   spec: SettingRowSpec
   setting: GlobalSettingView
   label: string
   disabled: boolean
+  revision?: number
   optionLabel: (value: string) => string
   onChange: (value: string) => void
 }) {
-  if (setting.kind === 'text') return <CleanInput setting={setting} label={label} disabled={disabled} onChange={onChange} />
+  if (setting.kind === 'text') return <CleanInput setting={setting} label={label} disabled={disabled} revision={revision} onChange={onChange} />
   const options = setting.options.map(option => ({ value: option.value, label: optionLabel(option.value) }))
   if (spec.control === 'switch' && spec.switchValues !== undefined) {
     const pair = spec.switchValues
@@ -181,23 +228,28 @@ export function CleanTabs<V extends string>({ tabs, value, label, onChange }: {
 }
 
 /** A text or number field saved on blur or Enter and restored on Escape. */
-export function CleanTextField({ value, label, placeholder, disabled, wide, numeric, onCommit }: {
+export function CleanTextField({ value, label, placeholder, disabled, wide, numeric, revision, onCommit }: {
   value: string
   label: string
   placeholder?: string
   disabled?: boolean
   wide?: boolean
   numeric?: boolean
+  /** A new number puts the saved value back, after a write the server refused. */
+  revision?: number
   /** Returns false to refuse the draft; the field then shows the saved value again. */
   onCommit: (value: string) => boolean | void
 }) {
   const [draft, setDraft] = useState(value)
-  useEffect(() => { setDraft(value) }, [value])
-  const save = (): void => { if (draft !== value && onCommit(draft) === false) setDraft(value) }
+  const cancelled = useRef(false)
+  useEffect(() => { setDraft(value) }, [value, revision])
+  const save = (): void => {
+    if (cancelled.current) { cancelled.current = false; return }
+    if (draft !== value && onCommit(draft) === false) setDraft(value)
+  }
   return (
     <Input
-      className="dsh-claude-clean-input"
-      data-wide={wide === true ? '' : undefined}
+      className={wide === true ? 'dsh-claude-clean-input dsh-claude-clean-input-wide' : 'dsh-claude-clean-input'}
       type="text"
       inputMode={numeric === true ? 'numeric' : undefined}
       aria-label={label}
@@ -208,7 +260,7 @@ export function CleanTextField({ value, label, placeholder, disabled, wide, nume
       onBlur={save}
       onKeyDown={event => {
         if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
-        else if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur() }
+        else if (event.key === 'Escape') { cancelled.current = true; setDraft(value); event.currentTarget.blur() }
       }}
     />
   )
@@ -247,7 +299,7 @@ function CleanMenu({ value, options, label, disabled, onChange }: {
   }, [onChange, value])
   const current = options.find(option => option.value === value)?.label ?? value
   const anchor = (
-    <button ref={pill} type="button" className="dsh-claude-clean-pill" aria-haspopup="menu" aria-expanded={open} aria-label={label} disabled={disabled} onClick={() => { setOpen(state => !state) }}>
+    <button ref={pill} type="button" className="dsh-claude-clean-pill" aria-haspopup="menu" aria-expanded={open} aria-label={`${label}: ${current}`} disabled={disabled} onClick={() => { setOpen(state => !state) }}>
       {current}
       <IconChevronDownOutlineRegular />
     </button>
@@ -255,15 +307,20 @@ function CleanMenu({ value, options, label, disabled, onChange }: {
   return <Menu open={open} onClose={close} items={options.map(option => ({ id: option.value, label: option.label }))} selectedId={value} onSelect={select} align="end" portal anchor={anchor} />
 }
 
-function CleanInput({ setting, label, disabled, onChange }: {
+function CleanInput({ setting, label, disabled, revision, onChange }: {
   setting: Extract<GlobalSettingView, { kind: 'text' }>
   label: string
   disabled: boolean
+  revision: number | undefined
   onChange: (value: string) => void
 }) {
   const [draft, setDraft] = useState(setting.value)
-  useEffect(() => { setDraft(setting.value) }, [setting.value])
-  const save = (): void => { if (draft !== setting.value) onChange(draft) }
+  const cancelled = useRef(false)
+  useEffect(() => { setDraft(setting.value) }, [setting.value, revision])
+  const save = (): void => {
+    if (cancelled.current) { cancelled.current = false; return }
+    if (draft !== setting.value) onChange(draft)
+  }
   return (
     <Input
       className="dsh-claude-clean-input"
@@ -276,18 +333,18 @@ function CleanInput({ setting, label, disabled, onChange }: {
       onBlur={save}
       onKeyDown={event => {
         if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
-        else if (event.key === 'Escape') { setDraft(setting.value); event.currentTarget.blur() }
+        else if (event.key === 'Escape') { cancelled.current = true; setDraft(setting.value); event.currentTarget.blur() }
       }}
     />
   )
 }
 
 /** A usage bar coloured by level from alias tokens: under 70 % brand, under 90 % warning, else error. */
-export function CleanMeter({ used, text }: { used: number | undefined; text: string }) {
+export function CleanMeter({ used, text, label }: { used: number | undefined; text: string; label: string }) {
   const level = used === undefined || used < 70 ? 'ok' : used < 90 ? 'warn' : 'high'
   return (
     <span className="dsh-claude-clean-meter">
-      <span className="dsh-claude-clean-track"><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
+      <span className="dsh-claude-clean-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used === undefined ? undefined : Math.round(used)} aria-valuetext={text}><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
       <span className="dsh-claude-clean-meter-text">{text}</span>
     </span>
   )
@@ -299,14 +356,20 @@ export function CleanQuota({ label, used, text }: { label: string; used: number 
   return (
     <div className="dsh-claude-clean-quota-item" data-quota={label}>
       <span className="dsh-claude-clean-quota-name">{label}</span>
-      <span className="dsh-claude-clean-track"><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
+      <span className="dsh-claude-clean-track" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used === undefined ? undefined : Math.round(used)} aria-valuetext={text}><span className="dsh-claude-clean-fill" data-level={level} style={{ width: `${Math.max(0, Math.min(100, used ?? 0))}%` }} /></span>
       <span className="dsh-claude-clean-meter-text">{text}</span>
     </div>
   )
 }
 
-export function CleanFailure({ text }: { text: string }) {
-  return <p className="dsh-claude-clean-failure" role="alert">{text}</p>
+/** A failure line: the reader's words, the raw text in a tooltip, and one action. */
+export function CleanFailure({ text, detail, action }: { text: string; detail?: string | undefined; action?: { label: string; onClick: () => void } | undefined }) {
+  return (
+    <p className="dsh-claude-clean-failure" role="alert" title={detail}>
+      <span>{text}</span>
+      {action === undefined ? null : <Button size="sm" variant="ghost" onClick={action.onClick}>{action.label}</Button>}
+    </p>
+  )
 }
 
 export function CleanFootnote({ children }: { children: ReactNode }) {

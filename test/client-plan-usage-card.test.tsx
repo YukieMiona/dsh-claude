@@ -24,12 +24,16 @@ describe('isPlanUsageReport', () => {
 })
 
 describe('CleanMeter', () => {
-  const render = (used: number | undefined): string => renderToStaticMarkup(<CleanMeter used={used} text="x" />)
+  const render = (used: number | undefined): string => renderToStaticMarkup(<CleanMeter label="OpenCode Go · 5 hours" used={used} text="x" />)
 
   it('draws the bar to the utilization and clamps it', () => {
     expect(render(41.6)).toContain('width:41.6%')
     expect(render(140)).toContain('width:100%')
     expect(render(undefined)).toContain('width:0%')
+  })
+
+  it('names the progress bar after its window', () => {
+    expect(render(10)).toContain('role="progressbar" aria-label="OpenCode Go · 5 hours"')
   })
 
   it('escalates the level as a window fills', () => {

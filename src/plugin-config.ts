@@ -6,7 +6,7 @@
  * instead of remounting the plugin.
  */
 import z from '@deepseek-ai/schemastery'
-import { DEFAULT_BRIDGED_DSH_TOOLS } from './constants.ts'
+import { DEFAULT_BRIDGED_DSH_TOOLS, RESTART_FIELDS } from './constants.ts'
 
 export interface Config {
   /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
@@ -26,10 +26,7 @@ export interface Config {
   keeper?: boolean
 }
 
-/** Fields read once at start (the executable handshake, provider routes, the
- *  gateway model refresh, the keeper choice). A change to one restarts the
- *  plugin; the other fields are read at each use and apply to the next session. */
-export const RESTART_FIELDS: ReadonlySet<string> = new Set(['executablePath', 'keeper', 'gatewayUrl', 'gatewayKeyFile'])
+export { RESTART_FIELDS }
 
 /** `.volatile()` returns a marked copy. A schemastery build without it (the
  *  public package the tests load) keeps the field plain, which the Host's

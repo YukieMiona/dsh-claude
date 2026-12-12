@@ -162,3 +162,8 @@ export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
   // models, shown in the agent team panel.
   'subagent', 'wait_agent', 'list_agents', 'list_subagent_models', 'send_message',
 ]
+
+/** Fields read once at start (the executable handshake, provider routes, the
+ *  gateway model refresh, the keeper choice). A change to one restarts the
+ *  plugin; the other fields are read at each use and apply to the next session. */
+export const RESTART_FIELDS: ReadonlySet<string> = new Set(['executablePath', 'keeper', 'gatewayUrl', 'gatewayKeyFile'])

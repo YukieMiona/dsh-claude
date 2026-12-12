@@ -48,12 +48,15 @@ export type GlobalSettingView = {
   key: string
   kind: 'select'
   value: string
+  /** The value an empty settings document gives; the page marks rows that differ. */
+  defaultValue: string
   options: readonly GlobalSettingOption[]
   effect: GlobalSettingEffect
 } | {
   key: string
   kind: 'text'
   value: string
+  defaultValue: string
   maxLength: number
   effect: GlobalSettingEffect
 }
@@ -480,6 +483,7 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
           key: descriptor.key,
           kind: descriptor.kind,
           value: descriptor.read(document, defaults),
+          defaultValue: descriptor.read({}, defaults),
           maxLength: descriptor.maxLength,
           effect: descriptor.effect,
         }
@@ -493,6 +497,7 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
         key: descriptor.key,
         kind: descriptor.kind,
         value,
+        defaultValue: descriptor.read({}, discovered),
         options,
         effect: descriptor.effect,
       }
