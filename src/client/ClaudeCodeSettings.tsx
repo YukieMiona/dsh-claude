@@ -420,7 +420,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
           controlKind={spec.control}
           failure={failure === undefined ? undefined : <span title={failure.detail}>{failureText('saveFailed', failure)}</span>}
           control={(
-            <button type="button" className="dsh-claude-clean-drill" aria-label={`${t('toolsManage')}: ${title}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
+            <button type="button" className="dsh-claude-clean-drill" aria-label={`${title}: ${t('listCount', { on: setting.value.length })}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
               {t('listCount', { on: setting.value.length })}
               <IconChevronRightOutlineRegular />
             </button>
