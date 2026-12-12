@@ -305,6 +305,13 @@ describe('settings page states', () => {
     }
   })
 
+  it('marks segmented controls so the phone rule reaches their option buttons', async () => {
+    // The phone rule targets `.dsh-claude-clean-seg>button`; DSH must keep the options as direct children.
+    const page = await tabRows(await render(), 'display')
+    const control = row(page, 'timelineProgress').querySelector('.dsh-claude-clean-seg')!
+    expect([...control.children].filter(node => node.tagName === 'BUTTON')).toHaveLength(4)
+  })
+
   it('widens path and URL fields on the element that carries the width', async () => {
     // DSH's Input puts className on a wrapper span and other props on the inner input,
     // so a width rule on the class must not depend on an attribute of the input.
