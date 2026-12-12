@@ -402,7 +402,8 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     const defaultValue = setting.defaultValue
     const modified = defaultValue !== undefined && JSON.stringify(setting.value) !== JSON.stringify(defaultValue)
     const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
-    const busy = blocked || pendingKey === spec.key
+    // Each toggle builds on setting.value, so wait for any save in flight to answer.
+    const busy = blocked || pendingKey !== undefined
     const toggle = (model: string, on: boolean): void => {
       changeSetting(spec.key, on ? [...setting.value.filter(value => value !== model), model] : setting.value.filter(value => value !== model))
     }

@@ -353,6 +353,16 @@ describe('model settings in the Claude settings file (round 4)', () => {
     expect(await file(deps)).toEqual({ theme: 'dark' })
   })
 
+  it('starts a new picker list that replaces the built-in lineup, and reads duplicate entries once', async () => {
+    const deps = await setup({ keep: 1 })
+    await updateGlobalSettings({ modelPicker: ['claude-sonnet-5-5'] }, deps)
+    expect((await file(deps)).modelPicker).toEqual({ replaceBuiltInOptions: true, options: [{ model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }] })
+    const dup = await setup({ modelPicker: { options: [{ model: 'gw/a', label: 'A1' }, { model: 'gw/a', label: 'A2' }] } })
+    expect((await view(dup, 'modelPicker'))?.value).toEqual(['gw/a'])
+    await updateGlobalSettings({ modelPicker: ['gw/a', 'claude-opus-5-5'] }, dup)
+    expect((await file(dup)).modelPicker).toEqual({ options: [{ model: 'gw/a', label: 'A1' }, { model: 'claude-opus-5-5', label: 'Opus 5.5' }] })
+  })
+
   it('accepts a list view and rejects a list with a non-string value', () => {
     const base = { key: 'modelPicker', kind: 'list', value: ['a'], defaultValue: [], options: [{ value: 'a', label: 'A', source: 'configured' }], effect: 'new-session' }
     expect(isGlobalSettingsView({ settings: [base] })).toBe(true)
