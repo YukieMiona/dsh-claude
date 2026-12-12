@@ -20,6 +20,7 @@ port="${DSH_PORT:-3080}"
 token_file="${DSH_LAUNCH_TOKEN:-$home/secrets/launch-token}"
 started=$(date +%s)
 idle_since=0
+last_state=""
 
 running() {
   # Prints the running turn count, or "stale" when the file cannot be trusted.
@@ -79,6 +80,14 @@ while :; do
   now=$(date +%s)
   count=$(running)
   host=$(host_running)
+  # Say why it waits, once per change: a silent wait looked like a hang
+  # (2026-12-12). A Claude turn that started a background command waits for
+  # it, so a background "wait for this restart" in that turn never lets it
+  # go idle; wait from outside the session (a sentinel) instead.
+  if [ "claude: $count, host: $host" != "$last_state" ]; then
+    last_state="claude: $count, host: $host"
+    echo "waiting state: $last_state"
+  fi
   if [ "$count" = "stale" ] && [ "$host" = "0" ]; then
     echo "no activity file to trust and no Host session running; restarting $unit now"
     break
