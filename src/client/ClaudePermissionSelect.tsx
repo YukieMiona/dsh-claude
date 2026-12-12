@@ -6,6 +6,7 @@ import type { ClaudeClientProjection } from './projection.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudePermissionModeOutcome } from './permission-mode-api.ts'
 import * as styles from './styles.ts'
+import { useStyleOwnsPermissions } from './style-ownership.ts'
 
 export interface ClaudePermissionSelectInjected {
   t: (key: ClaudeCodeSettingsKey, params?: Record<string, unknown>) => string
@@ -82,6 +83,7 @@ export function ClaudePermissionSelect({ t, setMode, notify, useClaudeProjection
   // A prop that is absent stays absent for the component's life, so the hook
   // count is the same on every render.
   const running = useSession === undefined ? false : useSession(session => session.running)
+  const styleOwned = useStyleOwnsPermissions()
   const [pick, setPick] = useState<ClaudePermissionMode | null>(null)
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState<ClaudePermissionMode | null>(null)
@@ -94,7 +96,9 @@ export function ClaudePermissionSelect({ t, setMode, notify, useClaudeProjection
   // Absent until the first snapshot: drawing nothing then leaves the Host's
   // own selector in place, which is also what `native` asks for -- and the
   // rule in host-chrome.ts that hides the Host's keys on this element.
-  if (!owned || selector !== 'plugin') return null
+  // Claude Style's permission control owns this seat when it is on; its sandbox
+  // modes still reach Claude through the mapping in permission-mode.ts.
+  if (!owned || selector !== 'plugin' || styleOwned) return null
   const current = pick ?? reported
   const locked = running || view?.locked === true
   const label = current === undefined ? t('permissionMode') : t(NAME_KEY[current])

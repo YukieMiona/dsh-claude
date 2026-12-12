@@ -14,7 +14,7 @@ import type {} from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
-import { CLAUDE_CODE_PRESET_ID, CLAUDE_STEERING_SERVICE, DEFAULT_BRIDGED_DSH_TOOLS, MAX_EXTRA_REPOSITORIES, isClaudeProvider } from './constants.ts'
+import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, CLAUDE_STEERING_SERVICE, DEFAULT_BRIDGED_DSH_TOOLS, MAX_EXTRA_REPOSITORIES, isClaudeProvider } from './constants.ts'
 import { initialClaudeProviderRoutes, syncClaudeProviderRoutes, type ClaudeRouteRegistration } from './provider-routes.ts'
 import { CLAUDE_COMMANDS_SERVICE, projectClaudeCommands, type ClaudeAgentCommandService, type ClaudeCommandView } from './command-bridge.ts'
 import { ClaudeSidecarRepository } from './sidecar.ts'
@@ -57,7 +57,7 @@ import { linkedRepositoryShown, touchedFilePaths, touchedPullRequests, touchedRe
 import { SessionRootLedger } from './session-root-ledger.ts'
 import { ReviewCommentStore } from './review-comments.ts'
 import { registerClaudeUpdateRoutes } from './update-routes.ts'
-import { canonicalClaudeSelection, claudeModelRow, claudeModelValue, ensureClaudeModels, onClaudeLineup, probeClaudeModels, recordGatewayModels } from './model-catalog.ts'
+import { canonicalClaudeSelection, claudeModelRow, claudeModelsOf, claudeModelValue, ensureClaudeModels, onClaudeLineup, probeClaudeModels, recordGatewayModels } from './model-catalog.ts'
 import { withElectronNodeRunner } from './windows-job-runner.ts'
 import { detectWindowsSystemProxy, withSystemProxy, type ProxyEnv } from './system-proxy.ts'
 import { normalizePlanUsage, probePlanUsage, recordPlanUsage, type PlanUsageReport } from './plan-usage.ts'
@@ -794,6 +794,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     })
     registerClaudeGlobalSettingsRoute(webCtx, {
       defaultLimits,
+      models: () => claudeModelsOf(CLAUDE_CODE_PROVIDER).map(row => ({ value: row.id, label: row.name })),
       onUpdated: async () => {
         await applySettingsOverrides()
         permissionSelector = await readPermissionSelector()

@@ -13,57 +13,68 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, IconChevronDownOutlineRegular, IconClockOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl, SegmentedTabs, Switch, Tooltip,
+  Button, IconChevronDownOutlineRegular, IconClockOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl, SegmentedTabs, Switch, Tag, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { GlobalSettingView } from './ClaudeCodeSettings.tsx'
 import type { SettingRowSpec } from './settings-manifest.ts'
 
 const P = '.dsh-claude-clean'
+/** Claude Style's divider (about 5% ink) when it is on, else the alias hairline (owner, 2026-12-12: match Claude Style). */
+const LINE = 'var(--dsh-claude-divider,var(--dsw-alias-border-l2))'
+/** Font sizes follow Claude Style's interface font size when it is on. */
+const fs = (px: number): string => `calc(${px}px * var(--dsh-claude-interface-font-scale,1))`
 const CSS = [
   `${P}{display:flex;flex-direction:column;min-width:0;padding:8px 0 24px;color:var(--dsw-alias-label-primary)}`,
-  `${P} h2${P}-title{margin:0;padding:0;font-family:var(--dsw-font-family);font-size:15px;line-height:24px;font-weight:600;letter-spacing:0;color:var(--dsw-alias-label-primary)}`,
+  `${P} h2${P}-title{margin:0;padding:0;font-family:var(--dsw-font-family);font-size:${fs(15)};line-height:24px;font-weight:600;letter-spacing:0;color:var(--dsw-alias-label-primary)}`,
   `${P}-group{display:flex;flex-direction:column;min-width:0}`,
   `${P} h3${P}-label{font-family:var(--dsw-font-family)}`,
-  `${P}-label{display:flex;align-items:center;gap:8px;margin:0;padding:24px 0 4px;border-top:0.5px solid var(--dsw-alias-border-l2);font-size:12px;line-height:18px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}`,
+  `${P}-label{display:flex;align-items:center;gap:8px;margin:0;padding:24px 0 4px;border-top:0.5px solid ${LINE};font-size:${fs(12)};line-height:18px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}`,
   `${P}-title+${P}-group>${P}-label{border-top:none;padding-top:16px}`,
-  `${P}-group-desc{margin:0 0 4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-group-desc{margin:0 0 4px;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-panel>${P}-group:first-child>${P}-label{border-top:none;padding-top:16px}`,
   `${P}-label>span{flex:1;min-width:0}`,
-  `${P}-label>${P}-label-meta{flex:none;font-size:12px;font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-label>${P}-label-meta{flex:none;font-size:${fs(12)};font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-quota{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 24px;padding:12px 0 4px}`,
   `${P}-quota-item{display:flex;flex-direction:column;gap:6px;min-width:0}`,
-  `${P}-quota-name{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
+  `${P}-quota-name{font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
   `${P}-quota-item ${P}-track{width:100%}`,
   `${P}-rows{display:flex;flex-direction:column;min-width:0}`,
-  `${P}-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px 8px;padding:16px 0;border-top:0.5px solid var(--dsw-alias-border-l2)}`,
+  `${P}-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px 8px;padding:16px 0;border-top:0.5px solid ${LINE}}`,
   `${P}-rows>${P}-row:first-child{border-top:none}`,
   `${P}-row[data-dense]{padding:10px 0}`,
   `${P}-rows[data-columns]{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));column-gap:32px}`,
-  `${P}-rows[data-columns]>${P}-row:first-child{border-top:0.5px solid var(--dsw-alias-border-l2)}`,
+  `${P}-rows[data-columns]>${P}-row:first-child{border-top:0.5px solid ${LINE}}`,
   `${P}-text{flex:1 1 140px;min-width:0;display:flex;flex-direction:column;gap:4px}`,
   `${P}-row[data-control=segmented]>${P}-text{flex-basis:220px}`,
-  `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
-  `${P}-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-effect{flex:none;font-size:12px;line-height:18px;font-weight:400;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-row-title{display:flex;align-items:center;gap:4px;font-size:${fs(14)};line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}`,
+  `${P}-desc{font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-effect{flex:none;font-size:${fs(12)};line-height:18px;font-weight:400;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-effect-icon{display:inline-flex;align-items:center;color:var(--dsw-alias-label-tertiary)}`,
   `${P}-effect-icon svg{width:14px;height:14px}`,
   `${P}-mark{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary)}`,
   `${P}-reset{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}`,
   `@media (hover:hover){${P}-reset:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}`,
   `${P}-reset svg{width:14px;height:14px}`,
-  `${P}-row-failure{flex-basis:100%;display:flex;align-items:center;gap:8px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
-  `${P}-group-foot{margin:0;padding:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-drill{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:none;border-radius:var(--dsw-radius-md);background:transparent;font:inherit;font-size:14px;color:var(--dsw-alias-label-secondary);cursor:pointer}`,
+  `${P}-row-failure{flex-basis:100%;display:flex;align-items:center;gap:8px;margin:0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
+  `${P}-group-foot{margin:0;padding:8px 0 0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-drill{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 4px 0 12px;border:none;border-radius:var(--dsw-radius-md);background:transparent;font:inherit;font-size:${fs(14)};color:var(--dsw-alias-label-secondary);cursor:pointer}`,
   `@media (hover:hover){${P}-drill:hover{background:var(--dsw-alias-interactive-bg-hover)}}`,
   `${P}-drill svg{width:16px;height:16px;transition:transform 120ms}`,
   `${P}-drill[aria-expanded=true] svg{transform:rotate(90deg)}`,
-  `${P}-sheet{display:flex;flex-direction:column;gap:0;min-width:min(560px,80vw)}`,
-  `${P}-note{display:block;margin-top:2px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-business-primary)}`,
-  `${P}-row[data-sub]{border-top:none;padding:6px 0 12px 14px;margin-left:8px;border-left:1.5px solid var(--dsw-alias-border-l1)}`,
+  `${P}-sheet{display:flex;flex-direction:column;gap:16px;padding:4px 0 0}`,
+  `${P}-field{display:flex;flex-direction:column;gap:6px;min-width:0}`,
+  `${P}-field-label{font-size:${fs(13)};line-height:20px;color:var(--dsw-alias-label-secondary)}`,
+  `${P}-field-input{width:100%}`,
+  `${P}-note{display:block;margin-top:2px;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-state-business-primary)}`,
+  `${P}-row[data-sub]{border-top:none;padding:6px 0 10px 14px;margin:0 0 10px 8px;border-left:1.5px solid var(--dsw-alias-border-l1)}`,
   `${P}-row[data-disabled]>${P}-control{opacity:.5}`,
+  `${P}-row[data-sub][data-disabled]{opacity:.5}`,
+  `${P}-row[data-sub][data-disabled]>${P}-control{opacity:1}`,
+  `@media (min-width:768px){${P}-text{padding-right:48px}}`,
+  `${P}-tag{flex:none}`,
   `${P}-control{flex:none;display:flex;align-items:center;gap:8px;max-width:100%}`,
-  `${P}-value{flex:none;max-width:100%;font-size:14px;line-height:22px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;text-align:right}`,
-  `${P}-pill{display:inline-flex;align-items:center;gap:12px;height:32px;padding:0 12px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}`,
+  `${P}-value{flex:none;max-width:100%;font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;text-align:right}`,
+  `${P}-pill{display:inline-flex;align-items:center;gap:12px;height:32px;padding:0 12px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:${fs(14)};line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}`,
   `@media (hover:hover){${P}-pill:hover{background:var(--dsw-alias-interactive-bg-hover)}}`,
   `${P}-pill:disabled{cursor:default}`,
   `${P}-input{width:160px;flex:none}`,
@@ -72,12 +83,12 @@ const CSS = [
   `${P}-fill{position:absolute;inset:0 auto 0 0;border-radius:inherit;background:var(--dsw-alias-brand-primary)}`,
   `${P}-fill[data-level=warn]{background:var(--dsw-alias-state-warn-primary)}`,
   `${P}-fill[data-level=high]{background:var(--dsw-alias-state-error-primary)}`,
-  `${P}-meter-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
+  `${P}-meter-text{font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}`,
   `${P}-tabs{margin:20px 0 0}`,
   `${P}-input-wide{width:260px}`,
   `@media (max-width:767px){${P}-input-wide{width:auto;flex:1 1 auto;min-width:0}${P}-control:has(>${P}-input-wide){flex:1 1 100%}}`,
-  `${P}-footnote{margin:0;padding:24px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
-  `${P}-failure{display:flex;align-items:center;gap:8px;margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
+  `${P}-footnote{margin:0;padding:24px 0 0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-label-tertiary)}`,
+  `${P}-failure{display:flex;align-items:center;gap:8px;margin:4px 0 0;font-size:${fs(12)};line-height:18px;color:var(--dsw-alias-state-error-primary)}`,
   `@media (prefers-reduced-motion:reduce){${P} *{transition:none!important;animation:none!important}}`,
 ].join('')
 
@@ -125,8 +136,10 @@ export function CleanGroup({ label, meta, aside, description, columns, footnote,
   )
 }
 
-export function CleanRow({ title, description, note, sub, disabled, control, controlKind, rowKey, dense, effect, modified, reset, failure }: {
+export function CleanRow({ title, description, note, sub, disabled, control, controlKind, rowKey, dense, effect, modified, reset, failure, badge }: {
   title: string
+  /** A maturity tag after the title ("Beta"), drawn like Claude Style's. */
+  badge?: string | undefined
   description?: string | undefined
   note?: string | undefined
   /** When a change takes effect, if not at once (see CleanEffect). */
@@ -155,7 +168,7 @@ export function CleanRow({ title, description, note, sub, disabled, control, con
       data-modified={modified === true ? '' : undefined}
     >
       <div className="dsh-claude-clean-text">
-        <div className="dsh-claude-clean-row-title">{modified === true ? <span className="dsh-claude-clean-mark" aria-hidden="true" /> : null}{title}{effect}</div>
+        <div className="dsh-claude-clean-row-title">{modified === true ? <span className="dsh-claude-clean-mark" aria-hidden="true" /> : null}{title}{badge === undefined ? null : <Tag tone="info" className="dsh-claude-clean-tag">{badge}</Tag>}{effect}</div>
         {description === undefined ? null : <div className="dsh-claude-clean-desc">{description}</div>}
         {note === undefined ? null : <span className="dsh-claude-clean-note">{note}</span>}
       </div>
@@ -282,7 +295,7 @@ function CleanSegmented({ value, options, label, disabled, onChange }: {
   return <SegmentedControl id={`dshc-${id}`} value={value} options={options} label={label} disabled={disabled} onChange={onChange} />
 }
 
-function CleanMenu({ value, options, label, disabled, onChange }: {
+export function CleanMenu({ value, options, label, disabled, onChange }: {
   value: string
   options: readonly { value: string; label: string }[]
   label: string

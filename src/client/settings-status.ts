@@ -19,32 +19,20 @@ export const EFFECT_COPY: Readonly<Record<Exclude<SettingEffect, 'immediate'>, C
   reload: 'effectReload',
 }
 
-/** Development switch: variants of one choice each, compared on screen. */
+/** Development switch: the one choice still open, compared on screen. */
 export interface SettingsProto {
   /** How a non-immediate effect shows: none (old page), A inline tag, B clock icon, C group footnote. */
   effect: 'none' | 'A' | 'B' | 'C'
-  /** DSH tools: A columns, B one row and a dialog, C one row that expands in place. */
-  tools: 'A' | 'B' | 'C'
-  /** Jira: A inline form, B one account row and a dialog. */
-  jira: 'A' | 'B'
-  /** Reads on open: A all at once, B settings first, Jira when its tab opens. */
-  load: 'A' | 'B'
 }
 
 export const PROTO_KEY = 'dsh-claude.settings-proto'
-export const DEFAULT_PROTO: SettingsProto = { effect: 'none', tools: 'A', jira: 'A', load: 'A' }
+export const DEFAULT_PROTO: SettingsProto = { effect: 'none' }
 
 export function readProto(): SettingsProto {
   try {
-    const raw = JSON.parse(globalThis.localStorage?.getItem(PROTO_KEY) ?? '{}') as Partial<Record<keyof SettingsProto, unknown>>
-    const pick = <K extends keyof SettingsProto>(key: K, allowed: readonly SettingsProto[K][]): SettingsProto[K] =>
-      allowed.includes(raw[key] as SettingsProto[K]) ? raw[key] as SettingsProto[K] : DEFAULT_PROTO[key]
-    return {
-      effect: pick('effect', ['none', 'A', 'B', 'C']),
-      tools: pick('tools', ['A', 'B', 'C']),
-      jira: pick('jira', ['A', 'B']),
-      load: pick('load', ['A', 'B']),
-    }
+    const raw = JSON.parse(globalThis.localStorage?.getItem(PROTO_KEY) ?? '{}') as { effect?: unknown }
+    const effects: readonly SettingsProto['effect'][] = ['none', 'A', 'B', 'C']
+    return { effect: effects.includes(raw.effect as SettingsProto['effect']) ? raw.effect as SettingsProto['effect'] : DEFAULT_PROTO.effect }
   } catch {
     return DEFAULT_PROTO
   }

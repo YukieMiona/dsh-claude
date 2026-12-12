@@ -101,6 +101,16 @@ describe('Claude permission select', () => {
     expect(trigger()).toBeNull()
   })
 
+  it('steps aside while Claude Style draws its own permission control, and comes back after', async () => {
+    document.body.setAttribute('data-dsh-claude-style', '')
+    document.body.setAttribute('data-dsh-claude-permissions', '')
+    mount({ mode: 'plan' })
+    expect(trigger()).toBeNull()
+    await act(async () => { document.body.removeAttribute('data-dsh-claude-permissions'); await Promise.resolve() })
+    expect(trigger()).not.toBeNull()
+    document.body.removeAttribute('data-dsh-claude-style')
+  })
+
   it('shows the current mode with its glyph and lists every Claude Code mode with one', () => {
     mount({ mode: 'acceptEdits' })
     const button = trigger()

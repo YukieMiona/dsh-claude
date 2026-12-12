@@ -10,7 +10,7 @@
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
 export type RowControl = 'switch' | 'segmented' | 'menu' | 'input'
-export type RowGroup = 'permissions' | 'sessionDefaults' | 'output' | 'conversationView' | 'processes' | 'program'
+export type RowGroup = 'permissions' | 'sessionDefaults' | 'output' | 'conversationView' | 'quotaAlerts' | 'processes' | 'program'
 
 export interface SettingRowSpec {
   readonly key: string
@@ -26,6 +26,8 @@ export interface SettingRowSpec {
   readonly optionLabels?: Readonly<Record<string, ClaudeCodeSettingsKey>>
   /** Switch values: the value written when on and when off. */
   readonly switchValues?: { readonly on: string; readonly off: string }
+  /** A feature still settling: the row carries a Beta tag (owner, 2026-12-12). */
+  readonly beta?: true
 }
 
 export const SETTING_ROWS: readonly SettingRowSpec[] = [
@@ -37,7 +39,7 @@ export const SETTING_ROWS: readonly SettingRowSpec[] = [
   { key: 'worktreeBranchPrefix', control: 'input', group: 'program', title: 'worktreeBranchPrefix', description: null },
   { key: 'renderer', control: 'segmented', group: 'output', title: 'renderer', description: null,
     optionLabels: { plugin: 'optionPlugin', native: 'optionDshNative' } },
-  { key: 'dshToolCards', control: 'switch', group: 'output', title: 'dshToolCardsSetting', description: null,
+  { key: 'dshToolCards', control: 'switch', group: 'output', title: 'dshToolCardsSetting', description: null, beta: true,
     parent: 'renderer', disabledWhen: { values: ['plugin'], note: 'rowDshToolCardsNote' },
     switchValues: { on: 'on', off: 'off' } },
   { key: 'prose', control: 'switch', group: 'output', title: 'prose', description: null,
@@ -48,8 +50,14 @@ export const SETTING_ROWS: readonly SettingRowSpec[] = [
     switchValues: { on: 'shown', off: 'hidden' } },
   { key: 'workingDock', control: 'switch', group: 'conversationView', title: 'workingDockSetting', description: null,
     switchValues: { on: 'shown', off: 'hidden' } },
-  { key: 'timelineProgress', control: 'segmented', group: 'conversationView', title: 'timelineProgressSetting', description: null,
+  { key: 'timelineProgress', control: 'segmented', group: 'conversationView', title: 'timelineProgressSetting', description: null, beta: true,
     optionLabels: { status: 'optionProgressStatus', fields: 'optionProgressFields', metadata: 'optionProgressMetadata', tool: 'optionProgressTool' } },
+  { key: 'quotaAlert', control: 'segmented', group: 'quotaAlerts', title: 'quotaAlertSetting', description: null,
+    optionLabels: { off: 'optionAlertOff', 20: 'optionAlert20', 10: 'optionAlert10', custom: 'optionAlertCustom' } },
+  { key: 'quotaAlertShort', control: 'input', group: 'quotaAlerts', title: 'quotaAlertShortSetting', description: null,
+    parent: 'quotaAlert', disabledWhen: { values: ['off', '20', '10'], note: 'rowQuotaAlertCustomNote' } },
+  { key: 'quotaAlertLong', control: 'input', group: 'quotaAlerts', title: 'quotaAlertLongSetting', description: null,
+    parent: 'quotaAlert', disabledWhen: { values: ['off', '20', '10'], note: 'rowQuotaAlertCustomNote' } },
   { key: 'maxProcesses', control: 'input', group: 'processes', title: 'maxProcessesSetting', description: null },
   { key: 'idleTimeoutMinutes', control: 'input', group: 'processes', title: 'idleTimeoutSetting', description: null },
 ]
@@ -59,6 +67,7 @@ export const ROW_GROUP_TITLES: Readonly<Record<RowGroup, ClaudeCodeSettingsKey>>
   sessionDefaults: 'groupSessionDefaults',
   output: 'groupOutput',
   conversationView: 'groupConversationView',
+  quotaAlerts: 'groupQuotaAlerts',
   processes: 'groupProcesses',
   program: 'groupProgram',
 }

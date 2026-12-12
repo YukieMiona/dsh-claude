@@ -120,8 +120,20 @@ declare const en: {
   readonly groupOutput: "Output";
   readonly groupConversationView: "Conversation view";
   readonly groupProcesses: "Processes";
+  readonly groupQuotaAlerts: "Quota alerts";
+  readonly quotaAlertSetting: "Alert threshold";
+  readonly optionAlertOff: "Off";
+  readonly optionAlert20: "20% left";
+  readonly optionAlert10: "10% left";
+  readonly optionAlertCustom: "Custom";
+  readonly quotaAlertShortSetting: "5-hour window, % left";
+  readonly quotaAlertLongSetting: "Weekly windows, % left";
+  readonly rowQuotaAlertCustomNote: "Choose Custom as the alert threshold to change this";
+  readonly quotaAlertLine: "{window} quota: {percent}% left";
   readonly planUsageOther: "Gateway usage";
-  readonly jiraTokenOpen: "Open";
+  readonly jiraTokenOpen: "Get a token";
+  readonly beta: "Beta";
+  readonly ownedByStyle: "Claude Style manages this. Turn off its permission control to change it here.";
   readonly globalSettingsLoading: "Loading global settings…";
   readonly globalSettingsError: "Global settings save failed";
   readonly outputStyle: "Output Style";
@@ -137,7 +149,7 @@ declare const en: {
   readonly proseEnhanced: "On";
   readonly linkedRepositories: "Git status bar";
   readonly turnDurationSetting: "Turn duration";
-  readonly workingDockSetting: "Progress line when scrolled up";
+  readonly workingDockSetting: "Running status while reading back";
   readonly displayShown: "Shown";
   readonly displayHidden: "Hidden";
   readonly linkedRepositoriesAuto: "One line (click to open)";
@@ -468,7 +480,6 @@ declare const en: {
   readonly jiraSitePlaceholder: "https://your-team.atlassian.net";
   readonly jiraEmail: "Account email";
   readonly jiraToken: "API token";
-  readonly jiraTokenHelp: "Create an API token at Atlassian";
   readonly jiraConnect: "Connect";
   readonly jiraConnecting: "Verifying…";
   readonly jiraDisconnect: "Disconnect";

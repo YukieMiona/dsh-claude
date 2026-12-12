@@ -24,6 +24,8 @@ const view = {
       : { key: row.key, kind: 'select', value: values[0], defaultValue: row.key === 'outputStyle' ? values[1] : values[0], options: values.map(value => ({ value, label: value, source: 'built-in' })), effect }
   }),
 }
+// The default-model choices the route lists (the composer picker's rows).
+;(view as { models?: unknown }).models = [{ value: 'default', label: 'Default (recommended)' }, { value: 'opus[1m]', label: 'Opus (1M context)' }, { value: 'sonnet', label: 'Sonnet' }]
 const usage = {
   available: true,
   fetchedAt: 1,
@@ -67,7 +69,7 @@ const t = (key: keyof typeof en, params?: Record<string, unknown>): string =>
   Object.entries(params ?? {}).reduce((text, [name, value]) => text.replace(`{${name}}`, String(value)), en[key] ?? key)
 
 // useSyncExternalStore needs the same snapshot object on every read.
-const snapshot = { status: 'ready' as const, value: { keeper: true }, writable: true }
+const snapshot = { status: 'ready' as const, value: { keeper: true, model: 'default' }, writable: true }
 const config = {
   getSnapshot: () => snapshot,
   subscribe: () => () => {},
@@ -105,8 +107,8 @@ describe('settings page layouts', () => {
       await act(async () => { (page.querySelector(`#dshc-settings-tab-${tab}`) as HTMLElement).click() })
       seen.push(...rowsIn(page))
     }
-    expect(seen.filter(key => !key.startsWith('config:')).sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
-    expect(seen.filter(key => key.startsWith('config:')).sort()).toEqual(['config:executablePath', 'config:foregroundBashBackgroundMs', 'config:gatewayKeyFile', 'config:gatewayUrl', 'config:keeper', 'config:model'])
+    expect(seen.filter(key => !key.includes(':')).sort()).toEqual(SETTING_ROWS.map(row => row.key).sort())
+    expect(seen.filter(key => key.startsWith('config:')).sort()).toEqual(['config:dshTools', 'config:executablePath', 'config:foregroundBashBackgroundMs', 'config:gatewayKeyFile', 'config:gatewayUrl', 'config:keeper', 'config:model'])
   })
 
   it('shows Claude\'s quota as one strip with the sign-in state in its label', async () => {
@@ -215,8 +217,8 @@ describe('settings page states', () => {
     expect(pill.getAttribute('aria-label')).toContain(pill.textContent!.trim())
   })
 
-  it('folds the DSH tools into one row that opens in place (prototype C)', async () => {
-    const page = await tabRows(await render({ tools: 'C' }), 'connections')
+  it('folds the DSH tools into one row that opens in place', async () => {
+    const page = await tabRows(await render(), 'connections')
     const group = page.querySelector(`[data-group="${en.groupDshTools}"]`)!
     expect(group.querySelectorAll('[role=switch]')).toHaveLength(0)
     const drill = group.querySelector('button[aria-expanded]') as HTMLElement
@@ -240,22 +242,67 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { permissionMode: 'bypassPermissions' } } })
   })
 
-  it('connects Jira on Enter in the token field', async () => {
+  it('opens the Jira form in a sheet and connects on Enter', async () => {
     const jira = await import('../src/client/jira-api.ts')
     vi.mocked(jira.connectJira).mockResolvedValueOnce({ connected: true, siteUrl: 'https://x.atlassian.net', email: 'a@b.c' } as never)
     const page = await tabRows(await render(), 'connections')
+    await act(async () => { (row(page, 'account:jira').querySelector('button[aria-haspopup=dialog]') as HTMLElement).click() })
+    const sheet = [...document.querySelectorAll('[role=dialog]')].find(node => node.querySelector('input[type=password]')) as HTMLElement
+    expect(sheet).toBeDefined()
     const fill = async (input: HTMLInputElement, text: string): Promise<void> => {
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     }
-    await fill(page.querySelector('input[type=url]')!, 'https://x.atlassian.net')
-    await fill(page.querySelector('input[type=email]')!, 'a@b.c')
-    const token = page.querySelector('input[type=password]') as HTMLInputElement
+    await fill(sheet.querySelector('input[type=url]')!, 'https://x.atlassian.net')
+    await fill(sheet.querySelector('input[type=email]')!, 'a@b.c')
+    const token = sheet.querySelector('input[type=password]') as HTMLInputElement
     await fill(token, 'secret')
     await act(async () => { token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     expect(jira.connectJira).toHaveBeenCalledTimes(1)
+  })
+
+  it('picks the default model from the composer\'s list', async () => {
+    const page = await render()
+    const modelRow = row(page, 'config:model')
+    expect(modelRow.hasAttribute('data-modified')).toBe(false)
+    const pill = modelRow.querySelector('button[aria-haspopup=menu]') as HTMLElement
+    expect(pill.textContent).toContain('Default (recommended)')
+    await act(async () => { pill.click() })
+    const item = [...document.querySelectorAll('[role=menuitem],[role=menuitemradio],[role=option]')].find(node => node.textContent?.trim() === 'Opus (1M context)') as HTMLElement
+    await act(async () => { item.click() })
+    expect(config.set).toHaveBeenCalledWith('model', 'opus[1m]')
+  })
+
+  it('leaves the permission selector to Claude Style while its control is on', async () => {
+    document.body.setAttribute('data-dsh-claude-style', '')
+    document.body.setAttribute('data-dsh-claude-permissions', '')
+    try {
+      const page = await render()
+      const selector = row(page, 'permissionSelector')
+      expect(selector.hasAttribute('data-disabled')).toBe(true)
+      expect(selector.querySelector('.dsh-claude-clean-note')?.textContent).toBe(en.ownedByStyle)
+    } finally {
+      document.body.removeAttribute('data-dsh-claude-style')
+      document.body.removeAttribute('data-dsh-claude-permissions')
+    }
+  })
+
+  it('tags features still settling as Beta', async () => {
+    const page = await tabRows(await render(), 'display')
+    const tagged = [...page.querySelectorAll('[data-setting]')].filter(node => node.querySelector('.dsh-claude-clean-tag')).map(node => node.getAttribute('data-setting'))
+    expect(tagged.sort()).toEqual(['dshToolCards', 'timelineProgress'])
+  })
+
+  it('keeps the custom quota thresholds visible but locked until Custom is chosen', async () => {
+    const page = await tabRows(await render(), 'display')
+    expect(row(page, 'quotaAlert').querySelectorAll('[role=radio], button').length).toBeGreaterThanOrEqual(4)
+    for (const key of ['quotaAlertShort', 'quotaAlertLong']) {
+      expect(row(page, key).hasAttribute('data-sub')).toBe(true)
+      expect(row(page, key).hasAttribute('data-disabled')).toBe(true)
+      expect(row(page, key).querySelector('.dsh-claude-clean-note')?.textContent).toBe(en.rowQuotaAlertCustomNote)
+    }
   })
 
   it('widens path and URL fields on the element that carries the width', async () => {
