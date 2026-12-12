@@ -4,6 +4,8 @@
  *  (global-settings.ts); a missing or unreadable file gives the defaults. */
 
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { DEFAULT_TIMELINE_PROGRESS, isTimelineProgressMode, type TimelineProgressMode } from './timeline-sync.ts'
 
@@ -18,6 +20,17 @@ function readSettings(file: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/** Effort levels Claude Code's settings file takes (`max` is session-only). */
+const FILE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+export type FileEffortLevel = (typeof FILE_EFFORT_LEVELS)[number]
+
+/** The user's `effortLevel` in ~/.claude/settings.json, set on the Settings page;
+ *  undefined when absent or not a level the file takes. */
+export function claudeEffortLevel(file = join(homedir(), '.claude', 'settings.json')): FileEffortLevel | undefined {
+  const value = readSettings(file).effortLevel
+  return FILE_EFFORT_LEVELS.includes(value as never) ? value as FileEffortLevel : undefined
 }
 
 /** Whether Claude's calls of bridged DSH tools are drawn with DSH's own cards. */

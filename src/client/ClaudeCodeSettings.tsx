@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Button, IconChevronRightOutlineRegular, Input, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Button, Checkbox, IconChevronRightOutlineRegular, Input, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
 import { CLAUDE_DOCTOR_PATH, CLAUDE_GLOBAL_SETTINGS_PATH, CLAUDE_UPDATE_CHECK_PATH, CLAUDE_UPDATE_PATH, CLAUDE_USAGE_PATH, DEFAULT_BRIDGED_DSH_TOOLS, DEFAULT_CLAUDE_PROSE_MODE, RESTART_FIELDS, isClaudeProseMode, type ClaudeProseMode } from '../constants.ts'
 import type { PlanUsageReport, PlanUsageWindow } from '../plan-usage.ts'
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
@@ -9,11 +9,11 @@ import { setQuotaAlertSettings } from './quota-alert.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { pluginRead, pluginWrite } from './plugin-transport.ts'
-import { EFFECT_COPY, checkText, readProto, requestFailure, signInText, type RequestFailure, type SettingEffect, type SettingsProto } from './settings-status.ts'
+import { EFFECT_COPY, checkText, requestFailure, signInText, type RequestFailure, type SettingEffect } from './settings-status.ts'
 import { SETTING_OPTION_COPY } from './settings-copy.ts'
 import { useStyleOwnsPermissions } from './style-ownership.ts'
 import { CleanControl, CleanEffect, CleanFailure, CleanMenu, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanQuota, CleanRow, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
-import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup } from './settings-manifest.ts'
+import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup, type SettingRowSpec } from './settings-manifest.ts'
 
 interface DoctorReport {
   executable: { status: 'found' | 'missing'; path?: string; searched: readonly string[] }
@@ -68,6 +68,13 @@ export type GlobalSettingView = {
   defaultValue?: string
   maxLength: number
   effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
+} | {
+  key: string
+  kind: 'list'
+  value: readonly string[]
+  defaultValue?: readonly string[]
+  options: readonly GlobalSettingOption[]
+  effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
 }
 
 interface GlobalSettingsView {
@@ -83,12 +90,14 @@ export function isGlobalSettingsView(value: unknown): value is GlobalSettingsVie
   return Array.isArray(settings) && settings.every(setting => {
     if (typeof setting !== 'object' || setting === null || Array.isArray(setting)) return false
     const item = setting as Record<string, unknown>
+    const strings = (list: unknown): boolean => Array.isArray(list) && list.every(entry => typeof entry === 'string')
+    const list = item.kind === 'list'
     if (typeof item.key !== 'string'
-      || typeof item.value !== 'string'
-      || (item.defaultValue !== undefined && typeof item.defaultValue !== 'string')
+      || (list ? !strings(item.value) : typeof item.value !== 'string')
+      || (item.defaultValue !== undefined && (list ? !strings(item.defaultValue) : typeof item.defaultValue !== 'string'))
       || !['immediate', 'new-session', 'next-turn', 'next-worktree', 'restart'].includes(String(item.effect))) return false
     if (item.kind === 'text') return typeof item.maxLength === 'number' && item.maxLength > 0
-    return item.kind === 'select'
+    return (item.kind === 'select' || list)
       && Array.isArray(item.options)
       && item.options.every(option => typeof option === 'object' && option !== null
         && typeof (option as Record<string, unknown>).value === 'string'
@@ -238,7 +247,6 @@ const CONFIG_DEFAULTS: Partial<Record<keyof PluginConfigValue, unknown>> = { mod
 
 export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInjected) {
   const [tab, setTab] = useState<SettingsTab>('conversation')
-  const [proto] = useState<SettingsProto>(readProto)
   const [report, setReport] = useState<DoctorReport>()
   const [error, setError] = useState<RequestFailure>()
   const [busy, setBusy] = useState(false)
@@ -261,6 +269,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const [jiraToken, setJiraToken] = useState('')
   const [jiraSheet, setJiraSheet] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
+  const [openList, setOpenList] = useState<string>()
   const [configError, setConfigError] = useState<keyof PluginConfigValue>()
   const usage = usePlanUsage(loadPlanUsage)
   const styleOwnsPermissions = useStyleOwnsPermissions()
@@ -311,7 +320,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     }
   }, [])
 
-  const requestGlobalSettings = useCallback(async (changes?: Record<string, string>) => {
+  const requestGlobalSettings = useCallback(async (changes?: Record<string, string | readonly string[]>) => {
     const key = changes === undefined ? undefined : Object.keys(changes)[0]
     setPendingKey(key)
     setGlobalSettingsError(undefined)
@@ -366,23 +375,9 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const effectFor = (effect: SettingEffect): string | undefined => effect === 'immediate' ? undefined : t(EFFECT_COPY[effect])
   const effectNode = (effect: SettingEffect): ReactNode => {
     const text = effectFor(effect)
-    if (text === undefined || proto.effect === 'none' || proto.effect === 'C') return undefined
-    return <CleanEffect variant={proto.effect} text={text} />
-  }
-  // Prototype C: one line per effect under the group, naming its rows.
-  const effectFootnote = (rows: readonly { title: string; effect: SettingEffect }[]): ReactNode => {
-    if (proto.effect !== 'C') return undefined
-    const byEffect = new Map<string, string[]>()
-    for (const row of rows) {
-      const text = effectFor(row.effect)
-      if (text !== undefined) byEffect.set(text, [...byEffect.get(text) ?? [], row.title])
-    }
-    if (byEffect.size === 0) return undefined
-    return [...byEffect].map(([effect, titles]) => t('effectFootnote', { effect, rows: titles.join('、') })).join('　')
+    return text === undefined ? undefined : <CleanEffect text={text} />
   }
   const configEffect = (field: keyof PluginConfigValue): SettingEffect => RESTART_FIELDS.has(field) ? 'reload' : 'new-session'
-  /** The old page's reload description, kept while no effect prototype is on. */
-  const reloadDescription = (field: keyof PluginConfigValue): string | undefined => proto.effect === 'none' && RESTART_FIELDS.has(field) ? t('reloadsPlugin') : undefined
 
   const signIn = report === undefined ? undefined : signInText(t, report.authentication)
   // The sign-in state rides in the quota label; the diagnostics group lists the rest.
@@ -395,19 +390,62 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   ]
 
   const settingByKey = new Map((globalSettings?.settings ?? []).map(setting => [setting.key, setting]))
-  const changeSetting = (key: string, nextValue: string): void => {
+  const changeSetting = (key: string, nextValue: string | readonly string[]): void => {
     if (key === 'permissionMode' && nextValue === 'bypassPermissions') { setBypassAcknowledged(false); setBypassPending(true); return }
     void requestGlobalSettings({ [key]: nextValue })
   }
   const closeBypass = (): void => { setBypassPending(false); setBypassAcknowledged(false) }
+  /** A list setting (the picker's models): one row with a count, opened in
+   *  place into a checklist, like the tool list. A new choice goes last. */
+  const listRow = (spec: SettingRowSpec, setting: Extract<GlobalSettingView, { kind: 'list' }>, title: string, blocked: boolean): ReactNode => {
+    const open = openList === spec.key
+    const defaultValue = setting.defaultValue
+    const modified = defaultValue !== undefined && JSON.stringify(setting.value) !== JSON.stringify(defaultValue)
+    const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
+    const busy = blocked || pendingKey === spec.key
+    const toggle = (model: string, on: boolean): void => {
+      changeSetting(spec.key, on ? [...setting.value.filter(value => value !== model), model] : setting.value.filter(value => value !== model))
+    }
+    return (
+      <Fragment key={spec.key}>
+        <CleanRow
+          rowKey={spec.key}
+          title={title}
+          badge={spec.beta === true ? t('beta') : undefined}
+          effect={effectNode(setting.effect)}
+          modified={modified}
+          reset={defaultValue === undefined ? undefined : { label: t('resetDefault'), onReset: () => { changeSetting(spec.key, defaultValue) } }}
+          disabled={blocked}
+          controlKind={spec.control}
+          failure={failure === undefined ? undefined : <span title={failure.detail}>{failureText('saveFailed', failure)}</span>}
+          control={(
+            <button type="button" className="dsh-claude-clean-drill" aria-label={`${t('toolsManage')}: ${title}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
+              {t('listCount', { on: setting.value.length })}
+              <IconChevronRightOutlineRegular />
+            </button>
+          )}
+        />
+        {open ? (
+          <div className="dsh-claude-clean-rows" data-columns="">
+            {setting.options.map(option => (
+              <div key={option.value} className="dsh-claude-clean-row" data-dense="" data-list-option={option.value}>
+                <Checkbox checked={setting.value.includes(option.value)} label={settingOptionLabel(spec.key, option, t)} disabled={busy} onChange={on => { toggle(option.value, on) }} />
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </Fragment>
+    )
+  }
   const groupSpecs = (group: RowGroup) => SETTING_ROWS.filter(spec => spec.group === group && settingByKey.has(spec.key))
   const settingRows = (group: RowGroup) => groupSpecs(group).map(spec => {
     const setting = settingByKey.get(spec.key)!
     const parent = spec.parent === undefined ? undefined : settingByKey.get(spec.parent)
     // Settings both plugins offer belong to Claude Style while its control is on (owner, 2026-12-12).
     const styleOwned = spec.key === 'permissionSelector' && styleOwnsPermissions
-    const blocked = styleOwned || (spec.disabledWhen !== undefined && parent !== undefined && spec.disabledWhen.values.includes(parent.value))
+    const blocked = styleOwned || (spec.disabledWhen !== undefined && parent !== undefined && typeof parent.value === 'string' && spec.disabledWhen.values.includes(parent.value))
     const title = t(spec.title)
+    if (setting.kind === 'list') return listRow(spec, setting, title, blocked)
     const optionLabel = (optionValue: string): string => {
       const short = spec.optionLabels?.[optionValue]
       if (short !== undefined) return t(short)
@@ -435,11 +473,8 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     )
   })
   const loadFailure = globalSettingsError !== undefined && globalSettingsError.key === undefined ? globalSettingsError.failure : undefined
-  const settingsGroup = (group: RowGroup, extra?: ReactNode, extraEffects: readonly { title: string; effect: SettingEffect }[] = []) => (
-    <CleanGroup
-      label={t(ROW_GROUP_TITLES[group])}
-      footnote={effectFootnote([...groupSpecs(group).map(spec => ({ title: t(spec.title), effect: settingByKey.get(spec.key)!.effect })), ...extraEffects])}
-    >
+  const settingsGroup = (group: RowGroup, extra?: ReactNode) => (
+    <CleanGroup label={t(ROW_GROUP_TITLES[group])}>
       {globalSettings === undefined
         ? loadFailure === undefined
           ? <CleanRow title={t('globalSettingsLoading')} />
@@ -484,7 +519,6 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     <CleanRow
       title={title}
       rowKey={`config:${field}`}
-      description={reloadDescription(field)}
       effect={effectNode(configEffect(field))}
       modified={configValue?.[field] !== undefined && configValue[field] !== CONFIG_DEFAULTS[field]}
       reset={configReset(field)}
@@ -510,10 +544,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const conversation = (
     <>
       {settingsGroup('permissions')}
-      {settingsGroup('sessionDefaults', configRows(['model', 'foregroundBashBackgroundMs'], <>{modelRow}{bashRow}</>), [
-        { title: t('configModel'), effect: configEffect('model') },
-        { title: t('configBashBackground'), effect: configEffect('foregroundBashBackgroundMs') },
-      ])}
+      {settingsGroup('sessionDefaults', configRows(['model', 'foregroundBashBackgroundMs'], <>{modelRow}{bashRow}</>))}
       <CleanFootnote>{t('securityBody')}</CleanFootnote>
     </>
   )
@@ -536,7 +567,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const toolsSummary = t('toolsSummary', { on: toolsOn, total: toolNames.length })
   // The tool list folds into one row and opens in place (owner's pick, 2026-12-12).
   const toolsGroup = (
-    <CleanGroup label={t('groupDshTools')} footnote={effectFootnote([{ title: t('groupDshTools'), effect: configEffect('dshTools') }])}>
+    <CleanGroup label={t('groupDshTools')}>
       {configNotice ?? <>
         <CleanRow
           rowKey="config:dshTools"
@@ -602,11 +633,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const connections = (
     <>
       {toolsGroup}
-      <CleanGroup
-        label={t('groupGateway')}
-        description={proto.effect === 'none' ? t('configReloadNote') : undefined}
-        footnote={effectFootnote([{ title: t('configGatewayUrl'), effect: configEffect('gatewayUrl') }, { title: t('configGatewayKeyFile'), effect: configEffect('gatewayKeyFile') }])}
-      >
+      <CleanGroup label={t('groupGateway')}>
         {configRows(['gatewayUrl', 'gatewayKeyFile'], <>
           <CleanRow title={t('configGatewayUrl')} rowKey="config:gatewayUrl" effect={effectNode(configEffect('gatewayUrl'))} modified={configValue?.gatewayUrl !== undefined} reset={configReset('gatewayUrl')} disabled={configDisabled} control={<CleanTextField wide value={configValue?.gatewayUrl ?? ''} label={t('configGatewayUrl')} placeholder="http://127.0.0.1:3425" disabled={configDisabled} onCommit={next => { setConfig('gatewayUrl', next.trim()) }} />} />
           <CleanRow title={t('configGatewayKeyFile')} rowKey="config:gatewayKeyFile" effect={effectNode(configEffect('gatewayKeyFile'))} modified={configValue?.gatewayKeyFile !== undefined} reset={configReset('gatewayKeyFile')} disabled={configDisabled} control={<CleanTextField wide value={configValue?.gatewayKeyFile ?? ''} label={t('configGatewayKeyFile')} disabled={configDisabled} onCommit={next => { setConfig('gatewayKeyFile', next.trim()) }} />} />
@@ -620,8 +647,8 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   // Settings first, then the read-only status of what runs (ADR U2).
   const runtime = (
     <>
-      {settingsGroup('processes', configRows(['keeper'], keeperRow), [{ title: t('configKeeper'), effect: configEffect('keeper') }])}
-      {settingsGroup('program', configRows(['executablePath'], executableRow), [{ title: t('configExecutablePath'), effect: configEffect('executablePath') }])}
+      {settingsGroup('processes', configRows(['keeper'], keeperRow))}
+      {settingsGroup('program', configRows(['executablePath'], executableRow))}
       <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
         {statusRows.length === 0 && error === undefined ? <CleanRow title={t('diagnosticsLoading')} /> : statusRows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
         {error === undefined ? null : <CleanFailure text={failureText('error', error)} detail={error.detail} action={{ label: t('retry'), onClick: () => { void refresh() } }} />}
@@ -649,7 +676,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const panels: Readonly<Record<SettingsTab, ReactNode>> = { conversation, display, connections, runtime }
   const tabs = SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]
   return (
-    <div data-settings-tab={tab} data-settings-proto={proto.effect}>
+    <div data-settings-tab={tab}>
       <CleanPage title={t('title')}>
         {/* Sign-in and Claude's own quota stay above the tabs (ADR U2). */}
         <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />

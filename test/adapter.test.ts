@@ -8,6 +8,9 @@ import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, directUserMessageId, r
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const user = (text: string, kind: 'user' | 'plugin' | 'sentinel' = 'user') => ({
   id: crypto.randomUUID(),
@@ -686,6 +689,21 @@ describe('reasoning effort', () => {
     const info = await adapter.resolveModel('claude', 'sonnet')
     expect(info.reasoning?.efforts.map(effort => effort.id)).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'])
     expect(info.reasoning?.defaultEffort).toBeUndefined()
+  })
+
+  it('offers the effortLevel of the Claude settings file as the default effort', async () => {
+    const home = process.env.HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-claude-effort-home-'))
+    try {
+      await mkdir(join(root, '.claude'), { recursive: true })
+      await writeFile(join(root, '.claude', 'settings.json'), JSON.stringify({ effortLevel: 'medium' }))
+      process.env.HOME = root
+      const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+      expect((await adapter.resolveModel('claude', 'sonnet')).reasoning?.defaultEffort).toBe('medium')
+    } finally {
+      process.env.HOME = home
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('forwards the selected thinking mode to the supervisor', async () => {

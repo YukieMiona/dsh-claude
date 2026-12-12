@@ -9,7 +9,7 @@
 
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
-export type RowControl = 'switch' | 'segmented' | 'menu' | 'input'
+export type RowControl = 'switch' | 'segmented' | 'menu' | 'input' | 'list'
 export type RowGroup = 'permissions' | 'sessionDefaults' | 'output' | 'conversationView' | 'quotaAlerts' | 'processes' | 'program'
 
 export interface SettingRowSpec {
@@ -36,6 +36,11 @@ export const SETTING_ROWS: readonly SettingRowSpec[] = [
   { key: 'permissionMode', control: 'menu', group: 'permissions', title: 'defaultPermissionMode', description: null,
     parent: 'permissionSelector', disabledWhen: { values: ['native'], note: 'rowPermissionModeNote' } },
   { key: 'outputStyle', control: 'menu', group: 'sessionDefaults', title: 'outputStyle', description: null },
+  { key: 'effortLevel', control: 'menu', group: 'sessionDefaults', title: 'effortLevelSetting', description: null, beta: true },
+  { key: 'modelPicker', control: 'list', group: 'sessionDefaults', title: 'modelPickerSetting', description: null, beta: true },
+  { key: 'fallbackModel', control: 'menu', group: 'sessionDefaults', title: 'fallbackModelSetting', description: null, beta: true },
+  { key: 'autoCompactEnabled', control: 'switch', group: 'sessionDefaults', title: 'autoCompactSetting', description: null, beta: true,
+    switchValues: { on: 'on', off: 'off' } },
   { key: 'worktreeBranchPrefix', control: 'input', group: 'program', title: 'worktreeBranchPrefix', description: null },
   { key: 'renderer', control: 'segmented', group: 'output', title: 'renderer', description: null,
     optionLabels: { plugin: 'optionPlugin', native: 'optionDshNative' } },

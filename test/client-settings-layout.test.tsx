@@ -18,6 +18,10 @@ const view = {
     const values = row.key === 'permissionMode' ? ['default', 'acceptEdits', 'bypassPermissions']
       : row.switchValues !== undefined ? [row.switchValues.on, row.switchValues.off] : Object.keys(row.optionLabels ?? { a: '', b: '' })
     const effect = EFFECTS[row.key] ?? 'immediate'
+    if (row.control === 'list') {
+      const models = ['gw/model-x', 'claude-opus-5-5', 'claude-sonnet-5-5']
+      return { key: row.key, kind: 'list', value: models.slice(0, 2), defaultValue: [], options: models.map(value => ({ value, label: value.toUpperCase(), source: 'user' })), effect: 'new-session' }
+    }
     return row.control === 'input'
       ? { key: row.key, kind: 'text', value: 'x', defaultValue: 'x', maxLength: 40, effect }
       // One select differs from its default, so its row is marked.
@@ -80,9 +84,7 @@ const config = {
 let root: Root | undefined
 let host: HTMLElement | undefined
 
-async function render(proto?: Record<string, string>): Promise<HTMLElement> {
-  if (proto === undefined) localStorage.removeItem('dsh-claude.settings-proto')
-  else localStorage.setItem('dsh-claude.settings-proto', JSON.stringify(proto))
+async function render(): Promise<HTMLElement> {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -119,13 +121,14 @@ describe('settings page layouts', () => {
     expect(group.querySelectorAll('.dsh-claude-clean-row')).toHaveLength(0)
   })
 
-  it('puts the reload note on the rows that reload the plugin', async () => {
+  it('marks the rows that reload the plugin with the reload clock, not a description', async () => {
     const page = await render()
     await act(async () => { (page.querySelector('#dshc-settings-tab-runtime') as HTMLElement).click() })
-    const described = [...page.querySelectorAll('.dsh-claude-clean-row')]
-      .filter(row => row.querySelector('.dsh-claude-clean-desc')?.textContent === en.reloadsPlugin)
-      .map(row => row.querySelector('.dsh-claude-clean-row-title')?.textContent)
-    expect(described).toEqual([en.configKeeper, en.configExecutablePath])
+    const reloading = [...page.querySelectorAll('[data-setting]')]
+      .filter(node => node.querySelector('[data-effect]')?.getAttribute('aria-label') === en.effectReload)
+      .map(node => node.getAttribute('data-setting'))
+    expect(reloading).toEqual(['config:keeper', 'config:executablePath'])
+    expect(page.querySelectorAll('.dsh-claude-clean-desc')).toHaveLength(0)
   })
 
   it('reads the quota bars as progress bars', async () => {
@@ -168,11 +171,19 @@ describe('settings page states', () => {
     expect(transport.pluginWrite).toHaveBeenCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { outputStyle: outputStyle.defaultValue } } })
   })
 
-  it('tags only the rows that do not take effect at once (prototype A)', async () => {
-    const page = await render({ effect: 'A' })
+  it('marks only the rows that do not take effect at once, with a clock button a tap opens', async () => {
+    const page = await render()
     const tagged = [...page.querySelectorAll('[data-setting]')].filter(node => node.querySelector('[data-effect]')).map(node => node.getAttribute('data-setting'))
-    expect(tagged.sort()).toEqual(['config:foregroundBashBackgroundMs', 'config:model', 'outputStyle', 'permissionMode'])
-    expect(row(page, 'outputStyle').querySelector('[data-effect]')?.textContent).toBe(en.effectNewSession)
+    expect(tagged.sort()).toEqual(['config:foregroundBashBackgroundMs', 'config:model', 'modelPicker', 'outputStyle', 'permissionMode'])
+    const clock = row(page, 'outputStyle').querySelector('[data-effect]')!
+    expect(clock.tagName).toBe('BUTTON')
+    expect(clock.getAttribute('aria-label')).toBe(en.effectNewSession)
+    // jsdom has no ResizeObserver; the open bubble measures itself with one.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    await act(async () => { (clock as HTMLElement).click() })
+    expect(document.querySelector('[role=tooltip]')?.textContent).toBe(en.effectNewSession)
+    await act(async () => { (clock as HTMLElement).click() })
+    vi.unstubAllGlobals()
   })
 
   it('says a failed first read failed to load, and retries', async () => {
@@ -320,8 +331,31 @@ describe('settings page states', () => {
     expect(wrapper.classList.contains('dsh-claude-clean-input-wide')).toBe(true)
   })
 
-  it('does not call a tool-list change a plugin reload', async () => {
-    const page = await tabRows(await render(), 'connections')
-    expect(page.querySelector(`[data-group="${en.groupDshTools}"]`)!.textContent).not.toContain(en.configReloadNote)
+  it('opens the picker models in place and writes the chosen list in order', async () => {
+    const page = await render()
+    const pickerRow = row(page, 'modelPicker')
+    expect(pickerRow.querySelector('.dsh-claude-clean-tag')?.textContent).toBe(en.beta)
+    const drill = pickerRow.querySelector('.dsh-claude-clean-drill') as HTMLButtonElement
+    expect(drill.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { drill.click() })
+    const boxes = [...page.querySelectorAll('[data-list-option] input[type=checkbox]')] as HTMLInputElement[]
+    expect(boxes.map(box => box.checked)).toEqual([true, true, false])
+    await act(async () => { boxes[2]!.click() })
+    expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: ['gw/model-x', 'claude-opus-5-5', 'claude-sonnet-5-5'] } } })
+    await act(async () => { (pickerRow.querySelector('.dsh-claude-clean-reset') as HTMLButtonElement).click() })
+    expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { modelPicker: [] } } })
+  })
+
+  it('sends off from the auto-compact switch', async () => {
+    const page = await render()
+    const toggle = row(page, 'autoCompactEnabled').querySelector('[role=switch]') as HTMLElement
+    await act(async () => { toggle.click() })
+    expect(transport.pluginWrite).toHaveBeenLastCalledWith(expect.stringMatching(/settings\/global$/), 'fast', undefined, { method: 'PATCH', json: { changes: { autoCompactEnabled: 'off' } } })
+  })
+
+  it('has no prototype switch left', async () => {
+    const page = await render()
+    expect(page.querySelector('[data-settings-proto]')).toBeNull()
+    expect(page.querySelector('.dsh-claude-clean-group-foot')).toBeNull()
   })
 })

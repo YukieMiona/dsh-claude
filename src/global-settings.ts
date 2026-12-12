@@ -59,6 +59,20 @@ export type GlobalSettingView = {
   defaultValue: string
   maxLength: number
   effect: GlobalSettingEffect
+} | {
+  key: string
+  kind: 'list'
+  /** The chosen options, in order. */
+  value: readonly string[]
+  defaultValue: readonly string[]
+  options: readonly GlobalSettingOption[]
+  effect: GlobalSettingEffect
+}
+
+/** A model the CLI can be given: its own spelling and its label. */
+export interface CliModelChoice {
+  value: string
+  label: string
 }
 
 export interface GlobalSettingsView {
@@ -87,6 +101,14 @@ export interface GlobalSettingsDependencies {
   onUpdated?: () => void | Promise<void>
   /** The default-model choices sent with every answer. */
   models?: () => readonly { value: string; label: string }[]
+  /** The CLI's spellings of the models it lists, for the model-picker and fallback rows. */
+  cliModels?: () => readonly CliModelChoice[]
+}
+
+/** What option lists may read besides the files on disk. */
+interface OptionContext {
+  claude: JsonObject
+  cliModels: readonly CliModelChoice[]
 }
 
 interface SelectSettingDescriptor {
@@ -94,8 +116,18 @@ interface SelectSettingDescriptor {
   kind: 'select'
   document: 'claude' | 'plugin'
   effect: GlobalSettingEffect
-  options(paths: GlobalSettingsPaths): Promise<readonly GlobalSettingOption[]>
+  options(paths: GlobalSettingsPaths, context: OptionContext): Promise<readonly GlobalSettingOption[]>
   read(document: JsonObject, options: readonly GlobalSettingOption[]): string
+  apply(document: JsonObject, value: unknown, options: readonly GlobalSettingOption[]): void
+}
+
+interface ListSettingDescriptor {
+  key: string
+  kind: 'list'
+  document: 'claude' | 'plugin'
+  effect: GlobalSettingEffect
+  options(paths: GlobalSettingsPaths, context: OptionContext): Promise<readonly GlobalSettingOption[]>
+  read(document: JsonObject): readonly string[]
   apply(document: JsonObject, value: unknown, options: readonly GlobalSettingOption[]): void
 }
 
@@ -109,7 +141,7 @@ interface TextSettingDescriptor {
   apply(document: JsonObject, value: unknown): void
 }
 
-type SettingDescriptor = SelectSettingDescriptor | TextSettingDescriptor
+type SettingDescriptor = SelectSettingDescriptor | TextSettingDescriptor | ListSettingDescriptor
 
 function pathsFor(deps: GlobalSettingsDependencies): GlobalSettingsPaths {
   const root = join(homedir(), '.claude')
@@ -497,7 +529,133 @@ const QUOTA_ALERT: SelectSettingDescriptor = {
 const QUOTA_ALERT_SHORT = integerSetting('quotaAlertShort', 1, 100, () => 20, 'immediate')
 const QUOTA_ALERT_LONG = integerSetting('quotaAlertLong', 1, 100, () => 20, 'immediate')
 
-const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES, QUOTA_ALERT, QUOTA_ALERT_SHORT, QUOTA_ALERT_LONG]
+/** Effort levels a settings file takes; `max` is session-only (supervisor.ts). */
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+
+/** The effort a session starts with when DSH sends none; the adapter also
+ *  offers it as the composer's default (adapter.ts). Read at session start. */
+const EFFORT_LEVEL: SelectSettingDescriptor = {
+  key: 'effortLevel',
+  kind: 'select',
+  document: 'claude',
+  effect: 'new-session',
+  async options() {
+    return ['default', ...EFFORT_LEVELS].map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    return EFFORT_LEVELS.includes(document.effortLevel as never) ? document.effortLevel as string : 'default'
+  },
+  apply(document, value) {
+    if (value !== 'default' && !EFFORT_LEVELS.includes(value as never)) throw new Error('Invalid value for global setting effortLevel')
+    if (value === 'default') delete document.effortLevel
+    else document.effortLevel = value
+  },
+}
+
+/** Claude Code compacts a long conversation on its own unless this is false. */
+const AUTO_COMPACT: SelectSettingDescriptor = {
+  key: 'autoCompactEnabled',
+  kind: 'select',
+  document: 'claude',
+  effect: 'new-session',
+  async options() {
+    return ON_OFF.map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    return document.autoCompactEnabled === false ? 'off' : 'on'
+  },
+  apply(document, value) {
+    if (value !== 'on' && value !== 'off') throw new Error('Invalid value for global setting autoCompactEnabled')
+    if (value === 'on') delete document.autoCompactEnabled
+    else document.autoCompactEnabled = false
+  },
+}
+
+interface PickerEntry {
+  model: string
+  label?: string
+}
+
+function pickerObject(document: JsonObject): JsonObject | undefined {
+  return object(document.modelPicker)
+}
+
+function pickerEntries(document: JsonObject): JsonObject[] {
+  const options = pickerObject(document)?.options
+  return Array.isArray(options)
+    ? options.map(object).filter((entry): entry is JsonObject => typeof entry?.model === 'string' && entry.model !== '')
+    : []
+}
+
+/** The models a picker or fallback row can name: the picker's own entries
+ *  first (the owner's labels), then what the CLI lists that they do not. */
+function modelChoices(context: OptionContext): GlobalSettingOption[] {
+  const seen = new Set<string>()
+  const choices: GlobalSettingOption[] = []
+  const add = (entry: PickerEntry, source: GlobalSettingOption['source']) => {
+    if (seen.has(entry.model)) return
+    seen.add(entry.model)
+    choices.push({ value: entry.model, label: entry.label ?? entry.model, source })
+  }
+  for (const entry of pickerEntries(context.claude)) add({ model: entry.model as string, ...(typeof entry.label === 'string' ? { label: entry.label } : {}) }, 'user')
+  for (const model of context.cliModels) add({ model: model.value, label: model.label }, 'built-in')
+  return choices
+}
+
+/** The model the CLI falls back to when the main one is overloaded. The file
+ *  holds an ordered list; this row writes one and leaves a longer list as it is. */
+const FALLBACK_MODEL: SelectSettingDescriptor = {
+  key: 'fallbackModel',
+  kind: 'select',
+  document: 'claude',
+  effect: 'new-session',
+  async options(_paths, context) {
+    return [{ value: 'none', label: 'none', source: 'built-in' as const }, ...modelChoices(context)]
+  },
+  read(document) {
+    const list = document.fallbackModel
+    if (!Array.isArray(list) || list.length === 0) return 'none'
+    return list.map(String).join(', ')
+  },
+  apply(document, value, options) {
+    if (typeof value !== 'string') throw new Error('Invalid value for global setting fallbackModel')
+    if (value === FALLBACK_MODEL.read(document, options) && value !== 'none') return
+    if (!options.some(option => option.value === value)) throw new Error('Invalid value for global setting fallbackModel')
+    if (value === 'none') delete document.fallbackModel
+    else document.fallbackModel = [value]
+  },
+}
+
+/** The models Claude Code's picker lists (and DSH's, which reads the CLI's).
+ *  An entry the list keeps keeps its own label and description; other keys of
+ *  modelPicker stay. An empty list removes modelPicker: the CLI's own list returns. */
+const MODEL_PICKER: ListSettingDescriptor = {
+  key: 'modelPicker',
+  kind: 'list',
+  document: 'claude',
+  effect: 'new-session',
+  async options(_paths, context) {
+    return modelChoices(context)
+  },
+  read(document) {
+    return pickerEntries(document).map(entry => entry.model as string)
+  },
+  apply(document, value, options) {
+    if (!Array.isArray(value) || value.some(model => typeof model !== 'string' || !options.some(option => option.value === model))
+      || new Set(value).size !== value.length) {
+      throw new Error('Invalid value for global setting modelPicker')
+    }
+    if (value.length === 0) {
+      delete document.modelPicker
+      return
+    }
+    const kept = new Map(pickerEntries(document).map(entry => [entry.model as string, entry]))
+    const entries = (value as string[]).map(model => kept.get(model) ?? { model, label: options.find(option => option.value === model)!.label })
+    document.modelPicker = { ...pickerObject(document), options: entries }
+  },
+}
+
+const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, EFFORT_LEVEL, MODEL_PICKER, FALLBACK_MODEL, AUTO_COMPACT, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES, QUOTA_ALERT, QUOTA_ALERT_SHORT, QUOTA_ALERT_LONG]
 const DESCRIPTOR_BY_KEY = new Map(DESCRIPTORS.map(descriptor => [descriptor.key, descriptor]))
 let pendingWrite: Promise<unknown> = Promise.resolve()
 
@@ -505,7 +663,8 @@ function documentFor(descriptor: SettingDescriptor, documents: { claude: JsonObj
   return documents[descriptor.document]
 }
 
-async function views(documents: { claude: JsonObject; plugin: JsonObject }, paths: GlobalSettingsPaths, defaults: SupervisorLimits): Promise<GlobalSettingsView> {
+async function views(documents: { claude: JsonObject; plugin: JsonObject }, paths: GlobalSettingsPaths, defaults: SupervisorLimits, cliModels: readonly CliModelChoice[]): Promise<GlobalSettingsView> {
+  const context: OptionContext = { claude: documents.claude, cliModels }
   return {
     settings: await Promise.all(DESCRIPTORS.map(async descriptor => {
       const document = documentFor(descriptor, documents)
@@ -519,7 +678,19 @@ async function views(documents: { claude: JsonObject; plugin: JsonObject }, path
           effect: descriptor.effect,
         }
       }
-      const discovered = await descriptor.options(paths)
+      if (descriptor.kind === 'list') {
+        const discovered = await descriptor.options(paths, context)
+        const value = descriptor.read(document)
+        return {
+          key: descriptor.key,
+          kind: descriptor.kind,
+          value,
+          defaultValue: descriptor.read({}),
+          options: discovered,
+          effect: descriptor.effect,
+        }
+      }
+      const discovered = await descriptor.options(paths, context)
       const value = descriptor.read(document, discovered)
       const options = discovered.some(option => option.value === value)
         ? discovered
@@ -543,7 +714,7 @@ async function readDocuments(paths: GlobalSettingsPaths): Promise<{ claude: Json
 
 export async function readGlobalSettings(deps: GlobalSettingsDependencies = {}): Promise<GlobalSettingsView> {
   const paths = pathsFor(deps)
-  return views(await readDocuments(paths), paths, deps.defaultLimits ?? DEFAULT_LIMITS)
+  return views(await readDocuments(paths), paths, deps.defaultLimits ?? DEFAULT_LIMITS, deps.cliModels?.() ?? [])
 }
 
 /** Supervisor limits the user overrode in Settings; absent keys fall back to the plugin config. */
@@ -641,13 +812,14 @@ export function updateGlobalSettings(changes: unknown, deps: GlobalSettingsDepen
     for (const [key, value] of Object.entries(changeObject)) {
       const descriptor = DESCRIPTOR_BY_KEY.get(key)!
       const document = documentFor(descriptor, documents)
-      if (descriptor.kind === 'select') descriptor.apply(document, value, await descriptor.options(paths))
-      else descriptor.apply(document, value)
+      const context: OptionContext = { claude: documents.claude, cliModels: deps.cliModels?.() ?? [] }
+      if (descriptor.kind === 'text') descriptor.apply(document, value)
+      else descriptor.apply(document, value, await descriptor.options(paths, context))
       changedDocuments.add(descriptor.document)
     }
     if (changedDocuments.has('claude')) await atomicWrite(paths.settingsFile, documents.claude)
     if (changedDocuments.has('plugin')) await atomicWrite(paths.pluginSettingsFile, documents.plugin)
-    return views(documents, paths, deps.defaultLimits ?? DEFAULT_LIMITS)
+    return views(documents, paths, deps.defaultLimits ?? DEFAULT_LIMITS, deps.cliModels?.() ?? [])
   })
   pendingWrite = operation
   return operation
