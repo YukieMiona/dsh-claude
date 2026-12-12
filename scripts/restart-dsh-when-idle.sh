@@ -33,14 +33,40 @@ PY
 
 host_running() {
   # Prints how many Host sessions are running, or "unknown".
-  python3 - "$port" "$token_file" <<'PY' 2>/dev/null || echo unknown
-import http.cookiejar, json, sys, urllib.request
-port, token_file = sys.argv[1], sys.argv[2]
-token = open(token_file).read().strip()
-jar = http.cookiejar.CookieJar()
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+  python3 - "$port" "$token_file" "$unit" <<'PY' 2>/dev/null || echo unknown
+import http.cookiejar, json, re, subprocess, sys, urllib.request
+port, token_file, unit = sys.argv[1], sys.argv[2], sys.argv[3]
 base = f"http://127.0.0.1:{port}"
-opener.open(f"{base}/?token={token}", timeout=10).read()
+
+def journal_token():
+    # The token the running DSH printed at start. A DSH that started before
+    # the fixed-token patch was (re)applied uses a random token, so the token
+    # file does not log in (seen after the 0.3.0 upgrade, 2026-12-12). The
+    # invocation id limits the search to the current run of the unit.
+    run = subprocess.run(["systemctl", "show", "-p", "InvocationID", "--value", unit],
+                         capture_output=True, text=True, timeout=10).stdout.strip()
+    if not run:
+        return None
+    # Newest matching line only, so a long-running unit costs one line per poll.
+    log = subprocess.run(["journalctl", f"_SYSTEMD_INVOCATION_ID={run}", "-o", "cat", "--no-pager",
+                          "--grep", "token=", "--reverse", "--lines", "1"],
+                         capture_output=True, text=True, timeout=15).stdout
+    found = re.findall(rf"http://127\.0\.0\.1:{port}/\?token=([A-Za-z0-9._~-]+)", log)
+    return found[-1] if found else None
+
+def login(token):
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    opener.open(f"{base}/?token={token}", timeout=10).read()
+    return opener
+
+try:
+    opener = login(open(token_file).read().strip())
+except Exception:
+    fallback = journal_token()
+    if not fallback:
+        raise
+    opener = login(fallback)
 body = json.dumps({"type": "client-request", "rpcId": "restart-when-idle", "method": "session/list", "payload": {"args": {"_request": {}}}}).encode()
 request = urllib.request.Request(f"{base}/api/session/list", data=body, headers={"content-type": "application/json"})
 answer = json.load(opener.open(request, timeout=20))
