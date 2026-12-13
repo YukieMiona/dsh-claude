@@ -16,6 +16,11 @@ describe('OpenCode Go route for side tasks', () => {
     expect(goRoute('x', { CLAUDE_GO_KEY_FILE: '/k' }, () => '  ')).toBeUndefined()
   })
 
+  it('treats an empty CLAUDE_GO_GATEWAY as unset', () => {
+    const route = goRoute('x', { CLAUDE_GO_KEY_FILE: '/k', CLAUDE_GO_GATEWAY: '' }, () => 'k-1')
+    expect(route?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3425')
+  })
+
   it('takes the gateway URL from CLAUDE_GO_GATEWAY', () => {
     const route = goRoute('x', { CLAUDE_GO_KEY_FILE: '/k', CLAUDE_GO_GATEWAY: 'http://127.0.0.1:8080' }, () => 'k-1')
     expect(route?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8080')

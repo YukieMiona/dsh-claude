@@ -17,9 +17,9 @@ const PATTERNS: readonly (string | RegExp)[] = [
   join2('/tmp/', 'claude-0'),
   new RegExp(join2('\\(owner,? ', '20\\d\\d-\\d\\d-\\d\\d')),
   new RegExp(join2('\\(20\\d\\d-\\d\\d-\\d\\d,? ', 'owner\\)')),
-  new RegExp(join2("owner'?s? ", 'pick'), 'i'),
-  ...privatePatterns(),
+  new RegExp(join2("owner'?s? ", '(pick|choice|decision)'), 'i'),
 ]
+const PRIVATE = privatePatterns()
 
 /** Names that must never appear here (host names, people, agent personas)
  *  cannot be listed in a public file without publishing them. A maintainer
@@ -37,8 +37,15 @@ function privatePatterns(): RegExp[] {
 
 const SKIP = [/^lib\//u, /^node_modules\//u, /(^|\/)pnpm-lock\.yaml$/u]
 
-function trackedFiles(): string[] {
-  return execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+/** Tracked files, or undefined outside a git checkout (an npm tarball, an archive). */
+function trackedFiles(): string[] | undefined {
+  let listing: string
+  try {
+    listing = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return undefined
+  }
+  return listing
     .split('\0')
     .filter(file => file.length > 0 && !SKIP.some(skip => skip.test(file)))
 }
@@ -58,6 +65,10 @@ export function findPrivateContent(files: readonly string[], read: (file: string
         const found = typeof pattern === 'string' ? line.includes(pattern) : pattern.test(line)
         if (found) hits.push(`${file}:${index + 1}: ${String(pattern)}`)
       }
+      // A private literal is not printed: the output can end up in a public CI log.
+      PRIVATE.forEach((pattern, n) => {
+        if (pattern.test(line)) hits.push(`${file}:${index + 1}: private pattern ${n + 1} of DSH_CLAUDE_PRIVATE_PATTERNS`)
+      })
     })
   }
   return hits
@@ -69,8 +80,11 @@ describe('public content', () => {
     expect(findPrivateContent(['a.ts'], () => sample)).toHaveLength(2)
   })
 
-  it('has no host paths, host names or private notes in tracked files', () => {
-    const hits = findPrivateContent(trackedFiles(), file => readFileSync(join(ROOT, file), 'utf8'))
+  // Host and person names run only where DSH_CLAUDE_PRIVATE_PATTERNS is set.
+  it('has no host paths or private notes in tracked files', ({ skip }) => {
+    const files = trackedFiles()
+    if (files === undefined) return skip()
+    const hits = findPrivateContent(files, file => readFileSync(join(ROOT, file), 'utf8'))
     expect(
       hits,
       `Move internal notes to the private notes folder; write comments for outside readers.\n${hits.join('\n')}`,
