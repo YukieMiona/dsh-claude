@@ -757,19 +757,26 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const file = dshHomePath('plugins', 'dsh-claude', 'activity.json')
     let last = ''
     let lastWrite = 0
-    const write = (running: number, stopped = false): void => {
-      const key = `${running}:${stopped}`
+    // kept: sessions whose running turn lives in a keeper, which a restart
+    // leaves running (restart-dsh-when-idle.sh does not wait for them).
+    const write = (running: number, stopped = false, kept: readonly string[] = []): void => {
+      const key = `${running}:${stopped}:${kept.join(',')}`
       const now = Date.now()
       if (key === last && now - lastWrite < 20_000) return
       last = key
       lastWrite = now
       try {
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(file, JSON.stringify({ pid: process.pid, running, stopped, updatedAt: now }))
+        writeFileSync(file, JSON.stringify({ pid: process.pid, running, stopped, updatedAt: now, kept }))
       } catch { /* a status file must never disturb a turn */ }
     }
     const sample = (): void => {
-      write(supervisor.snapshots().filter(item => item.state === 'running' || item.state === 'interrupting').length)
+      const snapshots = supervisor.snapshots()
+      write(
+        snapshots.filter(item => item.state === 'running' || item.state === 'interrupting').length,
+        false,
+        snapshots.filter(item => item.keptTurn === true).map(item => item.sessionId),
+      )
     }
     sample()
     const timer = setInterval(sample, 2_000)
