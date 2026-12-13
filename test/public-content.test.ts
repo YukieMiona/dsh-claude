@@ -2,7 +2,8 @@
  *  contributors only. This test fails on host paths, private host names and
  *  dated notes that cite one person's decisions. */
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -18,9 +19,9 @@ const PATTERNS: readonly (string | RegExp)[] = [
   // A host path wrapped over two comment lines loses its /root/ prefix.
   join2('Desktop/', 'Project/active'),
   join2('~/.dsh/', 'skills'),
-  new RegExp(join2('\\(owner,? ', '20\\d\\d-\\d\\d-\\d\\d')),
-  new RegExp(join2('\\(20\\d\\d-\\d\\d-\\d\\d,? ', 'owner\\)')),
-  new RegExp(join2("owner'?s? ", '(pick|choice|decision)'), 'i'),
+  new RegExp(join2('\\(owner,? ', '20\\d\\d-\\d\\d-\\d\\d'), 'i'),
+  new RegExp(join2('\\(20\\d\\d-\\d\\d-\\d\\d,? ', 'owner\\)'), 'i'),
+  new RegExp(join2("\\bowner'?s? ", '(pick|choice|decision)'), 'i'),
 ]
 const PRIVATE = privatePatterns()
 
@@ -40,14 +41,12 @@ function privatePatterns(): RegExp[] {
 
 const SKIP = [/^lib\//u, /^node_modules\//u, /(^|\/)pnpm-lock\.yaml$/u]
 
-/** Tracked files, or undefined outside a git checkout (an npm tarball, an archive). */
-function trackedFiles(): string[] | undefined {
-  let listing: string
-  try {
-    listing = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  } catch {
-    return undefined
-  }
+/** Tracked files, or undefined outside a git checkout (an npm tarball, an
+ *  archive). Inside a checkout a git failure fails the test: a skip there
+ *  would let a private note through. */
+export function trackedFiles(root: string = ROOT): string[] | undefined {
+  if (!existsSync(join(root, '.git'))) return undefined
+  const listing = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   return listing
     .split('\0')
     .filter(file => file.length > 0 && !SKIP.some(skip => skip.test(file)))
@@ -81,6 +80,22 @@ describe('public content', () => {
   it('finds a host path in a sample line', () => {
     const sample = `// see ${join2('/root/', '.dsh')}/x (${join2('owner, ', '2026-12-10')})`
     expect(findPrivateContent(['a.ts'], () => sample)).toHaveLength(2)
+  })
+
+  it('matches a capitalised owner note, not a word that ends in owner', () => {
+    expect(findPrivateContent(['a.ts'], () => `// (${join2('Owner, ', '2026-12-10')})`)).toHaveLength(1)
+    expect(findPrivateContent(['a.ts'], () => `// a home${join2("owner's ", 'decision')} to renovate`)).toEqual([])
+  })
+
+  it('skips only outside a git checkout, and fails when git fails inside one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'public-content-'))
+    try {
+      expect(trackedFiles(dir)).toBeUndefined()
+      writeFileSync(join(dir, '.git'), 'gitdir: /nonexistent\n')
+      expect(() => trackedFiles(dir)).toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   // Host and person names run only where DSH_CLAUDE_PRIVATE_PATTERNS is set.
