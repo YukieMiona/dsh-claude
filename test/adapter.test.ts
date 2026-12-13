@@ -7,7 +7,10 @@ import { ReasoningEffortId, type GenerateOptions, type Message, type StreamChunk
 import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, directUserMessageId, resolveDirectUserPrompt, resolveInputs } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
-import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+import type { ClaudeSupervisor, ClaudeTurnRequest, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+import type { ReviewComment } from '../src/review-comments.ts'
+import { turnInputs } from '../src/prompt-sources.ts'
+import { REATTACHED_TURN_LABEL } from '../src/turn-labels.ts'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,13 +83,18 @@ function supervisorEvents(events: ClaudeTurnStreamEvent[], error?: unknown, cont
   } as unknown as ClaudeSupervisor
 }
 
+/** The prompt a supervisor that sends every input would send. */
+function sentPrompt(request: { prompt?: unknown; inputs?: ClaudeTurnRequest['inputs'] }): unknown {
+  return request.inputs === undefined ? request.prompt : request.inputs.compose(request.inputs.parts)
+}
+
 function capturingSupervisor(events: ClaudeTurnStreamEvent[] = [{ type: 'complete', text: 'ok' }]) {
   const calls: Array<{ prompt: unknown; model?: string; thinkingMode?: string; renderMode?: string }> = []
   const supervisor = {
     contextWindow: () => undefined,
     wasSteered: () => false,
-    runTurn: (request: { prompt: string; model?: string; thinkingMode?: string; renderMode?: string }) => {
-      calls.push(request)
+    runTurn: (request: { inputs?: ClaudeTurnRequest['inputs']; model?: string; thinkingMode?: string; renderMode?: string }) => {
+      calls.push({ ...request, prompt: sentPrompt(request) })
       return (async function* () {
         for (const event of events) yield event
       })()
@@ -1089,5 +1097,93 @@ describe('DSH stream mapping under the native renderer', () => {
       { type: 'block-end', index: 0, block: { type: 'text', text: 'partial' } },
       { type: 'finish', reason: { kind: 'aborted', failure: { code: 'aborted', message: 'Claude Code turn aborted' } } },
     ])
+  })
+})
+
+describe('inputs handed to the supervisor (resume redesign, S2, S3, S9, S12)', () => {
+  const answer = (text: string) => ({ id: crypto.randomUUID(), role: 'assistant', content: [{ type: 'text', text }] })
+  const autoResume = { id: 'resume-1', role: 'user', content: [{ type: 'text', text: 'Continue from where you left off.' }], source: { kind: 'session-auto-resume' } }
+
+  function inputSupervisor(comments: ReviewComment[] = []) {
+    const calls: Array<{ inputs: NonNullable<ClaudeTurnRequest['inputs']>; prompt?: unknown }> = []
+    const supervisor = {
+      contextWindow: () => undefined,
+      // The adapter must not decide what Claude has before the supervisor admits the turn.
+      wasSteered: () => { throw new Error('a new turn asked wasSteered') },
+      runTurn: (request: { inputs: NonNullable<ClaudeTurnRequest['inputs']>; prompt?: unknown }) => {
+        calls.push(request)
+        return (async function* () { yield { type: 'complete', text: 'ok' } as ClaudeTurnStreamEvent })()
+      },
+    } as unknown as ClaudeSupervisor
+    const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset, () => comments.splice(0))
+    return { adapter, calls }
+  }
+  const partsOf = (call: { inputs: NonNullable<ClaudeTurnRequest['inputs']> }) => call.inputs.parts.map(({ id, autoResume }) => ({ id, autoResume }))
+
+  async function run(adapter: ClaudeCodeAdapter, messages: unknown[]): Promise<StreamChunk[]> {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream(options(messages as Message[]))) chunks.push(chunk)
+    return chunks
+  }
+
+  it('S2: never hands over a supervisor turn label, even when the Host dropped the empty answer after it', async () => {
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('q'), answer('a'), user(REATTACHED_TURN_LABEL), user('next')])
+    expect(calls).toHaveLength(1)
+    expect(sentPrompt(calls[0]!)).toBe('next')
+  })
+
+  it('hands every input with its DSH id to the supervisor and gives no ready prompt', async () => {
+    const label = { ...user('Scheduled wakeup: waiting on CI'), id: 'f-1' }
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('q'), answer('a'), label, { ...user('next'), id: 'm-1' }])
+    expect(calls[0]!.prompt).toBeUndefined()
+    expect(partsOf(calls[0]!)).toEqual([{ id: 'f-1', autoResume: undefined }, { id: 'm-1', autoResume: undefined }])
+  })
+
+  it('S3: marks the Host auto-resume and never falls back to the older prompt before the answer', async () => {
+    const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('older'), sentinel, answer('done'), autoResume])
+    expect(partsOf(calls[0]!)).toEqual([{ id: 'resume-1', autoResume: true }])
+    expect(calls[0]!.inputs.parts[0]!.prompt).toBe('<dsh-notice source="session-auto-resume">\nThis notice comes from DSH, not from the owner.\nContinue from where you left off.\n</dsh-notice>')
+  })
+
+  it('S9: takes queued review comments only when the supervisor composes a prompt to send', async () => {
+    const comments: ReviewComment[] = [{ id: 'c-1', path: 'src/x.ts', line: 3, side: 'new', text: 'rename this variable' }]
+    const { adapter, calls } = inputSupervisor(comments)
+    await run(adapter, [user('older'), answer('done'), autoResume])
+    expect(comments).toHaveLength(1)
+    const prompt = calls[0]!.inputs.compose(calls[0]!.inputs.parts)
+    expect(String(prompt)).toContain('rename this variable')
+    expect(comments).toEqual([])
+  })
+
+  it('S12: composes the same prompt as before for an ordinary turn and a slash command', async () => {
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('first'), answer('a'), user('one'), user('two')])
+    expect(sentPrompt(calls[0]!)).toBe('one\n\ntwo')
+    await run(adapter, [user('first'), answer('a'), user('/loop 5m check CI')])
+    expect(sentPrompt(calls[1]!)).toBe('/loop 5m check CI')
+  })
+
+  it('shows the text of a turn the supervisor closes without Claude', async () => {
+    const chunks: StreamChunk[] = []
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([{ type: 'complete', text: 'shown in the previous turn', visible: true } as ClaudeTurnStreamEvent]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: 'shown in the previous turn' } })
+  })
+})
+
+describe('turnInputs (S3)', () => {
+  it('never falls back to an older prompt when an answer is in view', () => {
+    const s1 = { id: 's-1', role: 'user', content: [], source: { kind: 'sentinel' } }
+    const done = { id: 'a-1', role: 'assistant', content: [] }
+    const resume = { id: 'r-1', role: 'user', content: [], source: { kind: 'session-auto-resume' } }
+    const plugin = { id: 'p-1', role: 'user', content: [], source: { kind: 'plugin' } }
+    expect(turnInputs([s1, done, resume]).map(message => message.id)).toEqual(['r-1'])
+    expect(turnInputs([s1, done, plugin])).toEqual([])
+    // A new or compacted context still takes its newest input.
+    expect(turnInputs([s1, plugin]).map(message => message.id)).toEqual(['s-1'])
   })
 })

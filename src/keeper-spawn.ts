@@ -1,7 +1,7 @@
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
@@ -144,7 +144,19 @@ export interface KeeperAdoptRecord {
   readonly midTurn: boolean
   /** Prompt ids whose result the reattached turn may close on. */
   readonly promptUuids: readonly string[]
+  /** The Claude session (SDK session id) this kept process runs, once its
+   *  CLI reported one. The ids below are bound to it. */
+  readonly claudeSessionId?: string
+  /** DSH messages the Claude session `claudeSessionId` holds: the CLI started
+   *  the turn of each, or answered it (see supervisor #acknowledge). Absent
+   *  in a record of a plugin before 2026-12-13. */
+  readonly messageIds?: readonly string[]
+  /** DSH messages written into this process whose turn the CLI had not
+   *  started yet, by CLI prompt uuid. The kept process still holds them. */
+  readonly pendingIds?: ReadonlyArray<{ readonly uuid: string; readonly ids: readonly string[] }>
 }
+
+const strings = (value: unknown): boolean => Array.isArray(value) && value.every(item => typeof item === 'string')
 
 const ADOPT_FILE = 'adopt.json'
 
@@ -169,6 +181,11 @@ function isAdoptRecord(value: unknown): value is KeeperAdoptRecord {
   return typeof record.sessionId === 'string' && typeof record.model === 'string' && typeof record.midTurn === 'boolean'
     && Array.isArray(record.promptUuids) && record.promptUuids.every(uuid => typeof uuid === 'string')
     && (record.thinkingMode === undefined || typeof record.thinkingMode === 'string')
+    && (record.claudeSessionId === undefined || typeof record.claudeSessionId === 'string')
+    && (record.messageIds === undefined || strings(record.messageIds))
+    && (record.pendingIds === undefined || (Array.isArray(record.pendingIds) && record.pendingIds.every(pending => (
+      typeof pending === 'object' && pending !== null && typeof (pending as { uuid?: unknown }).uuid === 'string' && strings((pending as { ids?: unknown }).ids)
+    ))))
 }
 
 function alive(pid: number): boolean {
@@ -197,30 +214,65 @@ export function keeperTrace(message: string, root = defaultKeeperRoot()): void {
   }
 }
 
-export function detachedKeepers(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord; readonly startedAt: number }> {
+export function detachedKeepers(root = defaultKeeperRoot()): Array<{
+  readonly dir: string
+  readonly record: KeeperAdoptRecord
+  readonly startedAt: number
+  /** When the unloading Host wrote the record (its mtime): what the DSH
+   *  session held before it was there before the restart. */
+  readonly writtenAt: number
+}> {
   let names: string[]
   try {
     names = readdirSync(root)
   } catch {
     return []
   }
-  const found: Array<{ dir: string; record: KeeperAdoptRecord; startedAt: number }> = []
+  const found: Array<{ dir: string; record: KeeperAdoptRecord; startedAt: number; writtenAt: number }> = []
   for (const name of names) {
     const dir = join(root, name)
     const info = readKeeperInfo(dir)
     if (info === undefined || info.exit !== null || !alive(info.pid)) continue
+    let record: unknown
+    let writtenAt: number
+    try {
+      record = JSON.parse(readFileSync(join(dir, ADOPT_FILE), 'utf8'))
+      writtenAt = statSync(join(dir, ADOPT_FILE)).mtimeMs
+    } catch {
+      continue
+    }
+    if (isAdoptRecord(record)) found.push({ dir, record, startedAt: info.startedAt, writtenAt })
+  }
+  // Newest first: when one session left two keepers (a second CLI started
+  // before adoption), the newer holds its latest state; the older ends at
+  // its orphan limit.
+  return found.sort((left, right) => right.startedAt - left.startedAt)
+}
+
+/** Adopt records of keepers whose Claude has exited (or whose keeper is
+ *  gone) before any Host adopted them. Nothing can adopt these; what their
+ *  Claude acknowledged is still in its Claude session's transcript. */
+export function endedKeeperRecords(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord }> {
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return []
+  }
+  const found: Array<{ dir: string; record: KeeperAdoptRecord }> = []
+  for (const name of names) {
+    const dir = join(root, name)
+    const info = readKeeperInfo(dir)
+    if (info === undefined || (info.exit === null && alive(info.pid))) continue
     let record: unknown
     try {
       record = JSON.parse(readFileSync(join(dir, ADOPT_FILE), 'utf8'))
     } catch {
       continue
     }
-    if (isAdoptRecord(record)) found.push({ dir, record, startedAt: info.startedAt })
+    if (isAdoptRecord(record)) found.push({ dir, record })
   }
-  // Newest first: when one session left two keepers (a second CLI started
-  // before adoption), the newer holds its latest state; the older ends at
-  // its orphan limit.
-  return found.sort((left, right) => right.startedAt - left.startedAt)
+  return found
 }
 
 /** Line types the SDK's Query.readMessages handles itself and never yields

@@ -5,6 +5,9 @@
  *  readers (runtime context, memory recall, model-change markers); those stay
  *  in DSH. */
 
+/** The Host plugin dsh-session-auto-resume: a turn a restart interrupted. */
+export const AUTO_RESUME_SOURCE = 'session-auto-resume'
+
 /** Messages a person or a DSH watch wrote for the agent: `user` is the owner,
  *  `sentinel` is a dsh-sentinel wakeup whose report is the prompt. */
 const DIRECT_SOURCES = new Set(['user', 'sentinel'])
@@ -12,8 +15,11 @@ const DIRECT_SOURCES = new Set(['user', 'sentinel'])
 /** Notices DSH writes to a parent agent: a subagent that finished
  *  (`subagent-settled`, with its closing message) and a message an agent sent
  *  with send_message (`agent-message`). Before 2026-12-10 the filter dropped
- *  them, so a Claude lead never read its DSH subagents' results. */
-const NOTICE_SOURCES = new Set(['subagent-settled', 'agent-message'])
+ *  them, so a Claude lead never read its DSH subagents' results. The Host's
+ *  `session-auto-resume` asks an agent to go on with a turn a restart cut
+ *  short; read as no input, it made the turn resend an older prompt
+ *  (2026-12-13). */
+const NOTICE_SOURCES = new Set(['subagent-settled', 'agent-message', AUTO_RESUME_SOURCE])
 
 interface SourcedMessage { readonly role: string; readonly source?: { readonly kind?: unknown } | undefined }
 
@@ -22,6 +28,11 @@ const kindOf = (message: SourcedMessage): string => String(message.source?.kind)
 /** Whether Claude reads this message as input. */
 export function isPromptMessage(message: SourcedMessage): boolean {
   return message.role === 'user' && (DIRECT_SOURCES.has(kindOf(message)) || NOTICE_SOURCES.has(kindOf(message)))
+}
+
+/** Whether this message is the Host's auto-resume of an interrupted turn. */
+export function isAutoResumeMessage(message: SourcedMessage): boolean {
+  return message.role === 'user' && kindOf(message) === AUTO_RESUME_SOURCE
 }
 
 /** Whether this message is a DSH notice: Claude must not take it as the owner's words. */
@@ -37,14 +48,15 @@ export function noticeText(kind: string, text: string): string {
 
 /** The messages one turn sends to Claude: every input after the last
  *  assistant message, in order. With no assistant message in view (a new or
- *  compacted context), only the newest input, as before. */
+ *  compacted context), only the newest input, as before. An answer in view
+ *  and no input after it: nothing. Falling back to the newest input then
+ *  sent an input Claude had answered already (2026-12-13). */
 export function turnInputs<T extends SourcedMessage>(messages: readonly T[]): T[] {
   let lastAnswer = -1
   for (let at = messages.length - 1; at >= 0; at -= 1) {
     if (messages[at]!.role === 'assistant') { lastAnswer = at; break }
   }
-  const fresh = lastAnswer < 0 ? [] : messages.slice(lastAnswer + 1).filter(isPromptMessage)
-  if (fresh.length > 0) return fresh
+  if (lastAnswer >= 0) return messages.slice(lastAnswer + 1).filter(isPromptMessage)
   for (let at = messages.length - 1; at >= 0; at -= 1) {
     if (isPromptMessage(messages[at]!)) return [messages[at]!]
   }
