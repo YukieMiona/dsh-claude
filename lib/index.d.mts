@@ -588,6 +588,9 @@ interface ClaudeSupervisorConfig {
   renderMode?: ClaudeRenderMode;
   /** After this long a blocking Bash call is moved to the background; 0 disables it. */
   foregroundBashBackgroundMs?: number;
+  /** How long a scheduled or reattached Claude turn waits for its DSH turn
+   *  to open before it runs unshown. Undefined: 120 s. */
+  scheduledTurnAdoptionTimeoutMs?: number;
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined;
