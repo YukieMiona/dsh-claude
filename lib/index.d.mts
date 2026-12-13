@@ -26,14 +26,14 @@ interface Config {
   model?: string;
   /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
   foregroundBashBackgroundMs?: number;
-  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
-   *  upstreams; empty for none. The Claude models never go through it. */
+  /** A local Anthropic-compatible gateway URL for models of other upstreams;
+   *  empty for none. The Claude models never go through it. */
   gatewayUrl?: string;
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string;
   /** Start each Claude process through a keeper outside the Host's service,
-   *  so a Host restart leaves a running turn running. On by default (the
-   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
+   *  so a Host restart leaves a running turn running. On by default; false
+   *  starts Claude under the Host. */
   keeper?: boolean;
 }
 declare const Config: z<Config>;
@@ -592,7 +592,7 @@ interface ClaudeSupervisorConfig {
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined;
   /** Start Claude through a keeper process outside the Host's service
-   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+   *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined;
 }
 type ClaudeTurnStreamEvent = {
@@ -690,6 +690,9 @@ interface ClaudeSupervisorSnapshot {
   model: string;
   thinkingMode?: ClaudeThinkingMode;
   lastUsedAt: number;
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true;
 }
 type ClaudeQueryFactory = (params: {
   prompt: AsyncIterable<SDKUserMessage>;

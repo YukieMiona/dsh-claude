@@ -15,9 +15,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import { claudeActivityStepDefinition, claudeCallDefinition, claudeProseDefinition, claudeTurnDefinition } from './conversation-sidecar.ts'
+import { claudeActivityStepDefinition, claudeCallDefinition, claudeProseDefinition, claudeRecapDefinition, claudeTurnDefinition } from './conversation-sidecar.ts'
 import { ClaudeActivityTail, type ClaudeActivityTailInjected } from './ClaudeActivityTail.tsx'
 import { ClaudeActivityNode, ClaudeCallNode, ClaudeProseNode, type ClaudeActivityNodeInjected } from './ClaudeActivityNode.tsx'
+import { ClaudeRecapNode } from './ClaudeRecapNode.tsx'
+import { setAwayRecapSetting, watchAwayRecap } from './away-recap.ts'
 import { backgroundToolCall } from './background-task-api.ts'
 import { cachedExists, sessionFileAddress, type FileMentionSource } from './file-mentions.ts'
 import { ClaudeCodeSettings, isGlobalSettingsView, proseModeOf, type ClaudeCodeSettingsInjected, type PluginConfigForm } from './ClaudeCodeSettings.tsx'
@@ -171,6 +173,7 @@ export function apply(ctx: Context): void {
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
       applyDisplaySwitches(payload.settings)
       setQuotaAlertSettings(payload.settings)
+      setAwayRecapSetting(payload.settings)
     })
     .catch(() => {})
   // A carrier that loses a line leaves the projection quietly behind the
@@ -220,6 +223,11 @@ export function apply(ctx: Context): void {
       onScreen: () => mainSessionId(sessions.list.getSnapshot()),
       env: browserTabMarkEnvironment(),
     }), 'dsh-claude: tab mark')
+    inner.effect(() => watchAwayRecap({
+      sessions: list,
+      onScreen: () => mainSessionId(sessions.list.getSnapshot()),
+      env: browserTabMarkEnvironment(),
+    }), 'dsh-claude: away recap')
   })
   // Deleting a workspace only mutates the durable registry -- no agent edge,
   // no server-side event -- so the Host would never tell the plugin its
@@ -273,6 +281,7 @@ export function apply(ctx: Context): void {
     ctx.effect(() => uiConversation.events.register(claudeActivityStepDefinition), 'dsh-claude: Claude activity flow node')
     ctx.effect(() => uiConversation.events.register(claudeProseDefinition), 'dsh-claude: Claude prose between tool cards')
     ctx.effect(() => uiConversation.events.register(claudeCallDefinition), 'dsh-claude: plugin-drawn calls in call order')
+    ctx.effect(() => uiConversation.events.register(claudeRecapDefinition), 'dsh-claude: away recap line')
   }
   // The transcript node is always registered. Which renderer actually draws a
   // step is decided from the step's own records, not from a Client-side copy
@@ -335,6 +344,11 @@ export function apply(ctx: Context): void {
       return files === undefined ? {} : { files }
     },
   }, ClaudeProseNode))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'claude-recap',
+    locale: namespace,
+  }, ClaudeRecapNode))
   // Host 0.1.5 has no details column: the panels are tab types of the
   // right sidebar, declared once here and opened per session below.
   // DSH subagents a Claude lead started over mcp__dsh: Host child sessions,

@@ -6,6 +6,7 @@ import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
 import { applyDisplaySwitches } from './display-switches.ts'
 import { setQuotaAlertSettings } from './quota-alert.ts'
+import { setAwayRecapSetting } from './away-recap.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { pluginRead, pluginWrite } from './plugin-transport.ts'
@@ -220,7 +221,7 @@ export interface ClaudeCodeSettingsInjected {
   pluginConfig?: PluginConfigForm | undefined
 }
 
-/** Tabs name the thing the owner looks at (card sort draft, 2026-12-12). */
+/** Tabs name the thing the user looks at. */
 export const SETTINGS_TABS = ['conversation', 'display', 'connections', 'runtime'] as const
 export type SettingsTab = typeof SETTINGS_TABS[number]
 const TAB_LABELS: Readonly<Record<SettingsTab, ClaudeCodeSettingsKey>> = {
@@ -342,6 +343,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
       applyDisplaySwitches(payload.settings)
       setQuotaAlertSettings(payload.settings)
+      setAwayRecapSetting(payload.settings)
     } catch (cause) {
       setGlobalSettingsError({ key, failure: requestFailure(cause) })
       // A refused text value goes back to the saved one.
@@ -449,7 +451,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   const settingRows = (group: RowGroup) => groupSpecs(group).map(spec => {
     const setting = settingByKey.get(spec.key)!
     const parent = spec.parent === undefined ? undefined : settingByKey.get(spec.parent)
-    // Settings both plugins offer belong to Claude Style while its control is on (owner, 2026-12-12).
+    // Settings both plugins offer belong to Claude Style while its control is on.
     const styleOwned = spec.key === 'permissionSelector' && styleOwnsPermissions
     const blocked = styleOwned || (spec.disabledWhen !== undefined && parent !== undefined && typeof parent.value === 'string' && spec.disabledWhen.values.includes(parent.value))
     const title = t(spec.title)
@@ -573,7 +575,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   )
   const toolsOn = toolNames.filter(name => tools.includes(name)).length
   const toolsSummary = t('toolsSummary', { on: toolsOn, total: toolNames.length })
-  // The tool list folds into one row and opens in place (owner's pick, 2026-12-12).
+  // The tool list folds into one row and opens in place.
   const toolsGroup = (
     <CleanGroup label={t('groupDshTools')}>
       {configNotice ?? <>
@@ -626,7 +628,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       {jiraConnectedNow
         ? <CleanValueRow label={t('jiraConnected')} value={`${jiraStatus.siteUrl} · ${jiraStatus.displayName ?? jiraStatus.email}`} />
         : jiraStatus === undefined ? null
-          // The sign-in form opens in a sheet (owner's pick, 2026-12-12).
+          // The sign-in form opens in a sheet.
           : <CleanRow rowKey="account:jira" title={t('jiraNotConnected')} control={<Button size="sm" variant="outline" aria-haspopup="dialog" onClick={() => { setJiraSheet(true) }}>{t('jiraConnect')}</Button>} />}
       {jiraSheet ? null : jiraFailure}
       <Modal open={jiraSheet} onClose={() => { setJiraSheet(false) }} title={t('jiraTitle')} closeLabel={t('close')} footer={<>{jiraOpenToken}{jiraConnectButton}</>}>
@@ -652,7 +654,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     </>
   )
 
-  // Settings first, then the read-only status of what runs (ADR U2).
+  // Settings first, then the read-only status of what runs.
   const runtime = (
     <>
       {settingsGroup('processes', configRows(['keeper'], keeperRow))}
@@ -686,7 +688,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
   return (
     <div data-settings-tab={tab}>
       <CleanPage title={t('title')}>
-        {/* Sign-in and Claude's own quota stay above the tabs (ADR U2). */}
+        {/* Sign-in and Claude's own quota stay above the tabs. */}
         <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
         <CleanTabs tabs={tabs} value={tab} label={t('title')} onChange={setTab} />
         <div id={`dshc-settings-panel-${tab}`} className="dsh-claude-clean-panel" role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
@@ -740,7 +742,7 @@ function CleanUsageGroup({ t, usage, part, account }: {
     return <CleanGroup label={t('planUsageOther')}>{windows.map(windowView).map(view => <CleanValueRow key={view.id} label={view.label} value={<CleanMeter label={view.label} used={view.used} text={view.text} />} />)}</CleanGroup>
   }
   // Claude's own windows sit side by side in one strip, and the sign-in state
-  // rides in the label, so the first screen keeps room for settings (ADR U2).
+  // rides in the label, so the first screen keeps room for settings.
   const rows = <div className="dsh-claude-clean-quota">{windows.map(windowView).map(view => <CleanQuota key={view.id} label={view.label} used={view.used} text={view.text} />)}</div>
   return (
     <CleanGroup

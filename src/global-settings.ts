@@ -395,8 +395,7 @@ const LINKED_REPOSITORIES: SelectSettingDescriptor = {
 }
 
 /** A shown/hidden switch for one piece of the plugin's own chat chrome,
- *  applied by the Client at once. Hidden is the default and is not stored:
- *  the owner hid all of these, and they did not work well (2026-12-10). */
+ *  applied by the Client at once. Hidden is the default and is not stored. */
 const ON_OFF = ['on', 'off'] as const
 
 export const DISPLAY_SWITCH_VALUES = ['shown', 'hidden'] as const
@@ -427,10 +426,31 @@ const TURN_DURATION = displaySwitch('turnDuration')
 /** The running turn's step and clock above the composer while scrolled up. */
 const WORKING_DOCK = displaySwitch('workingDock')
 
+/** A recap line when the owner comes back to a session after 5 minutes away
+ *  (away-summary-routes.ts). On by default; only 'off' is stored. A plugin key,
+ *  so Claude Code's own awaySummaryEnabled in ~/.claude/settings.json (the
+ *  terminal recap) stays independent. */
+const AWAY_SUMMARY: SelectSettingDescriptor = {
+  key: 'awaySummary',
+  kind: 'select',
+  document: 'plugin',
+  effect: 'immediate',
+  async options() {
+    return ON_OFF.map(value => ({ value, label: value, source: 'built-in' as const }))
+  },
+  read(document) {
+    return document.awaySummary === 'off' ? 'off' : 'on'
+  },
+  apply(document, value) {
+    if (value !== 'on' && value !== 'off') throw new Error('Invalid value for global setting awaySummary')
+    if (value === 'on') delete document.awaySummary
+    else document.awaySummary = 'off'
+  },
+}
+
 /** How much of Claude's task list reaches the Timeline tree (timeline-sync.ts).
- *  "metadata" is the default, chosen by the 2026-12-10 experiment
- *  (docs/timeline-and-tool-cards-2026-12-10.md). Read on each sync; the
- *  system prompt line it adds is fixed when a Claude process starts. */
+ *  "metadata" is the default. Read on each sync; the system prompt line it
+ *  adds is fixed when a Claude process starts. */
 const TIMELINE_PROGRESS: SelectSettingDescriptor = {
   key: 'timelineProgress',
   kind: 'select',
@@ -595,7 +615,7 @@ function pickerEntries(document: JsonObject): JsonObject[] {
 }
 
 /** The models a picker or fallback row can name: the picker's own entries
- *  first (the owner's labels), then what the CLI lists that they do not. */
+ *  first (the user's labels), then what the CLI lists that they do not. */
 function modelChoices(context: OptionContext): GlobalSettingOption[] {
   const seen = new Set<string>()
   const choices: GlobalSettingOption[] = []
@@ -668,7 +688,7 @@ const MODEL_PICKER: ListSettingDescriptor = {
   },
 }
 
-const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, EFFORT_LEVEL, MODEL_PICKER, FALLBACK_MODEL, AUTO_COMPACT, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES, QUOTA_ALERT, QUOTA_ALERT_SHORT, QUOTA_ALERT_LONG]
+const DESCRIPTORS: readonly SettingDescriptor[] = [OUTPUT_STYLE, EFFORT_LEVEL, MODEL_PICKER, FALLBACK_MODEL, AUTO_COMPACT, PERMISSION_SELECTOR, PERMISSION_MODE, RENDERER, PROSE, LINKED_REPOSITORIES, TURN_DURATION, WORKING_DOCK, AWAY_SUMMARY, DSH_TOOL_CARDS, TIMELINE_PROGRESS, WORKTREE_BRANCH_PREFIX, MAX_PROCESSES, IDLE_TIMEOUT_MINUTES, QUOTA_ALERT, QUOTA_ALERT_SHORT, QUOTA_ALERT_LONG]
 const DESCRIPTOR_BY_KEY = new Map(DESCRIPTORS.map(descriptor => [descriptor.key, descriptor]))
 let pendingWrite: Promise<unknown> = Promise.resolve()
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readDefaultPermissionMode, readGlobalSettings, readPermissionSelector, readRenderMode, readSupervisorLimitOverrides, updateGlobalSettings } from '../src/global-settings.ts'
 import { isGlobalSettingsView } from '../src/client/ClaudeCodeSettings.tsx'
+import { awaySummaryOn } from '../src/live-settings.ts'
 
 const roots: string[] = []
 
@@ -255,6 +256,21 @@ describe('Claude Code global settings registry', () => {
     await updateGlobalSettings({ turnDuration: 'hidden' }, { paths })
     expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ workingDock: 'shown' })
     await expect(updateGlobalSettings({ workingDock: 'off' }, { paths })).rejects.toThrow('Invalid value')
+  })
+
+  it('stores the away recap switch in the plugin document, on by default', async () => {
+    const paths = await fixture()
+    const initial = await readGlobalSettings({ paths })
+    expect(initial.settings.find(setting => setting.key === 'awaySummary')).toMatchObject({ kind: 'select', value: 'on', defaultValue: 'on', effect: 'immediate' })
+    await updateGlobalSettings({ awaySummary: 'off' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ awaySummary: 'off' })
+    expect(awaySummaryOn(paths.pluginSettingsFile)).toBe(false)
+    await updateGlobalSettings({ awaySummary: 'on' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({})
+    expect(awaySummaryOn(paths.pluginSettingsFile)).toBe(true)
+    await expect(updateGlobalSettings({ awaySummary: 'shown' }, { paths })).rejects.toThrow('Invalid value')
+    // ~/.claude/settings.json (and its awaySummaryEnabled key) is never written.
+    await expect(stat(paths.settingsFile)).rejects.toThrow()
   })
 
   it('serializes concurrent changes without producing malformed settings', async () => {

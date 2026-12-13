@@ -155,7 +155,7 @@ export interface ClaudeSupervisorConfig {
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
   /** Start Claude through a keeper process outside the Host's service
-   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+   *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined
 }
 
@@ -315,6 +315,9 @@ export interface ClaudeSupervisorSnapshot {
   model: string
   thinkingMode?: ClaudeThinkingMode
   lastUsedAt: number
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true
 }
 
 export class ClaudeTurnBusyError extends Error {
@@ -528,7 +531,7 @@ interface SupervisorEntry {
    *  out or no agent was reachable). The process is busy until its result. */
   orphanScheduledTurn?: boolean
   /** An adopted keeper replays what Claude wrote while no Host was attached.
-   *  The pump waits here until a DSH turn can show it (keeper plan, step 3). */
+   *  The pump waits here until a DSH turn can show it. */
   pumpHold?: Promise<void>
   releasePump?: () => void
   /** Scheduler-fired turns that have started and not yet reported a result.
@@ -1005,6 +1008,10 @@ export class ClaudeSupervisor {
       model: entry.model,
       ...(entry.thinkingMode === undefined ? {} : { thinkingMode: entry.thinkingMode }),
       lastUsedAt: entry.lastUsedAt,
+      ...((entry.state === 'running' || entry.state === 'interrupting') && entry.active !== undefined
+        && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null
+        ? { keptTurn: true as const }
+        : {}),
     }))
   }
 
@@ -2040,7 +2047,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
-        proseRecordWriter(request.agent.session),
+        pluginRecordWriter(request.agent.session),
       )
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
@@ -4306,7 +4313,7 @@ export class ClaudeSupervisor {
     if (entry.workflowPoll !== undefined) clearInterval(entry.workflowPoll)
     entry.releasePump?.()
     // A Host that unloads leaves a keeper's Claude running, with a record the
-    // next Host adopts (keeper plan, step 3). Any other end still ends Claude.
+    // next Host adopts. Any other end still ends Claude.
     if (reason === PLUGIN_UNLOADED && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null) {
       const promptUuids = [...new Set([...(entry.active?.ownedPromptUuids ?? []), ...entry.sentPrompts])]
       try {
@@ -4392,7 +4399,8 @@ void import(SESSION_STORE_PACKAGE)
     }
   })
 
-function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
+/** Appends plugin records (prose, call, recap) to `session`, or undefined on a Host without them. */
+export function pluginRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
 }

@@ -21,7 +21,7 @@ import { ClaudeSidecarRepository } from './sidecar.ts'
 import { keeperSupported, keeperTrace, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
-import { CLAUDE_FOREGROUND_BASH_BACKGROUND_MS, ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
+import { CLAUDE_FOREGROUND_BASH_BACKGROUND_MS, ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, pluginRecordWriter, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
 import { mountClaudeSteering } from './steering.ts'
 import { createClaudeCodeAdapter } from './adapter.ts'
 import { nativeStepsEnabled, registerProxyTools } from './native-steps.ts'
@@ -48,6 +48,9 @@ import { registerReviewCommentRoute } from './review-comment-routes.ts'
 import { registerPlanFeedbackRoute } from './plan-feedback-routes.ts'
 import { registerClaudeClientDiagnosticsRoute } from './client-diagnostics-routes.ts'
 import { registerClaudeRewindRoute } from './rewind-routes.ts'
+import { registerClaudeRecapRoute } from './away-summary-routes.ts'
+import { summarizeAway } from './away-summary.ts'
+import { awaySummaryOn } from './live-settings.ts'
 import { registerClaudeBackgroundTaskRoute } from './background-task-routes.ts'
 import { registerClaudePermissionModeRoute } from './permission-mode-routes.ts'
 import { claudePermissionMode, type ClaudePermissionModeView, type ClaudePermissionSelector } from './permission-mode.ts'
@@ -274,9 +277,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
   /** The reasoning levels of each gateway model, from its last model list. */
   const gatewayLevels = new Map<string, readonly string[]>()
-  // A Claude model gets no gateway env of its own. When Claude Code's user
-  // settings route every request through magpie (the owner's choice since
-  // 2026-12-04), the CLI follows them, so magpie sees these turns as well.
+  // A Claude model gets no gateway env of its own. If Claude Code's user
+  // settings route requests through a gateway, the CLI follows them.
   const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> =>
     gateway === undefined || !isGatewayModel(model) ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
   // Whether this Host loads Claude's tools as its own tool rows. Probed once
@@ -722,7 +724,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return () => { clearTimeout(timer) }
   }, 'dsh-claude: restore /loop schedules')
   // After a restart, take back the Claude processes the last run left in
-  // keepers (keeper plan, step 3), once the Host has loaded its sessions.
+  // keepers, once the Host has loaded its sessions.
   if (keeperOn) {
     const pruneKeepers = (): void => {
       try {
@@ -758,19 +760,26 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     const file = dshHomePath('plugins', 'dsh-claude', 'activity.json')
     let last = ''
     let lastWrite = 0
-    const write = (running: number, stopped = false): void => {
-      const key = `${running}:${stopped}`
+    // kept: sessions whose running turn lives in a keeper, which a restart
+    // leaves running (a restart script can choose not to wait for them).
+    const write = (running: number, stopped = false, kept: readonly string[] = []): void => {
+      const key = `${running}:${stopped}:${kept.join(',')}`
       const now = Date.now()
       if (key === last && now - lastWrite < 20_000) return
       last = key
       lastWrite = now
       try {
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(file, JSON.stringify({ pid: process.pid, running, stopped, updatedAt: now }))
+        writeFileSync(file, JSON.stringify({ pid: process.pid, running, stopped, updatedAt: now, kept }))
       } catch { /* a status file must never disturb a turn */ }
     }
     const sample = (): void => {
-      write(supervisor.snapshots().filter(item => item.state === 'running' || item.state === 'interrupting').length)
+      const snapshots = supervisor.snapshots()
+      write(
+        snapshots.filter(item => item.state === 'running' || item.state === 'interrupting').length,
+        false,
+        snapshots.filter(item => item.keptTurn === true).map(item => item.sessionId),
+      )
     }
     sample()
     const timer = setInterval(sample, 2_000)
@@ -908,6 +917,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         const cwd = agent?.session.header.cwd
         return cwd === undefined ? false : restoreWorktreeTree(subprocess, cwd, tree)
       },
+    })
+    const claudeAgent = (sessionId: string) => {
+      const agent = webCtx.agents.get(sessionId as never)
+      return agent === undefined || webCtx.agentPresets.composedPreset(agent.ctx) !== CLAUDE_CODE_PRESET_ID ? undefined : agent
+    }
+    registerClaudeRecapRoute(webCtx, {
+      eventsFor: sessionId => claudeAgent(sessionId)?.session.snapshotEvents(),
+      enabled: () => awaySummaryOn(),
+      writerFor: sessionId => {
+        const agent = claudeAgent(sessionId)
+        return agent === undefined ? undefined : pluginRecordWriter(agent.session)
+      },
+      summarize: context => summarizeAway(supervisorConfig.executablePath, { context }),
     })
     registerPlanUsageRoute(webCtx, async fetchedAt => {
       const quotas = await readGatewayQuotas(fetchedAt)

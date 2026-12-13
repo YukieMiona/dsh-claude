@@ -2,7 +2,7 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { isWorkflowAgentParent, type ClaudeActivityEvent, type ClaudeActivityPhase, type ClaudeTaskInfo, type ClaudeTaskStatus, type ClaudeUsage, type ClaudeWorkflowProgress } from '../events.ts'
-import { API_RETRY_TITLE, CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
+import { API_RETRY_TITLE, CALL_RECORD_TYPE, PROSE_MARK, PROSE_RECORD_TYPE, RECAP_RECORD_TYPE, TASK_TOOL_NAMES, isClaudeProvider } from '../constants.ts'
 import { isProjectedTaskActivity } from './task-projection.ts'
 
 export interface ClaudeSubcall {
@@ -107,6 +107,7 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
     'claude-activity-step': ClaudeActivityStepMarker
     'claude-prose': ClaudeProseData
     'claude-call': ClaudeCallMarker
+    'claude-recap': ClaudeRecapData
   }
 }
 
@@ -1102,6 +1103,44 @@ export const claudeProseDefinition: ConversationNodeDefinition<ClaudeProseState>
       // folded run with the tool cards, as Host reasoning does.
       ...(state.block.kind === 'text' ? { groupTree: 'turn' as const } : {}),
       data: state.block,
+    }
+  },
+}
+
+/** The away recap drawn at its record (server away-summary-routes.ts). */
+export interface ClaudeRecapData {
+  readonly text: string
+}
+
+/** One recap line where the record was written. It stays out of the turn
+ *  fold, like prose, and carries no controls. */
+export const claudeRecapDefinition: ConversationNodeDefinition<ClaudeRecapData & { readonly anchorSeq: number }> = {
+  kind: 'claude-recap',
+  target: 'chat',
+  match(event) {
+    if ((event.type as string) !== RECAP_RECORD_TYPE) return null
+    return { id: `recap:${event.seq}`, role: 'start', exclusive: true }
+  },
+  start(_context, match) {
+    const text = (match.event as unknown as { data: { text?: unknown } }).data.text
+    return { text: typeof text === 'string' ? text : '', anchorSeq: match.event.seq }
+  },
+  update(context) {
+    return context.state
+  },
+  buildViewNode(context): ChatConversationViewNode | null {
+    const state = context.state
+    if (state === undefined || state.text.trim() === '') return null
+    return {
+      key: context.key,
+      kind: 'claude-recap',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: state.anchorSeq,
+      location: context.start?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      groupTree: 'turn',
+      data: { text: state.text },
     }
   },
 }

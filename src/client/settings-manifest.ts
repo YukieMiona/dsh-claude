@@ -1,10 +1,8 @@
 /**
- * The settings page as data (skill dsh-plugin-ui, ADR U3-U5). One row per
- * global setting: its control, its group (and so its tab), the setting it
- * depends on, and the copy keys. Rows carry no description: the title and the
- * control explain the setting (owner, 2026-12-11); a note appears only on a
- * row that cannot act. scripts/settings-manifest.mts exports this for
- * `ui_lint.py`.
+ * The settings page as data. One row per global setting: its control, its
+ * group (and so its tab), the setting it depends on, and the copy keys. Rows
+ * carry no description: the title and the control explain the setting; a note
+ * appears only on a row that cannot act.
  */
 
 import type { ClaudeCodeSettingsKey } from './locales.ts'
@@ -18,7 +16,7 @@ export interface SettingRowSpec {
   readonly group: RowGroup
   readonly title: ClaudeCodeSettingsKey
   readonly description: ClaudeCodeSettingsKey | null
-  /** The setting this row hangs under (ADR U4). */
+  /** The setting this row hangs under. */
   readonly parent?: string
   /** Parent values under which this row cannot act, with the note it shows then. */
   readonly disabledWhen?: { readonly values: readonly string[]; readonly note: ClaudeCodeSettingsKey }
@@ -26,7 +24,7 @@ export interface SettingRowSpec {
   readonly optionLabels?: Readonly<Record<string, ClaudeCodeSettingsKey>>
   /** Switch values: the value written when on and when off. */
   readonly switchValues?: { readonly on: string; readonly off: string }
-  /** A feature still settling: the row carries a Beta tag (owner, 2026-12-12). */
+  /** A feature still settling: the row carries a Beta tag. */
   readonly beta?: true
 }
 
@@ -55,6 +53,8 @@ export const SETTING_ROWS: readonly SettingRowSpec[] = [
     switchValues: { on: 'shown', off: 'hidden' } },
   { key: 'workingDock', control: 'switch', group: 'conversationView', title: 'workingDockSetting', description: null,
     switchValues: { on: 'shown', off: 'hidden' } },
+  { key: 'awaySummary', control: 'switch', group: 'conversationView', title: 'awaySummarySetting', description: null, beta: true,
+    switchValues: { on: 'on', off: 'off' } },
   { key: 'timelineProgress', control: 'segmented', group: 'conversationView', title: 'timelineProgressSetting', description: null, beta: true,
     optionLabels: { status: 'optionProgressStatus', fields: 'optionProgressFields', metadata: 'optionProgressMetadata', tool: 'optionProgressTool' } },
   { key: 'quotaAlert', control: 'segmented', group: 'quotaAlerts', title: 'quotaAlertSetting', description: null,

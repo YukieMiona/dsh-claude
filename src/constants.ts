@@ -75,6 +75,11 @@ export const CLAUDE_BACKGROUND_TASK_PATH = '/plugins/dsh-claude/background-task'
 export const CLAUDE_PERMISSION_MODE_PATH = '/plugins/dsh-claude/permission-mode'
 export const CLAUDE_SCHEDULED_SEND_PATH = '/plugins/dsh-claude/scheduled-send'
 export const CLAUDE_HISTORY_PATH = '/plugins/dsh-claude/history'
+/** Ask for a recap of a session the owner comes back to (away-summary-routes.ts). */
+export const CLAUDE_RECAP_PATH = '/plugins/dsh-claude/recap'
+/** How long a session must go unattended before a return earns a recap: the
+ *  Claude Code CLI's own 5 minutes. Shared by the page and the route. */
+export const AWAY_RECAP_MIN_MS = 300_000
 /** How many other checkouts a session's projection may list. One number for
  *  both sides: the Host once sent up to 12 while the page accepted 8 and threw
  *  the whole snapshot away over the ninth, leaving the session blank. */
@@ -106,6 +111,10 @@ export const PROSE_RECORD_TYPE = 'plugin:dsh-claude/prose'
 /** The plugin record written where a plugin-drawn call (Agent, Workflow, …)
  *  happened: its card anchors at this record's seq, in call order. */
 export const CALL_RECORD_TYPE = 'plugin:dsh-claude/call'
+/** The plugin record that carries one away recap ({ text, fromSeq, toSeq, at }).
+ *  Not a model message: DSH derives model history from surface messages only,
+ *  so neither Claude nor a title or Timeline request reads it. */
+export const RECAP_RECORD_TYPE = 'plugin:dsh-claude/recap'
 
 export type ClaudeRenderMode = 'plugin' | 'native'
 export const CLAUDE_RENDER_MODES = ['plugin', 'native'] as const
@@ -147,7 +156,7 @@ export const API_RETRY_TITLE = 'Claude API retry'
  *  'expanded' starts with the panel open; 'off' shows no line and no panel. */
 export type ClaudeLinkedRepositoriesMode = 'auto' | 'hidden' | 'expanded' | 'off'
 export const CLAUDE_LINKED_REPOSITORIES_MODES = ['auto', 'hidden', 'expanded', 'off'] as const
-/** Off by default: the owner turned it off, it did not work well (2026-12-10). */
+/** Off by default. */
 export const DEFAULT_CLAUDE_LINKED_REPOSITORIES_MODE: ClaudeLinkedRepositoriesMode = 'off'
 
 export function isClaudeLinkedRepositoriesMode(value: unknown): value is ClaudeLinkedRepositoriesMode {
