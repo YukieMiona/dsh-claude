@@ -762,7 +762,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     let last = ''
     let lastWrite = 0
     // kept: sessions whose running turn lives in a keeper, which a restart
-    // leaves running (restart-dsh-when-idle.sh does not wait for them).
+    // leaves running (a restart script can choose not to wait for them).
     const write = (running: number, stopped = false, kept: readonly string[] = []): void => {
       const key = `${running}:${stopped}:${kept.join(',')}`
       const now = Date.now()

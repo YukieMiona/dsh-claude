@@ -450,9 +450,8 @@ const AWAY_SUMMARY: SelectSettingDescriptor = {
 }
 
 /** How much of Claude's task list reaches the Timeline tree (timeline-sync.ts).
- *  "metadata" is the default, chosen by the 2026-12-10 experiment
- *  (docs/timeline-and-tool-cards-2026-12-10.md). Read on each sync; the
- *  system prompt line it adds is fixed when a Claude process starts. */
+ *  "metadata" is the default. Read on each sync; the system prompt line it
+ *  adds is fixed when a Claude process starts. */
 const TIMELINE_PROGRESS: SelectSettingDescriptor = {
   key: 'timelineProgress',
   kind: 'select',
