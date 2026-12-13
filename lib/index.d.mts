@@ -592,7 +592,7 @@ interface ClaudeSupervisorConfig {
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined;
   /** Start Claude through a keeper process outside the Host's service
-   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+   *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined;
 }
 type ClaudeTurnStreamEvent = {
