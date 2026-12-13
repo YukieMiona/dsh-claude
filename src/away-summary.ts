@@ -128,11 +128,13 @@ export function recapText(reply: string): string {
   return flat.slice(0, end).trim().slice(0, RECAP_MAX_CHARS)
 }
 
-/** The seq of the newest Claude output: an assistant message or a turn end. */
+/** The seq of the newest Claude output the recap can read: an assistant
+ *  message with text or a tool call. A bare turn end or an empty message
+ *  gives the recap turn nothing to report, so it does not count. */
 export function newestOutputSeq(events: readonly SessionEvent[]): number | undefined {
   let newest: number | undefined
   for (const event of loose(events)) {
-    if (event.type === 'assistant/message' || event.type === 'turn/end') newest = event.seq
+    if (assistantText(event) !== undefined) newest = event.seq
   }
   return newest
 }
