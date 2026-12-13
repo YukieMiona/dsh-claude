@@ -149,7 +149,7 @@ export interface ClaudeSupervisorConfig {
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
-  /** Start Claude through a keeper process outside the Host's service
+  /** Start Claude through a keeper process outside the Host's service.
    *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined
 }
