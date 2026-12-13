@@ -2944,6 +2944,10 @@ export class ClaudeSupervisor {
     const active = entry.active
     if (active === undefined) {
       if (message.kind === 'result') {
+        // Read before the deletes below: this result answers a prompt sent
+        // into this process (with no DSH turn open, one the kept turn owns).
+        const answeredSent = (message.userMessageUuid !== undefined && entry.sentPrompts.has(message.userMessageUuid))
+          || (message.answeredPromptUuids ?? []).some(uuid => entry.sentPrompts.has(uuid))
         for (const uuid of message.answeredPromptUuids ?? []) entry.sentPrompts.delete(uuid)
         if (message.userMessageUuid !== undefined) entry.sentPrompts.delete(message.userMessageUuid)
         else if (entry.scheduledTurnsOpen > 0) entry.scheduledTurnsOpen -= 1
@@ -2953,9 +2957,16 @@ export class ClaudeSupervisor {
         }
         // The turn a restart cut short ended unshown: the kept Claude no
         // longer goes on with it, so its auto-resume is sent, and a later
-        // death of this process does not decide that (F5).
+        // death of this process does not decide that (F5). It ended only on
+        // a result of the kept Claude session that names a prompt sent into
+        // it, with no send queued behind (a steered part still to come, as
+        // for an open turn below). A result naming no prompt (a scheduled
+        // turn or a task reaction the kept prompt queued behind) or of
+        // another Claude session does not end it.
         const keptMark = this.#keptMidTurn.get(entry.sessionId)
-        if (this.#keptMidTurn.has(entry.sessionId) && (keptMark === undefined || keptMark === this.#conversationOf(entry))) {
+        const conversation = this.#conversationOf(entry)
+        if (answeredSent && (message.queuedTurnCount ?? 0) === 0 && message.sessionId === conversation
+          && this.#keptMidTurn.has(entry.sessionId) && (keptMark === undefined || keptMark === conversation)) {
           this.#keptMidTurn.delete(entry.sessionId)
         }
       }

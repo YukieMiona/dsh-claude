@@ -975,7 +975,10 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent[0]).not.toContain('deploy X')
   })
 
-  it('F5: no DSH turn opens for the reattached turn and the kept turn ends unshown; the later auto-resume goes to the kept Claude', async () => {
+  /** No DSH turn opens for the reattached turn; the kept Claude then sends
+   *  `frame` (built from the kept prompt's uuid) unshown, and the Host's
+   *  auto-resume turn follows while the kept Claude lives. */
+  async function unshownFrameThenAutoResume(frame: (promptUuid: string) => SDKMessage) {
     const root = fixtureRoot()
     const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, false)
     const second = harness(root, false, { events: log.events, scheduledTurnAdoptionTimeoutMs: 500 })
@@ -983,8 +986,8 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     await until(() => second.followups.length === 1)
     await until(() => second.warnings.some(warning => warning.includes('no DSH turn opened')), 5_000)
     second.queries[0]!.push(init)
-    second.queries[0]!.push(result('done unshown', promptUuid))
-    // The pump has handled the result once a frame pushed after it is taken.
+    second.queries[0]!.push(frame(promptUuid))
+    // The pump has handled the frame once a frame pushed after it is taken.
     second.queries[0]!.push({ type: 'prompt_suggestion', suggestion: 'marker' } as unknown as SDKMessage)
     await until(() => !second.queries[0]!.queued(() => true))
     await sleep(100)
@@ -996,12 +999,29 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     const sent = everythingSent(second)
     if (second.queries[0]!.sent[0] !== undefined) second.queries[0].push(result('nothing left to do', second.queries[0]!.sent[0].uuid!))
     const output = JSON.stringify(await turn.catch(() => []))
+    return { sent, output, queries: second.queries.length }
+  }
+
+  it('F5: no DSH turn opens for the reattached turn and the kept turn ends unshown; the later auto-resume goes to the kept Claude', async () => {
+    const { sent, output, queries } = await unshownFrameThenAutoResume(uuid => result('done unshown', uuid))
     // Its work was never shown: the Claude that did it gets the auto-resume.
     expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
-    expect(second.queries).toHaveLength(1)
+    expect(queries).toBe(1)
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain(AUTO_TEXT)
     expect(sent[0]).not.toContain('deploy X')
+  })
+
+  // The kept turn has not ended: the kept Claude still goes on with it, and
+  // the auto-resume is not sent into it.
+  it.each([
+    ['a result that names no prompt (a task reaction the kept prompt queued behind)', (_uuid: string) => ({ type: 'result', subtype: 'success', session_id: 'claude-1', result: 'reaction', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }) as unknown as SDKMessage],
+    ['the kept prompt\'s result with a steered send still queued', (uuid: string) => ({ ...(result('first part', uuid) as object), queued_turn_count: 1 }) as unknown as SDKMessage],
+    ['a result of another Claude session', (uuid: string) => ({ ...(result('foreign', uuid) as object), session_id: 'claude-OTHER' }) as unknown as SDKMessage],
+  ] as const)('F5: no DSH turn opens for the reattached turn and the kept Claude sends %s; the auto-resume stays dropped', async (_frame, frame) => {
+    const { sent, output } = await unshownFrameThenAutoResume(frame)
+    expect(output).toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(sent).toEqual([])
   })
 
   it('L6: the Host starts its auto-resume turn before the adoption pass; no follow-up is queued, no turn closes empty, and the label never reaches Claude', async () => {
