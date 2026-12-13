@@ -4379,10 +4379,11 @@ describe('pending ids are not promoted before the CLI acknowledges them', () => 
     query.push(init())
     await vi.waitFor(() => { expect(runtime.canSteer('dsh-session-1')).toBe(true) })
     expect(runtime.deliverSteering('dsh-session-1', STEER.prompt, [STEER.id])).toBe('delivered')
-    expect((await input.next()).value?.message.content).toBe(STEER.prompt)
+    const steered = (await input.next()).value!
+    expect(steered.message.content).toBe(STEER.prompt)
     query.push(result('done'))
     await collect(first)
-    return { query, input }
+    return { query, input, steerUuid: steered.uuid! }
   }
 
   it('M1 (line 2221): a pending id promoted by a later turn is sent again after the process dies', async () => {
@@ -4485,6 +4486,33 @@ describe('pending ids are not promoted before the CLI acknowledges them', () => 
     resumed.push(init())
     resumed.push(result('ok'))
     await collect(third)
+    await runtime.dispose()
+  })
+
+  it('L2: a pending id the CLI starts during a refused effort switch is not sent again into the same Claude session', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const { query, steerUuid } = await idleWithPendingSteer(runtime, transport, owner)
+    let refuse!: (error: Error) => void
+    query.applyFlagSettings.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
+    const switched = runtime.runTurn({ agent: owner.agent, thinkingMode: 'high', inputs: inputs([STEER, NEXT]) })
+    await vi.waitFor(() => { expect(query.applyFlagSettings).toHaveBeenCalled() })
+    // While the switch waits, the CLI starts the turn of the steered message:
+    // its Claude session now holds it.
+    query.push({ type: 'command_lifecycle', command_uuid: steerUuid, state: 'started', session_id: 'claude-session-1' } as unknown as SDKMessage)
+    query.push({ type: 'prompt_suggestion', suggestion: 'marker' } as unknown as SDKMessage)
+    await vi.waitFor(() => { expect(query.queued(() => true)).toBe(false) })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    refuse(new Error('flag settings refused'))
+    const turn = await switched
+    expect(transport.queries).toHaveLength(2)
+    const rebuilt = transport.queries[1]!
+    expect(rebuilt.options.resume).toBe('claude-session-1')
+    expect((await reader(rebuilt).next()).value?.message.content).toBe('next')
+    rebuilt.push(init())
+    rebuilt.push(result('ok'))
+    await collect(turn)
     await runtime.dispose()
   })
 

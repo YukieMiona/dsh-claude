@@ -2006,17 +2006,18 @@ export class ClaudeSupervisor {
     // scheduled turn still waiting for a DSH turn is drawn here; this may be
     // the only DSH turn that can (S5).
     const drawOnly = fresh.length === 0 && (entry.adoption !== undefined || tookOverMidTurn)
-    if (fresh.length === 0 && !drawOnly && !(endsProcess && pendingOnly.length > 0)) {
+    const idle = entry
+    const closeAsSent = (): AsyncIterable<ClaudeTurnStreamEvent> => {
       this.#receive(conversation, notSent)
       // A taken-over keeper waits for its first turn to read its output:
       // let the pump go on, and let the idle reaper end it later (S11).
-      const idle = entry
       idle.releasePump?.()
       void idle.sdkInitialization.then(() => {
         if (idle.active === undefined && idle.state === 'idle' && this.#entries.get(sessionId) === idle) this.#armIdleTimer(idle)
       }, () => undefined)
       return this.#closedTurn(sessionId, ALREADY_SENT_TO_CLAUDE)
     }
+    if (fresh.length === 0 && !drawOnly && !(endsProcess && pendingOnly.length > 0)) return closeAsSent()
     try {
       const initialization = withAbort(entry.sdkInitialization, cancellationSignal)
       await (abortDuringAdmission ? withAbort(initialization, request.signal) : initialization)
@@ -2049,10 +2050,18 @@ export class ClaudeSupervisor {
       ? await this.#switchEffort(entry, mode, effort)
       : false
     if (!adopting && (model !== entry.model || (mode !== entry.thinkingMode && !switchedLive))) {
+      // The CLI can start the turn of a part only this process held while
+      // this turn waited (the effort switch, the initialization). Its Claude
+      // session then holds that part, and the new process resumes that
+      // session: the part is not sent again (L2).
+      const switchedFrom = this.#conversationOf(entry)
+      const heldBySession = switchedFrom === undefined ? undefined : this.#received.get(switchedFrom)
+      const carried = pendingOnly.filter(part => heldBySession?.has(part.id!) !== true)
+      if (fresh.length === 0 && carried.length === 0) return closeAsSent()
       this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'model or effort switch')
       // The new process gets what only the old one held, in turn order.
-      if (pendingOnly.length > 0) fresh.splice(0, fresh.length, ...parts.filter(part => fresh.includes(part) || pendingOnly.includes(part)))
+      if (carried.length > 0) fresh.splice(0, fresh.length, ...parts.filter(part => fresh.includes(part) || carried.includes(part)))
       if (createdForRequest === entry) createdForRequest = undefined
       await throwIfUnavailable()
       try {
