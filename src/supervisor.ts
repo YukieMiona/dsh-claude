@@ -81,6 +81,10 @@ import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.t
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import { ClaudeTaskBoard, carriedTodos, todosFromTodoWrite, type TodoItem } from './todo-bridge.ts'
 
+/** How long after a mid-turn takeover the Host's auto-resume of that turn
+ *  is taken as already answered. The Host sends it at start. */
+const KEEPER_RESUME_WINDOW_MS = 10 * 60_000
+
 /** How long a new Claude Code process may take to answer `initialize`.
  *  Start-up loads the user's settings, plugins and SessionStart hooks, and on
  *  a small or busy host that alone has measured 11–24 s; a model or effort
@@ -854,8 +858,10 @@ export class ClaudeSupervisor {
   readonly #admittedTurns = new Map<string, number>()
   /** Sessions whose Claude this Host took over mid-turn from a keeper. The
    *  Host's session-auto-resume resumes the same interrupted turn; its message
-   *  finds the work already going on. */
-  readonly #keeperResumed = new Set<string>()
+   *  finds the work already going on. The value is the takeover time: the
+   *  Host sends that message right after its start, so an old mark that no
+   *  auto-resume used must not swallow a later one. */
+  readonly #keeperResumed = new Map<string, number>()
   readonly #runtime: Pick<SubprocessRuntime, 'spawn' | 'resolveExecutable'>
   readonly #approval: Pick<ApprovalService, 'request'>
   readonly #userQuestions: Pick<UserQuestionService, 'ask'>
@@ -1223,7 +1229,7 @@ export class ClaudeSupervisor {
     this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
     this.#notifyCapacityChange()
     if (record.midTurn) {
-      this.#keeperResumed.add(sessionId)
+      this.#keeperResumed.set(sessionId, Date.now())
       // Not awaited: the follow-up turn needs this gate. The pump stays held
       // until that turn attaches, so the replay is drawn in it.
       void this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'reattached', ownedPromptUuids: record.promptUuids })
@@ -1592,8 +1598,10 @@ export class ClaudeSupervisor {
 
   /** Once per takeover: whether this session's Claude was taken over mid-turn
    *  from a keeper, so a Host auto-resume of that turn has nothing to send. */
-  consumeKeeperResume(sessionId: string): boolean {
-    return this.#keeperResumed.delete(sessionId)
+  consumeKeeperResume(sessionId: string, now = Date.now()): boolean {
+    const at = this.#keeperResumed.get(sessionId)
+    this.#keeperResumed.delete(sessionId)
+    return at !== undefined && now - at <= KEEPER_RESUME_WINDOW_MS
   }
 
   /** Native steps: the Host started the next step of `agent`'s running
@@ -1799,7 +1807,7 @@ export class ClaudeSupervisor {
       // or effort change; that change waits for the next turn, as it does
       // for a turn the adoption pass reattached.
       tookOverMidTurn = kept?.record.midTurn === true
-      if (tookOverMidTurn) this.#keeperResumed.add(sessionId)
+      if (tookOverMidTurn) this.#keeperResumed.set(sessionId, Date.now())
       try {
         entry = await this.#createEntry(
           request.agent,
@@ -2030,6 +2038,8 @@ export class ClaudeSupervisor {
       // as a progress segment and the prompt's own result ends this turn.
       // The follow-up asked for meanwhile has nothing left to draw: take it
       // back, or it opens a turn of its own later (2026-12-13).
+      // Its #issuedFollowups entry stays until #clearLoop: if the Host drew it
+      // anyway, the closed-turn path still has to know it.
       request.agent.inbox.remove(adoption.followupId as never)
     }
     entry.releasePump?.()

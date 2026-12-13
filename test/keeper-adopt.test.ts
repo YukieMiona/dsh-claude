@@ -290,7 +290,9 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     second.queries[0]!.push(result('the new answer', newUuid))
     const output = await events
     expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'the new answer' })
-    expect(second.supervisor.consumeKeeperResume('kept-session')).toBe(true)
+    // A mark that no auto-resume used within the window does not swallow a later one.
+    expect(second.supervisor.consumeKeeperResume('kept-session', Date.now() + 11 * 60_000)).toBe(false)
+    expect(second.supervisor.consumeKeeperResume('kept-session')).toBe(false)
     // The adoption pass that runs later finds nothing left to take.
     await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
     expect(second.queries).toHaveLength(1)
