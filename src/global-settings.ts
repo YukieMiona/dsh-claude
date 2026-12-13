@@ -395,8 +395,7 @@ const LINKED_REPOSITORIES: SelectSettingDescriptor = {
 }
 
 /** A shown/hidden switch for one piece of the plugin's own chat chrome,
- *  applied by the Client at once. Hidden is the default and is not stored:
- *  the owner hid all of these, and they did not work well (2026-12-10). */
+ *  applied by the Client at once. Hidden is the default and is not stored. */
 const ON_OFF = ['on', 'off'] as const
 
 export const DISPLAY_SWITCH_VALUES = ['shown', 'hidden'] as const
@@ -450,9 +449,8 @@ const AWAY_SUMMARY: SelectSettingDescriptor = {
 }
 
 /** How much of Claude's task list reaches the Timeline tree (timeline-sync.ts).
- *  "metadata" is the default, chosen by the 2026-12-10 experiment
- *  (docs/timeline-and-tool-cards-2026-12-10.md). Read on each sync; the
- *  system prompt line it adds is fixed when a Claude process starts. */
+ *  "metadata" is the default. Read on each sync; the system prompt line it
+ *  adds is fixed when a Claude process starts. */
 const TIMELINE_PROGRESS: SelectSettingDescriptor = {
   key: 'timelineProgress',
   kind: 'select',
@@ -617,7 +615,7 @@ function pickerEntries(document: JsonObject): JsonObject[] {
 }
 
 /** The models a picker or fallback row can name: the picker's own entries
- *  first (the owner's labels), then what the CLI lists that they do not. */
+ *  first (the user's labels), then what the CLI lists that they do not. */
 function modelChoices(context: OptionContext): GlobalSettingOption[] {
   const seen = new Set<string>()
   const choices: GlobalSettingOption[] = []

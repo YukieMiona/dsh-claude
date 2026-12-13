@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import {
@@ -10,9 +10,11 @@ import {
   MACOS_TOOL_PATHS,
   toolPathEnv,
   hostSpawnEnv,
-  HOST_GIT_CONFIG_GLOBAL,
+  hostGitConfigGlobal,
   type HostSpawnProbe,
 } from '../src/spawn.ts'
+
+const HOST_GIT_CONFIG_GLOBAL = '/srv/dsh/git-forge/gitconfig'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -60,7 +62,10 @@ describe('managed Claude process', () => {
 })
 
 describe('managed spawner', () => {
-  // The repo owner's root VPS: forge git config present, running as root.
+  beforeEach(() => { process.env.DSH_CLAUDE_GIT_CONFIG_GLOBAL = HOST_GIT_CONFIG_GLOBAL })
+  afterEach(() => { delete process.env.DSH_CLAUDE_GIT_CONFIG_GLOBAL })
+
+  // A root host where the forge git config exists.
   const rootHost: HostSpawnProbe = { exists: path => path === HOST_GIT_CONFIG_GLOBAL, uid: 0 }
   const userHost: HostSpawnProbe = { exists: () => false, uid: 501 }
 
@@ -166,6 +171,15 @@ describe('managed spawner', () => {
     const untouched = vi.fn(() => true)
     expect(hostSpawnEnv({ exists: untouched, uid: 1000 }, { GIT_CONFIG_GLOBAL: '/x' })).toEqual({})
     expect(untouched).not.toHaveBeenCalled()
+  })
+
+  it('sets no git config when DSH_CLAUDE_GIT_CONFIG_GLOBAL is unset or empty', () => {
+    delete process.env.DSH_CLAUDE_GIT_CONFIG_GLOBAL
+    const exists = vi.fn(() => true)
+    expect(hostSpawnEnv({ exists, uid: 1000 })).toEqual({})
+    expect(exists).not.toHaveBeenCalled()
+    expect(hostGitConfigGlobal({ DSH_CLAUDE_GIT_CONFIG_GLOBAL: '' })).toBeUndefined()
+    expect(hostGitConfigGlobal({ DSH_CLAUDE_GIT_CONFIG_GLOBAL: '/x' })).toBe('/x')
   })
 
   it('rejects an SDK request to spawn a different executable', () => {

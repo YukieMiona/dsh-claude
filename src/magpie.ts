@@ -61,9 +61,8 @@ function subscriptionModel(value: string): string | undefined {
   const upstream = value.slice(0, slash)
   const model = value.slice(slash + 1)
   if (upstream === SUBSCRIPTION_UPSTREAM) return model
-  // On 2026-12-03 these groups failed every turn: the `claude` member's
-  // process kept exiting, the `anthropic` member's key answered 400. Claude
-  // Code runs the same model on its own sign-in, so the group adds nothing.
+  // Group ids that resolve to a Claude model run on Claude Code's own sign-in
+  // instead; the group adds nothing.
   if (upstream === GROUP_UPSTREAM && model.startsWith('claude-')) return model
   return undefined
 }

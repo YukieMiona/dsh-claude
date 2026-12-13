@@ -15,7 +15,7 @@ async function keyFile(text: string): Promise<string> {
   return file
 }
 
-// Rows of `GET /v1/models` as magpie 0.1.5452 answered on 2026-12-03, trimmed.
+// Rows of `GET /v1/models` in the magpie gateway format, trimmed.
 const MODELS = {
   data: [
     { id: 'auto/claude-fable-5-2', context_window: 1_000_000, magpie_label: 'Claude Fable 5.2 · routing group', reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'] },
@@ -26,7 +26,7 @@ const MODELS = {
   ],
 }
 
-// The shape `GET /v1/magpie/quotas` answered on 2026-12-03 (magpie 0.1.5452).
+// The shape of `GET /v1/magpie/quotas` in the magpie gateway format.
 const QUOTAS = {
   object: 'list',
   data: [

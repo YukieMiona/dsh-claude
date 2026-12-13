@@ -2,12 +2,12 @@
  *
  *  DSH-native models keep the panel's task tree current with timeline_tasks.
  *  Claude Code keeps its list with TaskCreate and TaskUpdate; the tree only
- *  moved when Claude remembered to call the bridged tool, and it fell behind
- *  (owner, 2026-12-10). After each task call the supervisor reads Claude's
+ *  moved when Claude remembered to call the bridged tool, and it fell behind.
+ *  After each task call the supervisor reads Claude's
  *  task files and sends the difference here, so the tree follows the list.
  *
  *  Claude names a task's tree in metadata.tree (default CLAUDE_TODO_TREE_TITLE)
- *  and its parent task in metadata.parent (owner, 2026-12-11). Each Claude
+ *  and its parent task in metadata.parent. Each Claude
  *  task list (one per Claude session id) owns its trees: the tree description
  *  carries the list key, because a new list numbers its tasks from 1 again
  *  and would otherwise overwrite the tasks of the last one. */

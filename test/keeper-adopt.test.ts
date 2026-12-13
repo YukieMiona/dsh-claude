@@ -173,7 +173,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     first.queries[0]!.push(result('done', first.queries[0]!.sent[0]!.uuid!))
     await drain(await turn)
     // The keeper stays up while idle; a later turn of another agent in this
-    // session must not count as held by it (review of PR #5, 2026-12-13).
+    // session must not count as held by it.
     expect(first.supervisor.snapshots()[0]!.keptTurn).toBeUndefined()
     await first.supervisor.disposeSession('kept-session')
   })

@@ -61,7 +61,7 @@ const AGENT_TEAM_CSS = 'header:has(.dsh-claude-team-root) [data-team-action]{dis
 /** dsh-claude-style's details rail offers "Compact session", which runs the
  *  Host's own compaction; a Claude session refuses that (adapter.ts), and the
  *  compact card above the composer sends Claude's /compact instead. Hidden in
- *  Claude sessions only (owner, 2026-12-06). !important: the theme's rule
+ *  Claude sessions only. !important: the theme's rule
  *  has the same weight, and its sheet can land after this one. */
 const THEME_COMPACT_CSS = `body[${CLAUDE_SESSION_ATTRIBUTE}] .dsh-claude-panel-compact{display:none!important}`
 /** claude-style's own context card never fills in a Claude session (it reads
@@ -85,7 +85,7 @@ export const HOST_CHROME_CSS = `${SESSION_LOG_CSS}${PRESET_SEAT_CSS}${PERMISSION
  *  Chrome on Android by default shrinks only the visual viewport when the
  *  keyboard opens. The Host's page is 100dvh tall, so the browser scrolled
  *  the whole page up to show the composer, which then floated mid-screen
- *  with chat below it (owner's phone, 2026-12-10). With resizes-content the
+ *  with chat below it. With resizes-content the
  *  layout itself shrinks and the composer sits on the keyboard. */
 export function withKeyboardResize(content: string): string {
   if (/interactive-widget\s*=/i.test(content)) return content

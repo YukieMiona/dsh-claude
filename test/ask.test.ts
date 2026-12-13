@@ -87,10 +87,10 @@ describe('ask service', () => {
 
   it('starts a gateway model with the gateway environment', async () => {
     const spawn = vi.fn((_spec: SubprocessSpawnSpec) => streamingHandle([JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' })]))
-    const service = new AskService({ spawn }, '/bin/claude', async model => model.includes('/') ? { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' } : undefined)
+    const service = new AskService({ spawn }, '/bin/claude', async model => model.includes('/') ? { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080' } : undefined)
     await service.ask('/repo', { selection: 'x', question: 'why?' }, { model: 'codex/gpt-6-astra' }, () => {})
     await service.ask('/repo', { selection: 'x', question: 'why?' }, { model: 'opus' }, () => {})
-    expect(spawn.mock.calls.map(call => call[0].env)).toEqual([{ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' }, {}])
+    expect(spawn.mock.calls.map(call => call[0].env)).toEqual([{ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080' }, {}])
   })
 
   it('falls back to the final result and surfaces failures', async () => {
