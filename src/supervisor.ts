@@ -249,7 +249,7 @@ function liveEffortSettings(mode: ClaudeThinkingMode | undefined): ClaudeFlagSet
     case 'xhigh':
     case 'max':
       // ultracode false: one set at session start, or in the user's settings,
-      // would turn on again whenever the effort reaches xhigh.
+      // would otherwise stay on.
       return { effortLevel: mode, ultracode: false }
     default:
       return undefined
@@ -2436,12 +2436,14 @@ export class ClaudeSupervisor {
         : thinkingMode === 'off'
           ? { thinking: { type: 'disabled' } as const }
           : thinkingMode === 'ultracode'
-            ? {}
+            // The ultracode flag does not raise effort: alone it ran at the
+            // model default (medium, CLI 2.1.346, measured 2026-12-12).
+            ? { effort: 'xhigh' as const }
             : { effort: thinkingMode }),
       // Teammates run inside the CLI process: Desktop has no terminal to put
       // them in, and the team UI reads them off the task stream.
       // A chosen mode decides ultracode both ways: a user-level ultracode would
-      // otherwise turn on again whenever the session runs at xhigh.
+      // otherwise stay on at every effort.
       settings: { teammateMode: 'in-process', ...(thinkingMode === undefined ? {} : { ultracode: thinkingMode === 'ultracode' }) } satisfies ClaudeSettings,
     }
     entry.query = this.#queryFactory({ prompt: input, options })

@@ -30,7 +30,7 @@ export type FileEffortLevel = (typeof FILE_EFFORT_LEVELS)[number] | 'ultracode'
  *  undefined when absent or not a level the file takes. */
 export function claudeEffortLevel(file = join(homedir(), '.claude', 'settings.json')): FileEffortLevel | undefined {
   const settings = readSettings(file)
-  // Claude Code runs at xhigh with ultracode on, whatever effortLevel says.
+  // The row writes ultracode together with effortLevel xhigh; ultracode names the choice.
   if (settings.ultracode === true) return 'ultracode'
   const value = settings.effortLevel
   return FILE_EFFORT_LEVELS.includes(value as never) ? value as FileEffortLevel : undefined
