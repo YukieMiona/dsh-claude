@@ -4487,4 +4487,20 @@ describe('pending ids are not promoted before the CLI acknowledges them', () => 
     await collect(third)
     await runtime.dispose()
   })
+
+  it('M2: a model switch with only a pending id to send sends it in the new process', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    await idleWithPendingSteer(runtime, transport, owner)
+    const switched = await runtime.runTurn({ agent: owner.agent, model: 'other-model', inputs: inputs([STEER]) })
+    expect(transport.queries).toHaveLength(2)
+    const rebuilt = transport.queries[1]!
+    expect(rebuilt.options.resume).toBe('claude-session-1')
+    expect((await reader(rebuilt).next()).value?.message.content).toBe('watch fired')
+    rebuilt.push(init())
+    rebuilt.push(result('ok'))
+    await collect(switched)
+    await runtime.dispose()
+  })
 })
