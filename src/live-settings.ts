@@ -41,6 +41,11 @@ export function dshToolCardsOn(file = pluginSettingsFile()): boolean {
   return readSettings(file).dshToolCards !== 'off'
 }
 
+/** Whether a return to a session after 5 minutes away writes a recap (default on). */
+export function awaySummaryOn(file = pluginSettingsFile()): boolean {
+  return readSettings(file).awaySummary !== 'off'
+}
+
 /** How much of Claude's task list goes into the Timeline tree. */
 export function timelineProgressMode(file = pluginSettingsFile()): TimelineProgressMode {
   const value = readSettings(file).timelineProgress

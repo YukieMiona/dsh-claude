@@ -55,6 +55,8 @@ export const SETTING_ROWS: readonly SettingRowSpec[] = [
     switchValues: { on: 'shown', off: 'hidden' } },
   { key: 'workingDock', control: 'switch', group: 'conversationView', title: 'workingDockSetting', description: null,
     switchValues: { on: 'shown', off: 'hidden' } },
+  { key: 'awaySummary', control: 'switch', group: 'conversationView', title: 'awaySummarySetting', description: null, beta: true,
+    switchValues: { on: 'on', off: 'off' } },
   { key: 'timelineProgress', control: 'segmented', group: 'conversationView', title: 'timelineProgressSetting', description: null, beta: true,
     optionLabels: { status: 'optionProgressStatus', fields: 'optionProgressFields', metadata: 'optionProgressMetadata', tool: 'optionProgressTool' } },
   { key: 'quotaAlert', control: 'segmented', group: 'quotaAlerts', title: 'quotaAlertSetting', description: null,

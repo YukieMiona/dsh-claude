@@ -6,6 +6,7 @@ import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
 import { applyDisplaySwitches } from './display-switches.ts'
 import { setQuotaAlertSettings } from './quota-alert.ts'
+import { setAwayRecapSetting } from './away-recap.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
 import { pluginRead, pluginWrite } from './plugin-transport.ts'
@@ -342,6 +343,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
       applyDisplaySwitches(payload.settings)
       setQuotaAlertSettings(payload.settings)
+      setAwayRecapSetting(payload.settings)
     } catch (cause) {
       setGlobalSettingsError({ key, failure: requestFailure(cause) })
       // A refused text value goes back to the saved one.
