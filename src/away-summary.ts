@@ -10,8 +10,19 @@
  *  Route: the Claude subscription only, on the title tier. The OpenCode Go
  *  route would send a wider slice of session text to a third party, and that
  *  use is not approved (2026-12-12). `recapRoutes` is the one place to add a
- *  route later. */
-import { tmpdir } from 'node:os'
+ *  route later.
+ *
+ *  The turn loads no settings file. A user settings `env` block overrides the
+ *  endpoint and the `haiku` alias of the process environment, and on a host
+ *  whose Claude Code goes through a magpie gateway the alias named a routing
+ *  group that also serves OpenCode Go and the Anthropic API (2026-12-13). So
+ *  the route reads only the gateway address and its token from that file and
+ *  asks for magpie's subscription model id; with no gateway, the CLI uses its
+ *  own Claude sign-in. A gateway that does not know the id fails the recap,
+ *  and nothing is sent elsewhere. */
+import { readFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { query as claudeQuery, type Options as ClaudeOptions, type Query } from '@anthropic-ai/claude-agent-sdk'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { RECAP_RECORD_TYPE } from './constants.ts'
@@ -39,9 +50,42 @@ export interface RecapRoute {
   readonly env?: Record<string, string | undefined>
 }
 
+/** magpie's id for Haiku on the signed-in Claude Code subscription. Its
+ *  `auto/` group ids may pick another provider. */
+export const GATEWAY_RECAP_MODEL = 'claude/claude-haiku-5-5'
+
+/** Variables that pick the endpoint, credentials or model of a Claude Code
+ *  turn. The recap sets its own and drops the rest. */
+const ROUTE_VARIABLE = /^(?:ANTHROPIC_|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK$)/u
+
+function userSettingsEnv(file: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    const env = parsed !== null && typeof parsed === 'object' ? (parsed as { env?: unknown }).env : undefined
+    return env !== null && typeof env === 'object' && !Array.isArray(env) ? env as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
 /** The routes tried in order. Only the Claude subscription today. */
-export function recapRoutes(): RecapRoute[] {
-  return [{ model: AWAY_RECAP_MODEL }]
+export function recapRoutes(
+  settingsFile = join(homedir(), '.claude', 'settings.json'),
+  base: NodeJS.ProcessEnv = process.env,
+): RecapRoute[] {
+  const env: Record<string, string | undefined> = { OPENVIKING_MEMORY_ENABLED: '0' }
+  for (const [name, value] of Object.entries(base)) {
+    if (!ROUTE_VARIABLE.test(name)) env[name] = value
+  }
+  const settings = userSettingsEnv(settingsFile)
+  const gateway = settings.ANTHROPIC_BASE_URL
+  if (typeof gateway !== 'string' || gateway.length === 0) return [{ model: AWAY_RECAP_MODEL, env }]
+  env.ANTHROPIC_BASE_URL = gateway
+  for (const name of ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const) {
+    const value = settings[name]
+    if (typeof value === 'string') env[name] = value
+  }
+  return [{ model: GATEWAY_RECAP_MODEL, env }]
 }
 
 interface LooseEvent {
@@ -105,7 +149,12 @@ export function awaySummaryContext(events: readonly SessionEvent[], sinceSeq: nu
   let size = 0
   for (let at = texts.length - 1; at >= 0; at -= 1) {
     const text = texts[at]!
-    if (size + text.length > AWAY_CONTEXT_MAX_CHARS) break
+    if (size + text.length > AWAY_CONTEXT_MAX_CHARS) {
+      // The newest message alone is over the budget: keep its end, where a
+      // report states its result, rather than an empty record.
+      if (kept.length === 0) kept.unshift(`[start cut]\n${text.slice(text.length - AWAY_CONTEXT_MAX_CHARS)}`)
+      break
+    }
     kept.unshift(text)
     size += text.length + 2
   }
@@ -191,7 +240,8 @@ export async function summarizeAway(
           prompt,
           options: {
             // Outside any project, with its own system prompt and no tools:
-            // project hooks and CLAUDE.md rules have no place in a recap.
+            // hooks, plugins and CLAUDE.md rules, user or project, have no
+            // place in a recap.
             cwd: tmpdir(),
             abortController: attempt.controller,
             model: route.model,
@@ -199,8 +249,8 @@ export async function summarizeAway(
             tools: [],
             allowedTools: [],
             persistSession: false,
-            // User settings load for the same authentication as conversation turns.
-            settingSources: ['user', 'project', 'local'],
+            // No settings file: its env block would pick the route (see the top).
+            settingSources: [],
             maxTurns: 1,
             // The session text is already in the session log: a memory capture would store it twice.
             env: route.env ?? { ...process.env, OPENVIKING_MEMORY_ENABLED: '0' },

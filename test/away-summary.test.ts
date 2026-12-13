@@ -1,4 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Options as ClaudeOptions, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -6,6 +8,7 @@ import { RECAP_RECORD_TYPE } from '../src/constants.ts'
 import {
   AWAY_CONTEXT_MAX_CHARS,
   AWAY_RECAP_MODEL,
+  GATEWAY_RECAP_MODEL,
   RECAP_MAX_CHARS,
   awaySummaryContext,
   awaySummaryPrompt,
@@ -76,6 +79,15 @@ describe('awaySummaryContext', () => {
     expect(context).toContain('step 19 ')
     expect(context).not.toContain('step 0 ')
   })
+
+  it('keeps the end of a newest message that is over the budget on its own', () => {
+    seq = 0
+    const events = [human('go'), reply({ type: 'text', text: `${'x'.repeat(AWAY_CONTEXT_MAX_CHARS)} RESULT: 3 tests fail` })]
+    const context = awaySummaryContext(events, 1)
+    expect(context).toContain('RESULT: 3 tests fail')
+    expect(context).toContain('[start cut]')
+    expect(context.length).toBeLessThanOrEqual(AWAY_CONTEXT_MAX_CHARS + 100)
+  })
 })
 
 describe('recapText', () => {
@@ -107,7 +119,7 @@ describe('summarizeAway', () => {
     const text = await summarizeAway('/bin/claude', { context: '<user>\nhi\n</user>' }, params => {
       calls.push(params)
       return fakeQuery(success('  测试通过。\n等你审阅。  '))
-    })
+    }, recapRoutes('/nonexistent/settings.json', { PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'http://elsewhere' }))
     expect(text).toBe('测试通过。 等你审阅。')
     expect(calls).toHaveLength(1)
     const options = calls[0]!.options
@@ -119,14 +131,29 @@ describe('summarizeAway', () => {
     expect(options.persistSession).toBe(false)
     expect(options.maxTurns).toBe(1)
     expect(options.env?.OPENVIKING_MEMORY_ENABLED).toBe('0')
-    expect(options.env?.ANTHROPIC_BASE_URL).toBe(process.env.ANTHROPIC_BASE_URL)
+    expect(options.env?.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(options.env?.PATH).toBe('/usr/bin')
+    expect(options.settingSources).toEqual([])
     expect(options.pathToClaudeCodeExecutable).toBe('/bin/claude')
     expect(calls[0]!.prompt).toBe(awaySummaryPrompt('<user>\nhi\n</user>'))
     expect(calls[0]!.prompt).toContain('in the language the user writes in')
   })
 
-  it('offers only the Claude route', () => {
-    expect(recapRoutes()).toEqual([{ model: 'haiku' }])
+  it('offers only the Claude route, which no settings env block can move', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-claude-recap-route-'))
+    try {
+      const file = join(root, 'settings.json')
+      // No gateway: the CLI's own Claude sign-in, with no inherited route variable.
+      expect(recapRoutes(file, { PATH: '/bin', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-haiku-5-5', CLAUDE_CODE_USE_BEDROCK: '1' }))
+        .toEqual([{ model: 'haiku', env: { OPENVIKING_MEMORY_ENABLED: '0', PATH: '/bin' } }])
+      // A magpie gateway: its address and token, and the subscription id, never the alias.
+      await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-haiku-5-5[1m]', ANTHROPIC_SMALL_FAST_MODEL: 'auto/x' } }))
+      expect(recapRoutes(file, { PATH: '/bin', ANTHROPIC_BASE_URL: 'http://other' }))
+        .toEqual([{ model: GATEWAY_RECAP_MODEL, env: { OPENVIKING_MEMORY_ENABLED: '0', PATH: '/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 't' } }])
+      expect(GATEWAY_RECAP_MODEL).toBe('claude/claude-haiku-5-5')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('rejects an empty reply and an aborted signal', async () => {
