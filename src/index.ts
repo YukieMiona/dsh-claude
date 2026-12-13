@@ -274,9 +274,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     gateway === undefined ? undefined : readMagpieQuotas(gateway.url, fetchedAt)
   /** The reasoning levels of each gateway model, from its last model list. */
   const gatewayLevels = new Map<string, readonly string[]>()
-  // A Claude model gets no gateway env of its own. When Claude Code's user
-  // settings route every request through magpie (the owner's choice since
-  // 2026-12-04), the CLI follows them, so magpie sees these turns as well.
+  // A Claude model gets no gateway env of its own. If Claude Code's user
+  // settings route requests through a gateway, the CLI follows them.
   const gatewayEnv = async (model: string): Promise<Record<string, string> | undefined> =>
     gateway === undefined || !isGatewayModel(model) ? undefined : gatewayProcessEnv(gateway, model, gatewayLevels.get(model) ?? [])
   // Whether this Host loads Claude's tools as its own tool rows. Probed once
@@ -722,7 +721,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return () => { clearTimeout(timer) }
   }, 'dsh-claude: restore /loop schedules')
   // After a restart, take back the Claude processes the last run left in
-  // keepers (keeper plan, step 3), once the Host has loaded its sessions.
+  // keepers, once the Host has loaded its sessions.
   if (keeperOn) {
     const pruneKeepers = (): void => {
       try {
