@@ -20,6 +20,7 @@ import {
   summarizeAway,
 } from '../src/away-summary.ts'
 import { SESSION_TITLE_MODEL } from '../src/session-title.ts'
+import { SCHEDULED_TURN_ALREADY_SHOWN } from '../src/supervisor.ts'
 
 type QueryParams = { prompt: string; options: ClaudeOptions }
 
@@ -105,6 +106,7 @@ describe('log reads', () => {
     const events = [human('go'), reply({ type: 'text', text: 'a' }), recap(2), turnEnd(), human('again')]
     expect(newestOutputSeq(events)).toBe(2)
     expect(newestOutputSeq([...events, reply()])).toBe(2)
+    expect(newestOutputSeq([...events, reply({ type: 'text', text: SCHEDULED_TURN_ALREADY_SHOWN })])).toBe(2)
     expect(lastRecapToSeq(events)).toBe(2)
     expect(lastRecapToSeq(events.slice(0, 2))).toBeUndefined()
     expect(newestOutputSeq(events.slice(0, 1))).toBeUndefined()

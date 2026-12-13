@@ -28,6 +28,10 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { RECAP_RECORD_TYPE } from './constants.ts'
 import { attemptController } from './go-route.ts'
 import { SESSION_TITLE_MODEL } from './session-title.ts'
+import { SCHEDULED_TURN_ALREADY_SHOWN } from './supervisor.ts'
+
+/** Lines the plugin writes in place of an answer; they report no work. */
+const PLACEHOLDER_ANSWERS: ReadonlySet<string> = new Set([SCHEDULED_TURN_ALREADY_SHOWN])
 
 /** The title tier: cheap, and it writes in the language it reads. */
 export const AWAY_RECAP_MODEL = SESSION_TITLE_MODEL
@@ -120,7 +124,7 @@ function assistantText(event: LooseEvent): string | undefined {
   if (event.type !== 'assistant/message') return undefined
   const message = (event.data as { message?: { content?: unknown } }).message
   const parts = blocks(message?.content).flatMap(block => {
-    if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) return [block.text]
+    if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0 && !PLACEHOLDER_ANSWERS.has(block.text.trim())) return [block.text]
     if (block.type === 'tool-call' && typeof block.name === 'string') return [`[tool call ${block.name}]`]
     return []
   })
