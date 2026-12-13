@@ -161,7 +161,7 @@ describe('treePatches with units Claude wrote itself (tool mode)', () => {
 })
 
 describe('trees and parents from task metadata', () => {
-  const KEY_SESSION = 'a37b3b14-9b44-4acf-894f-76cddafffa6b'
+  const KEY_SESSION = '5e55a0c1-0000-4000-8000-000000000001'
   const ok = (calls: [string, Record<string, unknown>][], started = 'tree-new') => async (name: string, args: Record<string, unknown>) => {
     calls.push([name, args])
     return { isError: false, text: name === 'timeline_tree' ? JSON.stringify({ activeTree: `${started}-${calls.length}` }) : '{}' }
@@ -173,12 +173,12 @@ describe('trees and parents from task metadata', () => {
       { id: '1', subject: 'A', status: 'pending', tree: 'Settings tabs' },
       { id: '2', subject: 'B', status: 'pending' },
     ], 'metadata', KEY_SESSION)
-    expect(listKey(KEY_SESSION)).toBe('a37b3b14')
+    expect(listKey(KEY_SESSION)).toBe('5e55a0c1')
     expect(calls.map(([name, args]) => [name, args.title ?? args.tree])).toEqual([
       ['timeline_tree', 'Settings tabs'], ['timeline_tasks', 'tree-new-1'],
       ['timeline_tree', CLAUDE_TODO_TREE_TITLE], ['timeline_tasks', 'tree-new-3'],
     ])
-    expect(calls[0]![1].description).toBe(treeDescription('a37b3b14'))
+    expect(calls[0]![1].description).toBe(treeDescription('5e55a0c1'))
   })
 
   it('keeps status mode in the one default tree', async () => {
