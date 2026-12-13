@@ -389,7 +389,7 @@ describe('Claude Code /loop under the supervisor', () => {
   it('remembers the DSH messages a turn sent and the follow-ups it handled, so neither goes to Claude again', async () => {
     const h = harness()
     const scheduledFor = Date.now() + 120_000
-    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: '/loop check CI', messageIds: ['m-1'], model: 'default' })
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: '/loop check CI', messageId: 'm-1', model: 'default' })
     const query = h.queries[0]!
     query.push(init())
     for (const message of scheduleWakeup('tool-wake-1', scheduledFor)) query.push(message)

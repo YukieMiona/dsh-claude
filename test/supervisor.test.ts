@@ -42,6 +42,7 @@ import {
   type ClaudeQueryFactory,
   type ClaudeTurnStreamEvent,
 } from '../src/supervisor.ts'
+import { ALREADY_SENT_TO_CLAUDE } from '../src/turn-labels.ts'
 
 class FakeQuery extends AsyncQueue<SDKMessage> {
   readonly interrupt = vi.fn(async () => undefined)
@@ -2711,6 +2712,32 @@ describe('Claude supervisor', () => {
     await expect(collect(output)).rejects.toMatchObject({ name: 'AbortError' })
     expect(query.interrupt).toHaveBeenCalledOnce()
     await vi.waitFor(() => expect(runtime.snapshots()).toHaveLength(0))
+    await runtime.dispose()
+  })
+
+  it('sends only the inputs Claude does not have yet, and closes a turn whose inputs it has', async () => {
+    // Round 3 (2026-12-13): the supervisor, not the adapter, decides after admission.
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const inputs = (parts: Array<{ id: string; prompt: string }>) => ({
+      parts,
+      compose: (fresh: readonly { prompt: unknown }[]) => fresh.map(part => String(part.prompt)).join('\n\n'),
+    })
+    const first = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'm-1', prompt: 'old' }]) })
+    const query = transport.queries[0]!
+    query.push(init())
+    const input = query.input[Symbol.asyncIterator]()
+    expect((await input.next()).value?.message.content).toBe('old')
+    query.push(result('done'))
+    await collect(first)
+    const second = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'm-1', prompt: 'old' }, { id: 'm-2', prompt: 'new' }]) })
+    expect((await input.next()).value?.message.content).toBe('new')
+    query.push(result('ok'))
+    await collect(second)
+    const third = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'm-2', prompt: 'new' }]) })
+    expect(await collect(third)).toEqual([{ type: 'complete', text: ALREADY_SENT_TO_CLAUDE, visible: true }])
+    expect(transport.queries).toHaveLength(1)
     await runtime.dispose()
   })
 

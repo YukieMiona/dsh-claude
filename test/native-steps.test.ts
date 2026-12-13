@@ -253,14 +253,17 @@ describe('native steps: adapter', () => {
     expect(steered).toEqual(['new one'])
   })
 
-  it('does not send a steered message again when the next turn starts', async () => {
+  it('hands a steered message to the next turn with its id, so the supervisor does not send it again', async () => {
     // The turn ended just after the steer: the message sits after its last answer.
     const { adapter, queue, turns } = harness(true, 'unavailable', ['m-read'])
     queue.push({ type: 'complete', text: 'ok' })
     queue.close()
     const read = { ...user('read already'), id: 'm-read' }
     await collect(adapter.stream(request([user('look'), assistantCalls('t9'), toolResult('t9'), read, user('fresh question')] as never)))
-    expect((turns[0] as { prompt?: unknown }).prompt).toBe('fresh question')
+    // The supervisor drops the read one after admission (it has the id).
+    const { inputs } = turns[0] as { inputs: { parts: Array<{ id?: string; prompt: unknown }> } }
+    expect(inputs.parts.map(part => part.prompt)).toEqual(['read already', 'fresh question'])
+    expect(inputs.parts[0]!.id).toBe('m-read')
   })
 
   it('goes on with a running turn that refuses a steer, and keeps the message for the next turn', async () => {

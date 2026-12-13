@@ -6,7 +6,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Options, Query, SDKMessage, SDKUserMessage, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { AsyncQueue } from '../src/async-queue.ts'
+import { ClaudeCodeAdapter } from '../src/adapter.ts'
+import { CLAUDE_CODE_PRESET_ID } from '../src/constants.ts'
+import type { ReviewComment } from '../src/review-comments.ts'
 import { readKeeperInfo } from '../src/keeper-client.ts'
 import { detachedKeepers, KeeperClaudeProcess } from '../src/keeper-spawn.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
@@ -72,13 +76,14 @@ afterEach(async () => {
   }
 })
 
-function harness(root: string, hostStopping = false, status: 'idle' | 'running' = 'idle') {
+function harness(root: string, hostStopping = false, status: 'idle' | 'running' = 'idle', hooks: { onQuery?: (query: FakeQuery) => void } = {}) {
   const script = join(root, 'fake-claude.cjs')
   writeFileSync(script, FAKE_CLAUDE)
   const queries: FakeQuery[] = []
   const create: ClaudeQueryFactory = ({ prompt, options }) => {
     const fake = new FakeQuery(prompt as AsyncIterable<SDKUserMessage>, options, script)
     queries.push(fake)
+    hooks.onQuery?.(fake)
     return fake as unknown as Query
   }
   const followups: Array<{ id: string; text: string }> = []
@@ -136,6 +141,12 @@ const init = { type: 'system', subtype: 'init', session_id: 'claude-1', claude_c
 const result = (text: string, promptUuid: string) => ({
   type: 'result', subtype: 'success', session_id: 'claude-1', result: text, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, user_message_uuid: promptUuid,
 }) as unknown as SDKMessage
+
+/** The Host's auto-resume as the adapter hands it over. */
+const autoResumeInputs = {
+  parts: [{ id: 'resume-1', autoResume: true as const, prompt: 'Continue from where you left off.' }],
+  compose: (parts: readonly { prompt: SDKUserMessage['message']['content'] }[]) => parts[0]!.prompt,
+}
 
 async function drain(stream: AsyncIterable<ClaudeTurnStreamEvent>): Promise<ClaudeTurnStreamEvent[]> {
   const events: ClaudeTurnStreamEvent[] = []
@@ -320,7 +331,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
     await new Promise(resolve => setTimeout(resolve, 100))
     expect(second.followups).toEqual([])
-    const resumed = second.supervisor.runTurn({ agent: second.agent, prompt: 'Continue from where you left off.', messageId: 'resume-1', messageIds: ['resume-1'], resumeOnly: true, model: 'default' })
+    const resumed = second.supervisor.runTurn({ agent: second.agent, inputs: autoResumeInputs, messageId: 'resume-1', model: 'default' })
     const events = drain(await resumed)
     second.queries[0]!.push(init)
     second.queries[0]!.push(result('done after the restart', promptUuid))
@@ -348,7 +359,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     second.queries[0]!.push(init)
     second.queries[0]!.push(result('done after the restart', promptUuid))
     await shown
-    const resumed = await drain(await second.supervisor.runTurn({ agent: second.agent, prompt: 'Continue from where you left off.', messageId: 'resume-1', resumeOnly: true, model: 'default' }))
+    const resumed = await drain(await second.supervisor.runTurn({ agent: second.agent, inputs: autoResumeInputs, messageId: 'resume-1', model: 'default' }))
     expect(resumed).toEqual([{ type: 'complete', text: ALREADY_SENT_TO_CLAUDE, visible: true }])
     expect(second.queries[0]!.sent).toEqual([])
   })
@@ -365,7 +376,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     await drain(await turn).catch(() => undefined)
 
     const second = harness(root)
-    const resumed = second.supervisor.runTurn({ agent: second.agent, prompt: 'Continue from where you left off.', messageId: 'resume-1', resumeOnly: true, model: 'default' })
+    const resumed = second.supervisor.runTurn({ agent: second.agent, inputs: autoResumeInputs, messageId: 'resume-1', model: 'default' })
     await until(() => second.queries.length === 1)
     const events = drain(await resumed)
     second.queries[0]!.push(init)
@@ -378,7 +389,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
   it('sends the auto-resume when no kept Claude goes on with the turn', async () => {
     const root = fixtureRoot()
     const second = harness(root)
-    const resumed = second.supervisor.runTurn({ agent: second.agent, prompt: 'Continue from where you left off.', messageId: 'resume-1', resumeOnly: true, model: 'default' })
+    const resumed = second.supervisor.runTurn({ agent: second.agent, inputs: autoResumeInputs, messageId: 'resume-1', model: 'default' })
     await until(() => second.queries.length === 1)
     second.queries[0]!.push(init)
     await until(() => second.queries[0]!.sent.length === 1)
@@ -394,7 +405,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     // it into the kept Claude a second time.
     const root = fixtureRoot()
     const first = harness(root)
-    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'deploy X', messageId: 'deploy-x', messageIds: ['deploy-x'], model: 'default' })
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'deploy X', messageId: 'deploy-x', model: 'default' })
     await until(() => first.queries.length === 1)
     first.queries[0]!.push(init)
     await until(() => first.queries[0]!.sent.length === 1)
@@ -417,7 +428,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
   it('adopts a record an older plugin wrote without message ids', async () => {
     const root = fixtureRoot()
     const first = harness(root)
-    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', messageIds: ['m-1'], model: 'default' })
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', messageId: 'm-1', model: 'default' })
     await until(() => first.queries.length === 1)
     first.queries[0]!.push(init)
     await until(() => first.queries[0]!.sent.length === 1)
@@ -620,5 +631,207 @@ describe('keeper adoption pass order', () => {
     await pass
     expect(calls.filter(id => id === 'busy-session')).toHaveLength(2)
     await supervisor.dispose()
+  })
+})
+
+// What the kept Claude receives when the turns come through the real adapter
+// (2026-12-13, round 3). The adapter used to decide what was unread before the
+// supervisor had taken the session over, so restored ids were not visible yet.
+describe('inputs the kept Claude receives through the adapter after a restart', { timeout: 20_000 }, () => {
+  const msg = (id: string, text: string, kind = 'user') => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind } })
+  const reply = (id: string, text: string) => ({ id, role: 'assistant', content: [{ type: 'text', text }] })
+  const Q = msg('q-1', 'q')
+  const A = reply('a-1', 'a')
+  const DEPLOY = msg('deploy-x', 'deploy X')
+  const AUTO = msg('resume-1', 'Continue from where you left off.', 'session-auto-resume')
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+  function adapterFor(h: ReturnType<typeof harness>, comments: ReviewComment[] = []): ClaudeCodeAdapter {
+    return new ClaudeCodeAdapter(
+      h.supervisor,
+      { currentInitiator: () => h.agent, get: () => h.agent } as never,
+      { imageLimits: { maxImageBytes: 10, maxImagesPerMessage: 2, maxMessageImageBytes: 16, maxImagePixels: 1_000_000, mediaTypes: ['image/png'] }, readImage: async () => { throw new Error('no images') }, fileHostPath: () => '/dev/null' } as never,
+      () => CLAUDE_CODE_PRESET_ID,
+      () => comments.splice(0),
+      async () => 'plugin',
+      undefined,
+      undefined,
+      undefined,
+      () => false,
+    )
+  }
+
+  function request(messages: unknown[], signal?: AbortSignal): GenerateOptions {
+    return { provider: 'claude', model: 'default', messages: messages as GenerateOptions['messages'], sessionId: 'kept-session' as never, ...(signal === undefined ? {} : { signal }) }
+  }
+
+  /** Starts the stream at once: the adapter's synchronous part runs in this call. */
+  async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of stream) chunks.push(chunk)
+    return chunks
+  }
+
+  const textOf = (message: SDKUserMessage): string => {
+    const content = message.message.content
+    return typeof content === 'string' ? content : content.map(block => (block.type === 'text' ? block.text : '')).join('\n')
+  }
+
+  /** The first Host sends 'deploy X' through the adapter and leaves Claude
+   *  working on it in a keeper. Returns the prompt's CLI uuid. */
+  async function keptDeployX(root: string, withoutIds = false): Promise<string> {
+    const first = harness(root)
+    const turn = collect(adapterFor(first).stream(request([Q, A, DEPLOY])))
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    expect(textOf(first.queries[0]!.sent[0]!)).toContain('deploy X')
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    await first.supervisor.dispose()
+    await turn.catch(() => undefined)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    expect(kept!.record.messageIds).toEqual(['deploy-x'])
+    if (withoutIds) {
+      // A record the plugin before 2026-12-13 wrote.
+      const { messageIds: _ids, ...old } = kept!.record
+      writeFileSync(join(kept!.dir, 'adopt.json'), JSON.stringify(old))
+    }
+    return promptUuid
+  }
+
+  it.each([
+    ['the auto-resume request reaches the supervisor before the adoption pass', 'before'],
+    ['the adoption pass has started but has not registered its entry', 'during'],
+    ['the adoption pass is done (control)', 'after'],
+  ] as const)('does not send a prompt the kept Claude already has again: %s', async (_name, order) => {
+    const root = fixtureRoot()
+    const promptUuid = await keptDeployX(root)
+    let chunks: Promise<StreamChunk[]> | undefined
+    let adapter: ClaudeCodeAdapter | undefined
+    const second = harness(root, false, 'running', {
+      onQuery: () => {
+        // Inside the adoption's process start: its entry is not registered yet.
+        if (order === 'during' && chunks === undefined) chunks = collect(adapter!.stream(request([Q, A, DEPLOY, AUTO])))
+      },
+    })
+    adapter = adapterFor(second)
+    if (order === 'before') chunks = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+    if (order !== 'before') await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    if (order === 'after') chunks = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+    await until(() => second.queries.length === 1)
+    second.queries[0]!.push(init)
+    await sleep(300)
+    expect(second.queries[0]!.sent.map(textOf)).toEqual([])
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    const output = JSON.stringify(await chunks!)
+    expect(output).toContain('done after the restart')
+    expect(second.queries[0]!.sent).toEqual([])
+  })
+
+  it('treats what came before the auto-resume as sent, for a record an older plugin wrote without ids', async () => {
+    const root = fixtureRoot()
+    const promptUuid = await keptDeployX(root, true)
+    const second = harness(root, false, 'running')
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const chunks = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    second.queries[0]!.push(init)
+    await sleep(300)
+    expect(second.queries[0]!.sent.map(textOf)).toEqual([])
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    expect(JSON.stringify(await chunks)).toContain('done after the restart')
+  })
+
+  it('still sends a message typed after the auto-resume, for a record without ids', async () => {
+    const root = fixtureRoot()
+    const promptUuid = await keptDeployX(root, true)
+    const second = harness(root, false, 'running')
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const chunks = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO, msg('y-1', 'and also Y')])))
+    second.queries[0]!.push(init)
+    await until(() => second.queries[0]!.sent.length === 1)
+    await sleep(200)
+    const sent = second.queries[0]!.sent.map(textOf)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('and also Y')
+    expect(sent[0]).not.toContain('deploy X')
+    // The kept Claude goes on with the interrupted turn: the notice is noise.
+    expect(sent[0]).not.toContain('Continue from where you left off.')
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    second.queries[0]!.push(result('Y done', second.queries[0]!.sent[0]!.uuid!))
+    expect(JSON.stringify(await chunks)).toContain('Y done')
+  })
+
+  it('keeps a queued review comment through a turn that only draws the kept Claude, for the next real prompt', async () => {
+    const root = fixtureRoot()
+    const promptUuid = await keptDeployX(root)
+    const second = harness(root, false, 'running')
+    const comments: ReviewComment[] = [{ id: 'c-1', path: 'src/x.ts', line: 3, side: 'new', text: 'rename this variable' }]
+    const adapter = adapterFor(second, comments)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const drawn = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+    second.queries[0]!.push(init)
+    await sleep(200)
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    expect(JSON.stringify(await drawn)).toContain('done after the restart')
+    expect(second.queries[0]!.sent).toEqual([])
+
+    const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, reply('a-2', 'done after the restart'), msg('n-1', 'next')])))
+    await until(() => second.queries[0]!.sent.length === 1)
+    const sent = textOf(second.queries[0]!.sent[0]!)
+    expect(sent).toContain('next')
+    expect(sent).toContain('rename this variable')
+    second.queries[0]!.push(result('ok', second.queries[0]!.sent[0]!.uuid!))
+    await next
+  })
+
+  it.each([
+    ['a background task keeps the process', true],
+    ['the interrupt ends the process', false],
+  ] as const)('sends neither the auto-resume nor deploy X again after Stop: %s', async (_name, background) => {
+    const root = fixtureRoot()
+    await keptDeployX(root)
+    const second = harness(root, false, 'running')
+    const adapter = adapterFor(second)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const stop = new AbortController()
+    const drawn = collect(adapter.stream(request([Q, A, DEPLOY, AUTO], stop.signal)))
+    second.queries[0]!.push(init)
+    if (background) second.queries[0]!.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'sleep 600', task_type: 'local_bash', session_id: 'claude-1' } as unknown as SDKMessage)
+    await sleep(300)
+    expect(second.queries[0]!.sent).toEqual([])
+    stop.abort()
+    await drawn.catch(() => undefined)
+    // Let the interrupt finish: without a background task it disposes the entry.
+    await sleep(300)
+
+    const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, msg('n-1', 'and Y')])))
+    const expected = background ? 1 : 2
+    await until(() => second.queries.length === expected)
+    const query = second.queries[expected - 1]!
+    if (!background) query.push(init)
+    await until(() => query.sent.length === 1)
+    await sleep(200)
+    const sent = query.sent.map(textOf)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('and Y')
+    expect(sent[0]).not.toContain('deploy X')
+    expect(sent[0]).not.toContain('Continue from where you left off.')
+    query.push(result('Y done', query.sent[0]!.uuid!))
+    await next.catch(() => undefined)
+  })
+
+  it('draws a pending reattached turn in a turn with no new input', async () => {
+    const root = fixtureRoot()
+    const promptUuid = await keptDeployX(root)
+    const second = harness(root, false, 'running')
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const chunks = collect(adapterFor(second).stream(request([Q, A, DEPLOY])))
+    second.queries[0]!.push(init)
+    await sleep(200)
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    const output = JSON.stringify(await chunks)
+    expect(output).toContain('done after the restart')
+    expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(second.queries[0]!.sent).toEqual([])
   })
 })

@@ -16,7 +16,7 @@ import type { Agent, AgentRegistry } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
-import type { ClaudeSupervisor, ClaudeThinkingMode, ClaudeTurnStreamEvent } from './supervisor.ts'
+import type { ClaudeSupervisor, ClaudeThinkingMode, ClaudeTurnInput, ClaudeTurnStreamEvent } from './supervisor.ts'
 import { nativeStepsEnabled, proxiedClaudeTools, stepContinuation } from './native-steps.ts'
 import type { ClaudeUsage } from './events.ts'
 import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
@@ -24,7 +24,7 @@ import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
 import { isAutoResumeMessage, isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
-import { ALREADY_SENT_TO_CLAUDE, SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
+import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
 
 const THINKING_MODES = [
@@ -167,8 +167,6 @@ export function livePieces(text: string): string[] {
   return pieces
 }
 
-export { ALREADY_SENT_TO_CLAUDE }
-
 /** A supervisor turn label (turn-labels.ts) that is not the turn's own
  *  newest input. The label of a follow-up turn whose answer the Host dropped
  *  from the model view then reads as unread input (2026-12-13: it was glued
@@ -216,6 +214,11 @@ export async function resolveInputs(
   }
   const prompts: ClaudePrompt[] = []
   for (const message of inputs) prompts.push(await resolveMessagePrompt(message, attachments, signal))
+  return joinPrompts(prompts)
+}
+
+/** Several prompts as one, in order. */
+function joinPrompts(prompts: readonly ClaudePrompt[]): ClaudePrompt {
   if (prompts.length === 1) return prompts[0]!
   if (prompts.every(prompt => typeof prompt === 'string')) return prompts.join('\n\n')
   return prompts.flatMap(prompt => typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt)
@@ -546,32 +549,23 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         return
       }
     }
-    let prompt: ClaudePrompt
-    let messageIds: string[]
-    let resumeOnly = false
+    const parts: ClaudeTurnInput[] = []
     try {
-      // A turn that ended just after a message was steered into it leaves
-      // that message after its last answer; it was read already. A prompt a
-      // turn sent is read too, and a supervisor label is never input.
+      // Every input of the turn, with its DSH id. Which of them Claude has
+      // already (steered in, sent by a turn a restart or a Stop cut short,
+      // restored from a keeper) the supervisor decides after admission:
+      // deciding here, before a keeper takeover or adoption had restored
+      // them, sent a prompt into the kept Claude again (2026-12-13). A
+      // supervisor label is never input.
       const inputs = turnInputs(options.messages)
-      const unread = inputs.filter((message, at) => (
-        (typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id))
-        && !staleTurnLabel(inputs, at)
-      ))
-      // Claude has every input already: sending would repeat a prompt (2026-12-13).
-      if (inputs.length > 0 && unread.length === 0) {
-        yield { type: 'block-start', index: 0, blockType: 'text' }
-        yield { type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } }
-        yield { type: 'finish', reason: { kind: 'stop' } }
-        return
+      for (const [at, message] of inputs.entries()) {
+        if (staleTurnLabel(inputs, at)) continue
+        parts.push({
+          ...(typeof message.id === 'string' ? { id: message.id } : {}),
+          ...(isAutoResumeMessage(message) ? { autoResume: true as const } : {}),
+          prompt: await resolveMessagePrompt(message, this.#attachments, options.signal),
+        })
       }
-      prompt = await resolveInputs(unread, this.#attachments, options.signal)
-      messageIds = unread.flatMap(message => typeof message.id === 'string' ? [message.id] : [])
-      // Only the Host's auto-resume: the supervisor decides. A kept Claude that
-      // goes on with the interrupted turn is drawn in this turn and gets
-      // nothing; answering here instead left that turn with no DSH turn to
-      // draw it, and its answer was lost (2026-12-13).
-      resumeOnly = unread.length > 0 && unread.every(isAutoResumeMessage)
     } catch (error) {
       if ((error as Error).name !== 'AbortError') throw error
       yield {
@@ -601,15 +595,22 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const events = await this.#supervisor.runTurn({
       agent,
       ...(messageId === undefined ? {} : { messageId }),
-      ...(messageIds.length === 0 ? {} : { messageIds }),
-      ...(resumeOnly ? { resumeOnly: true as const } : {}),
       ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
-      // A slash command must start the prompt, or Claude Code takes it as
-      // text: review comments and runtime context wait for the next turn.
-      prompt: isSlashCommand(prompt) ? prompt : prependBlock(
-        injectReviewComments(prompt, this.#drainReviewComments(agent.id as string)),
-        this.#runtimeContext.next(agentId, options.messages, prompt),
-      ),
+      inputs: {
+        parts,
+        // Called by the supervisor only when it sends: a turn that only draws
+        // a kept Claude, or closes, must leave review comments queued and
+        // runtime context unsent (2026-12-13).
+        compose: fresh => {
+          const prompt = joinPrompts(fresh.map(part => part.prompt))
+          // A slash command must start the prompt, or Claude Code takes it as
+          // text: review comments and runtime context wait for the next turn.
+          return isSlashCommand(prompt) ? prompt : prependBlock(
+            injectReviewComments(prompt, this.#drainReviewComments(agentId)),
+            this.#runtimeContext.next(agentId, options.messages, prompt),
+          )
+        },
+      },
       model: options.model,
       renderMode,
       ...(thinkingMode === undefined ? {} : { thinkingMode }),
