@@ -4339,6 +4339,15 @@ export class ClaudeSupervisor {
 
   async #handleDisconnect(entry: SupervisorEntry, error: unknown): Promise<void> {
     const active = entry.active
+    // A kept Claude that ends before the turn a restart cut short ended (no
+    // DSH turn drew it yet, or the one that draws it is still open) goes on
+    // with nothing: the Host's auto-resume of that turn is sent to the
+    // resumed Claude session. Kept, it was dropped (L4).
+    const keptMark = this.#keptMidTurn.get(entry.sessionId)
+    if ((active !== undefined || entry.adoption !== undefined) && this.#keptMidTurn.has(entry.sessionId)
+      && (keptMark === undefined || keptMark === this.#conversationOf(entry))) {
+      this.#keptMidTurn.delete(entry.sessionId)
+    }
     // The stream can end a moment before the process is reaped, and the exit
     // status is the whole point of this message — a stream that ended because
     // the process died resolves here immediately, and one that ended while the

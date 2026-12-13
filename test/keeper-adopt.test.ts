@@ -867,6 +867,36 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent[0]).not.toContain('deploy X')
   })
 
+  it.each(RECORDS)('L4: the adopted kept Claude dies before the turn that draws it; the later auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
+    const root = fixtureRoot()
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    const claudePid = readKeeperInfo(kept!.dir)!.claudePid!
+    const second = harness(root, false, { events: log.events })
+    const adapter = adapterFor(second)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await until(() => second.followups.length === 1)
+    // The kept Claude dies; the SDK stream ends behind the held pump.
+    process.kill(claudePid, 'SIGKILL')
+    second.queries[0]!.fail(new Error('Claude Code exited'))
+    const LABEL = log.say(second.followups[0]!.id, second.followups[0]!.text)
+    await collect(adapter.stream(request([Q, A, DEPLOY, LABEL]))).catch(() => undefined)
+    await until(() => second.supervisor.snapshots().length === 0)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const turn = collect(adapter.stream(request([Q, A, DEPLOY, LABEL, AUTO])))
+    await Promise.race([until(() => second.queries.length === 2 && second.queries[1]!.sent.length === 1, 3_000).catch(() => undefined), turn])
+    if (second.queries.length === 2) second.queries[1]!.push(init)
+    await sleep(150)
+    const sent = second.queries.slice(1).flatMap(query => query.sent.map(textOf))
+    if (second.queries[1]?.sent[0] !== undefined) second.queries[1].push(result('ok', second.queries[1].sent[0].uuid!))
+    const output = JSON.stringify(await turn.catch(() => []))
+    expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(AUTO_TEXT)
+    expect(sent[0]).not.toContain('deploy X')
+  })
+
   it.each(RECORDS)('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
     const root = fixtureRoot()
     const { log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
