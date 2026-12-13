@@ -4489,6 +4489,57 @@ describe('pending ids are not promoted before the CLI acknowledges them', () => 
     await runtime.dispose()
   })
 
+  it('L1: a system/init queued behind a slow earlier frame does not acknowledge the prompt of a turn opened meanwhile', async () => {
+    class GatedSuggestionSidecar extends ClaudeSidecarRepository {
+      gate: Promise<void> | undefined
+      entered: (() => void) | undefined
+      override async writePromptSuggestion(...args: Parameters<ClaudeSidecarRepository['writePromptSuggestion']>) {
+        // Only the pump's write of a guess waits; a turn's clear does not.
+        if (this.gate !== undefined && args[1] !== undefined) { this.entered?.(); await this.gate }
+        return super.writePromptSuggestion(...args)
+      }
+    }
+    const root = join(tmpdir(), `dsh-claude-supervisor-${randomUUID()}`)
+    sidecarRoots.push(root)
+    const sidecar = new GatedSuggestionSidecar({ root })
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, sidecar)
+    const first = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'h-1', prompt: 'hi' }]) })
+    const query = transport.queries[0]!
+    const input = reader(query)
+    await input.next()
+    query.push(init())
+    query.push(result('hello'))
+    await collect(first)
+    // The pump waits on the write of a prompt guess. The CLI has already
+    // started a turn by itself: its system/init waits in the SDK iterator.
+    let release!: () => void
+    sidecar.gate = new Promise(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { sidecar.entered = resolve })
+    query.push({ type: 'prompt_suggestion', suggestion: 'run the tests' } as unknown as SDKMessage)
+    await entered
+    query.push(init())
+    const second = await runtime.runTurn({ agent: owner.agent, inputs: inputs([NEXT]) })
+    expect((await input.next()).value?.message.content).toBe('next')
+    sidecar.gate = undefined
+    release()
+    await vi.waitFor(() => { expect(query.queued(() => true)).toBe(false) })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // The CLI dies before it starts the turn for "next".
+    query.fail(new Error('process crashed'))
+    await collect(second).catch(() => undefined)
+    await vi.waitFor(() => { expect(runtime.snapshots()).toHaveLength(0) })
+    const third = await runtime.runTurn({ agent: owner.agent, inputs: inputs([NEXT, TRY]) })
+    const resumed = transport.queries[1]!
+    expect(resumed.options.resume).toBe('claude-session-1')
+    expect((await reader(resumed).next()).value?.message.content).toBe('next\n\ntry again')
+    resumed.push(init())
+    resumed.push(result('ok'))
+    await collect(third)
+    await runtime.dispose()
+  })
+
   it('L2: a pending id the CLI starts during a refused effort switch is not sent again into the same Claude session', async () => {
     const transport = factory()
     const owner = fakeAgent()

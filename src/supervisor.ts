@@ -551,6 +551,14 @@ interface SupervisorEntry {
    *  session at the CLI's acknowledgement (#acknowledge). A process that
    *  ends takes them along: a new process must get them again (S8). */
   pendingIds: Map<string, readonly string[]>
+  /** The pump waits on the SDK iterator: nothing the CLI sent is queued
+   *  unread, so a frame read later came after a prompt written now. */
+  pumpReading: boolean
+  /** Prompt uuids written while the pump was not reading (busy with a frame,
+   *  or held). A system/init already queued in the SDK iterator may predate
+   *  them, so such an init does not acknowledge them (L1). Cleared once the
+   *  pump has read everything queued (#pumpReads). */
+  initUnsure: Set<string>
   /** Claude's task-tool list (TaskCreate / TaskUpdate), mirrored into the Host to-do dock. */
   taskBoard: ClaudeTaskBoard
   /** Last time a task snapshot was persisted (progress throttling). */
@@ -1629,7 +1637,7 @@ export class ClaudeSupervisor {
     active.steeredCount += 1
     active.promptSent = true
     entry.sentPrompts.add(uuid)
-    entry.input.push(sdkUserMessage(prompt, uuid))
+    this.#writePrompt(entry, prompt, uuid)
     // Drawn where it arrived. This turn's prose settles as one node when the
     // turn ends, so a message recorded on DSH's surface instead would sit above
     // everything the turn did — reading as the question the whole answer was
@@ -1690,6 +1698,7 @@ export class ClaudeSupervisor {
     const ids = entry.pendingIds.get(uuid)
     if (ids === undefined || entry.claudeSessionId === undefined) return
     entry.pendingIds.delete(uuid)
+    entry.initUnsure.delete(uuid)
     this.#receive(entry.claudeSessionId, ids)
   }
 
@@ -2269,7 +2278,7 @@ export class ClaudeSupervisor {
     this.#receive(conversation, notSent)
     const sentIds = fresh.flatMap(part => (part.id === undefined ? [] : [part.id]))
     if (sentIds.length > 0) entry.pendingIds.set(promptUuid, sentIds)
-    entry.input.push(sdkUserMessage(prompt, promptUuid))
+    this.#writePrompt(entry, prompt, promptUuid)
     return active.output
   }
 
@@ -2626,6 +2635,8 @@ export class ClaudeSupervisor {
       namesPrompts: false,
       sentPrompts: new Set<string>(),
       pendingIds: new Map(),
+      pumpReading: false,
+      initUnsure: new Set(),
       taskBoard: new ClaudeTaskBoard(),
       taskSnapshotAt: 0,
       taskSnapshotTimer: undefined,
@@ -2748,7 +2759,9 @@ export class ClaudeSupervisor {
   async #pump(entry: SupervisorEntry): Promise<void> {
     try {
       if (entry.pumpHold !== undefined) await entry.pumpHold
+      this.#pumpReads(entry)
       for await (const sdkMessage of entry.query) {
+        entry.pumpReading = false
         const chainUuid = chainEntryUuid(sdkMessage as SDKMessage)
         if (chainUuid !== undefined) entry.lastChainUuid = chainUuid
         for (const message of normalizeSdkMessage(sdkMessage as SDKMessage)) {
@@ -2761,11 +2774,31 @@ export class ClaudeSupervisor {
         // A keeper drops a line only now: a Host that unloads mid-message
         // leaves it for the next Host to replay.
         entry.process?.consumed?.()
+        this.#pumpReads(entry)
       }
       if (entry.state !== 'disposed') await this.#handleDisconnect(entry, new Error('Claude Code stream ended'))
     } catch (error) {
       if (entry.state !== 'disposed') await this.#handleDisconnect(entry, error)
     }
+  }
+
+  /** The pump waits on the SDK iterator again. The SDK hands a frame it has
+   *  queued to a waiting reader without waiting on I/O, so a pump still
+   *  waiting one macrotask later has read every frame that came before the
+   *  prompts written while it was busy: a later system/init may acknowledge
+   *  them (#writePrompt). */
+  #pumpReads(entry: SupervisorEntry): void {
+    entry.pumpReading = true
+    if (entry.initUnsure.size === 0) return
+    setImmediate(() => { if (entry.pumpReading) entry.initUnsure.clear() })
+  }
+
+  /** Write a prompt into the CLI's input. A prompt written while the pump
+   *  was not waiting on the SDK iterator may have a system/init queued ahead
+   *  of it, which the CLI sent before it read this prompt (L1). */
+  #writePrompt(entry: SupervisorEntry, prompt: SDKUserMessage['message']['content'], uuid: ReturnType<typeof randomUUID>): void {
+    if (!entry.pumpReading) entry.initUnsure.add(uuid)
+    entry.input.push(sdkUserMessage(prompt, uuid))
   }
 
   async #handleMessage(entry: SupervisorEntry, message: NormalizedSdkMessage): Promise<void> {
@@ -2792,8 +2825,12 @@ export class ClaudeSupervisor {
       // starts: the prompts the open turn wrote are in the session now. A CLI
       // with them acknowledges each prompt by its own frame (below). Before
       // any await: a turn opened while this init waits on a write is not the
-      // one this init started.
-      if (!entry.namesPrompts && entry.active !== undefined) for (const uuid of entry.active.ownedPromptUuids) this.#acknowledge(entry, uuid)
+      // one this init started. Nor is a prompt written while this init was
+      // already queued behind an earlier frame (initUnsure, L1): it stays
+      // pending until an init read after the queue emptied.
+      if (!entry.namesPrompts && entry.active !== undefined) {
+        for (const uuid of entry.active.ownedPromptUuids) if (!entry.initUnsure.has(uuid)) this.#acknowledge(entry, uuid)
+      }
       // A newly created Query cannot retain tasks from the previous process,
       // but repeated init messages from this same long-lived Query are only
       // protocol refreshes and must not erase background work still running.
