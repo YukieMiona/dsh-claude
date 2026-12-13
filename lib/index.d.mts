@@ -690,6 +690,9 @@ interface ClaudeSupervisorSnapshot {
   model: string;
   thinkingMode?: ClaudeThinkingMode;
   lastUsedAt: number;
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true;
 }
 type ClaudeQueryFactory = (params: {
   prompt: AsyncIterable<SDKUserMessage>;
