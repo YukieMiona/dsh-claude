@@ -24,12 +24,15 @@ function readSettings(file: string): Record<string, unknown> {
 
 /** Effort levels Claude Code's settings file takes (`max` is session-only). */
 const FILE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
-export type FileEffortLevel = (typeof FILE_EFFORT_LEVELS)[number]
+export type FileEffortLevel = (typeof FILE_EFFORT_LEVELS)[number] | 'ultracode'
 
-/** The user's `effortLevel` in ~/.claude/settings.json, set on the Settings page;
+/** The user's default effort in ~/.claude/settings.json (`effortLevel`, or `ultracode`), set on the Settings page;
  *  undefined when absent or not a level the file takes. */
 export function claudeEffortLevel(file = join(homedir(), '.claude', 'settings.json')): FileEffortLevel | undefined {
-  const value = readSettings(file).effortLevel
+  const settings = readSettings(file)
+  // Claude Code runs at xhigh with ultracode on, whatever effortLevel says.
+  if (settings.ultracode === true) return 'ultracode'
+  const value = settings.effortLevel
   return FILE_EFFORT_LEVELS.includes(value as never) ? value as FileEffortLevel : undefined
 }
 

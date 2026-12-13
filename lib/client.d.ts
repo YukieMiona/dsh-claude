@@ -106,6 +106,7 @@ declare const en: {
   readonly effortMedium: "Medium";
   readonly effortHigh: "High";
   readonly effortXhigh: "Extra high";
+  readonly effortUltracode: "Ultracode";
   readonly fallbackNone: "None";
   readonly jiraNotConnected: "Not connected";
   readonly configUnavailable: "Plugin configuration is unavailable.";

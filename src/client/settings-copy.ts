@@ -31,5 +31,6 @@ export const SETTING_OPTION_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>
   'effortLevel:medium': 'effortMedium',
   'effortLevel:high': 'effortHigh',
   'effortLevel:xhigh': 'effortXhigh',
+  'effortLevel:ultracode': 'effortUltracode',
   'fallbackModel:none': 'fallbackNone',
 }

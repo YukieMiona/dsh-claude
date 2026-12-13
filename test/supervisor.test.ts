@@ -3295,7 +3295,7 @@ describe('Claude supervisor', () => {
     const output = await runtime.runTurn({ agent: owner.agent, prompt: 'hello', thinkingMode: 'max' })
     expect(transport.queries[0]?.options.effort).toBe('max')
     expect(transport.queries[0]?.options.thinking).toBeUndefined()
-    expect(transport.queries[0]?.options.settings).toEqual({ teammateMode: 'in-process' })
+    expect(transport.queries[0]?.options.settings).toEqual({ teammateMode: 'in-process', ultracode: false })
     transport.queries[0]!.push(init())
     transport.queries[0]!.push(result())
     await collect(output)
@@ -3311,6 +3311,30 @@ describe('Claude supervisor', () => {
     expect(transport.queries[0]?.options.thinking).toEqual({ type: 'disabled' })
     expect(transport.queries[0]?.options.effort).toBeUndefined()
     expect(transport.queries[0]?.options.extraArgs).not.toHaveProperty('thinking-display')
+    transport.queries[0]!.push(init())
+    transport.queries[0]!.push(result())
+    await collect(output)
+    await runtime.dispose()
+  })
+
+  it('turns a user-level ultracode off when the composer picks another mode', async () => {
+    // Measured 2026-12-12: with ultracode true in ~/.claude/settings.json, a session
+    // at effort xhigh reported applied.ultracode true; a flag-layer false made it false.
+    const transport = factory()
+    const runtime = supervisor(transport.create)
+    const output = await runtime.runTurn({ agent: fakeAgent().agent, prompt: 'hello', thinkingMode: 'xhigh' })
+    expect(transport.queries[0]?.options.settings).toEqual({ teammateMode: 'in-process', ultracode: false })
+    transport.queries[0]!.push(init())
+    transport.queries[0]!.push(result())
+    await collect(output)
+    await runtime.dispose()
+  })
+
+  it('leaves ultracode to the settings files when no mode is chosen', async () => {
+    const transport = factory()
+    const runtime = supervisor(transport.create)
+    const output = await runtime.runTurn({ agent: fakeAgent().agent, prompt: 'hello' })
+    expect(transport.queries[0]?.options.settings).toEqual({ teammateMode: 'in-process' })
     transport.queries[0]!.push(init())
     transport.queries[0]!.push(result())
     await collect(output)
@@ -3348,7 +3372,8 @@ describe('Claude supervisor', () => {
     // One process, one context: effort moved through a control request rather
     // than a respawn and a resume from disk.
     expect(transport.queries).toHaveLength(1)
-    expect(transport.queries[0]?.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'xhigh' })
+    // ultracode false: a user-level ultracode would turn on again at xhigh.
+    expect(transport.queries[0]?.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'xhigh', ultracode: false })
     expect(runtime.snapshots()[0]).toMatchObject({ thinkingMode: 'xhigh' })
     transport.queries[0]!.push(result('two'))
     await expect(collect(second)).resolves.toContainEqual({ type: 'complete', text: 'two' })

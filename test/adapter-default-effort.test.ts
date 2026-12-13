@@ -19,6 +19,8 @@ describe('default effort from Claude settings', () => {
   it('reads a valid effortLevel and ignores the rest', async () => {
     expect(claudeEffortLevel(await settingsFile(JSON.stringify({ effortLevel: 'medium' })))).toBe('medium')
     expect(claudeEffortLevel(await settingsFile(JSON.stringify({ effortLevel: 'max' })))).toBeUndefined()
+    expect(claudeEffortLevel(await settingsFile(JSON.stringify({ ultracode: true, effortLevel: 'low' })))).toBe('ultracode')
+    expect(claudeEffortLevel(await settingsFile(JSON.stringify({ ultracode: false, effortLevel: 'low' })))).toBe('low')
     expect(claudeEffortLevel(await settingsFile('not json'))).toBeUndefined()
     expect(claudeEffortLevel(join(tmpdir(), 'dsh-claude-missing', 'settings.json'))).toBeUndefined()
   })
