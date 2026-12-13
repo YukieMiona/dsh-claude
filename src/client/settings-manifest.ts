@@ -16,7 +16,7 @@ export interface SettingRowSpec {
   readonly group: RowGroup
   readonly title: ClaudeCodeSettingsKey
   readonly description: ClaudeCodeSettingsKey | null
-  /** The setting this row hangs under (ADR U4). */
+  /** The setting this row hangs under. */
   readonly parent?: string
   /** Parent values under which this row cannot act, with the note it shows then. */
   readonly disabledWhen?: { readonly values: readonly string[]; readonly note: ClaudeCodeSettingsKey }
@@ -24,7 +24,7 @@ export interface SettingRowSpec {
   readonly optionLabels?: Readonly<Record<string, ClaudeCodeSettingsKey>>
   /** Switch values: the value written when on and when off. */
   readonly switchValues?: { readonly on: string; readonly off: string }
-  /** A feature still settling: the row carries a Beta tag (owner, 2026-12-12). */
+  /** A feature still settling: the row carries a Beta tag. */
   readonly beta?: true
 }
 

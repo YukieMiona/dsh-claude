@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 /** Claude Style marks the body while it draws its own permission control
  *  (`data-dsh-claude-permissions`, set by its permissions feature and removed
  *  when that feature stops). Settings both plugins offer belong to Claude
- *  Style (owner, 2026-12-12), so this plugin's selector steps aside then. */
+ *  Style, so this plugin's selector steps aside then. */
 const STYLE_ATTRIBUTE = 'data-dsh-claude-style'
 const PERMISSIONS_ATTRIBUTE = 'data-dsh-claude-permissions'
 

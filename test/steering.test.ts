@@ -165,7 +165,7 @@ describe('steering bridge', () => {
   })
 
   it('gives a message that cannot be resolved back once, without a loop', async () => {
-    // Muse review, 2026-12-10: giving it back inserts it again, and the
+    // Giving it back inserts it again, and the
     // bridge tried again for as long as the turn was steerable.
     const deliverSteering = vi.fn(() => 'delivered' as const)
     let listener: ((payload: { agent: Agent; message: UserMessage }) => void) | undefined

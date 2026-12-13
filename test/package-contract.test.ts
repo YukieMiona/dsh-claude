@@ -62,7 +62,7 @@ describe('published package contract', () => {
     }
     expect(packageJson.peerDependencies['@deepseek-ai/dsh-agent-preset-registry']).toBe('>=0.1.7-rc.2')
     expect(dshDevelopmentVersions.length).toBeGreaterThan(0)
-    // Every development package is on the line the owner's Host moves to
+    // Every development package is on the Host line this plugin targets
     // (0.3.0-alpha.1), so the typecheck sees the Host's own APIs.
     expect(new Set(dshDevelopmentVersions)).toEqual(new Set(['0.3.0-alpha.1']))
     expect(workspace).toContain("'@deepseek-ai/dsh-*': 0.1.7-rc.2")

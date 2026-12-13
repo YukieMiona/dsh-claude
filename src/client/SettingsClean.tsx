@@ -1,14 +1,8 @@
 /**
- * The `clean` settings layout, built to the dsh-plugin-ui standard
- * (~/.dsh/skills/dsh-plugin-ui): quiet group labels and hairline rows, no
- * cards (U2); the control follows the value (U3); dependent rows hang under
- * their parent and say why they cannot act (U4); one-sentence descriptions
- * (U5). Colours come only from DSH alias tokens (U1).
-
- *
- * Prototype measurements that chose this form (cards, dropdowns and
- * tooltips each measured against it) are in
- * Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/clean/.
+ * The `clean` settings layout: quiet group labels and hairline rows, no
+ * cards; the control follows the value; dependent rows hang under their
+ * parent and say why they cannot act; one-sentence descriptions. Colours come
+ * only from DSH alias tokens.
  */
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
@@ -19,7 +13,7 @@ import type { GlobalSettingView } from './ClaudeCodeSettings.tsx'
 import type { SettingRowSpec } from './settings-manifest.ts'
 
 const P = '.dsh-claude-clean'
-/** Claude Style's divider (about 5% ink) when it is on, else the alias hairline (owner, 2026-12-12: match Claude Style). */
+/** Claude Style's divider (about 5% ink) when it is on, else the alias hairline. */
 const LINE = 'var(--dsh-claude-divider,var(--dsw-alias-border-l2))'
 /** Font sizes follow Claude Style's interface font size when it is on. */
 const fs = (px: number): string => `calc(${px}px * var(--dsh-claude-interface-font-scale,1))`
@@ -192,8 +186,7 @@ export function CleanRow({ title, description, note, sub, disabled, control, con
 }
 
 /** When a change takes effect: a clock whose words show on hover, focus or a
- *  tap. Tooltips do not open on hover on a touch screen, so a tap pins this one
- *  (owner's pick B, phone behaviour measured 2026-12-12). */
+ *  tap. Tooltips do not open on hover on a touch screen, so a tap pins this one. */
 export function CleanEffect({ text }: { text: string }) {
   return (
     <Tooltip label={text} side="top" openOnClick portal>
@@ -212,7 +205,7 @@ export function CleanValueRow({ label, value }: { label: string; value: ReactNod
   )
 }
 
-/** The control a row spec asks for (ADR U3). */
+/** The control a row spec asks for. */
 export function CleanControl({ spec, setting, label, disabled, revision, optionLabel, onChange }: {
   spec: SettingRowSpec
   setting: GlobalSettingView

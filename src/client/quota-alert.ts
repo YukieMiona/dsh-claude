@@ -7,8 +7,8 @@ import type { ClaudeActivityEvent } from '../events.ts'
  *  each session after API activity (sdk-messages.ts keeps them as status
  *  activities with the raw info as JSON detail). So an alert costs no request
  *  and shows only fresh data: a session that has not talked to the API yet
- *  has nothing to warn about. `utilization` there is a 0-1 share (read in
- *  session logs on 2026-12-12: 0.93, 0.95), unlike the 0-100 of /usage. */
+ *  has nothing to warn about. `utilization` there is a 0-1 share, unlike the
+ *  0-100 of /usage. */
 
 export const QUOTA_WINDOWS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'] as const
 export type QuotaWindowId = typeof QUOTA_WINDOWS[number]

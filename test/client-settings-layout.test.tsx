@@ -8,7 +8,7 @@ import { SETTING_ROWS } from '../src/client/settings-manifest.ts'
 
 // A settings view built from the manifest: the real reader needs node:fs,
 // which this jsdom suite cannot load.
-// Effects as the live server reports them (settings polish round 2, raw/settings-global.json).
+// Effects as the server reports them.
 const EFFECTS: Record<string, string> = {
   outputStyle: 'new-session', permissionMode: 'new-session', renderer: 'next-turn',
   timelineProgress: 'new-session', worktreeBranchPrefix: 'next-worktree', idleTimeoutMinutes: 'new-session',
@@ -382,7 +382,7 @@ describe('settings page states', () => {
   it('uses the text colours that axe measured at 4.5:1 or more', async () => {
     // axe color-contrast (2026-12-12): label-tertiary meta text gave 3.44:1 in light,
     // the info Tag's text on its own tint 2.81:1 light and 4.1:1 dark. This test pins the
-    // CSS only; the ratios come from contrast.mjs in the live page (dsh-ui-probe).
+    // CSS only; the ratios come from an axe color-contrast run on the page.
     await render()
     const css = document.head.querySelector('style[data-dsh-claude-settings-clean]')!.textContent!
     expect(css).toContain('-label-meta{flex:none;font-size:calc(12px * var(--dsh-claude-interface-font-scale,1));font-weight:400;letter-spacing:0;color:var(--dsw-alias-label-secondary)}')
