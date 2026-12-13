@@ -15,6 +15,9 @@ const PATTERNS: readonly (string | RegExp)[] = [
   join2('/root/', '.dsh'),
   join2('/root/', '.claude'),
   join2('/tmp/', 'claude-0'),
+  // A host path wrapped over two comment lines loses its /root/ prefix.
+  join2('Desktop/', 'Project/active'),
+  join2('~/.dsh/', 'skills'),
   new RegExp(join2('\\(owner,? ', '20\\d\\d-\\d\\d-\\d\\d')),
   new RegExp(join2('\\(20\\d\\d-\\d\\d-\\d\\d,? ', 'owner\\)')),
   new RegExp(join2("owner'?s? ", '(pick|choice|decision)'), 'i'),
