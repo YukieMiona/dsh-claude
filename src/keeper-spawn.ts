@@ -249,6 +249,32 @@ export function detachedKeepers(root = defaultKeeperRoot()): Array<{
   return found.sort((left, right) => right.startedAt - left.startedAt)
 }
 
+/** Adopt records of keepers whose Claude has exited (or whose keeper is
+ *  gone) before any Host adopted them. Nothing can adopt these; what their
+ *  Claude acknowledged is still in its Claude session's transcript. */
+export function endedKeeperRecords(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord }> {
+  let names: string[]
+  try {
+    names = readdirSync(root)
+  } catch {
+    return []
+  }
+  const found: Array<{ dir: string; record: KeeperAdoptRecord }> = []
+  for (const name of names) {
+    const dir = join(root, name)
+    const info = readKeeperInfo(dir)
+    if (info === undefined || (info.exit === null && alive(info.pid))) continue
+    let record: unknown
+    try {
+      record = JSON.parse(readFileSync(join(dir, ADOPT_FILE), 'utf8'))
+    } catch {
+      continue
+    }
+    if (isAdoptRecord(record)) found.push({ dir, record })
+  }
+  return found
+}
+
 /** Line types the SDK's Query.readMessages handles itself and never yields
  *  (claude-agent-sdk 0.3.247). A line it cannot parse is not yielded either. */
 const SDK_INTERNAL_TYPES = new Set(['control_response', 'control_request', 'control_cancel_request', 'keep_alive', 'transcript_mirror'])

@@ -75,7 +75,7 @@ import {
 // (before 0.2.1) must still load the plugin; its rows then draw themselves.
 import * as dshSession from '@deepseek-ai/dsh-session'
 import { createManagedClaudeSpawner, type ClaudeProcess } from './spawn.ts'
-import { detachedKeepers, hasAdoptRecord, keeperTrace, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
+import { detachedKeepers, endedKeeperRecords, hasAdoptRecord, keeperTrace, KeeperClaudeProcess, removeAdoptRecord, writeAdoptRecord, type KeeperAdoptRecord, type KeeperLaunch } from './keeper-spawn.ts'
 import { captureWorktreeTree } from './worktree-snapshot.ts'
 import { hostJobKind, hostJobProgress, type ClaudeHostJobs } from './host-jobs.ts'
 import type {} from '@deepseek-ai/dsh-tool-todo'
@@ -1164,6 +1164,7 @@ export class ClaudeSupervisor {
     // A keeper that was mid-turn first: its page shows the turn stopped until
     // the reattached turn opens. An idle one only serves the next turn. The
     // sort is stable, so one session's keepers stay newest first.
+    this.#restoreEnded(root)
     const found = detachedKeepers(root).sort((left, right) => Number(right.record.midTurn) - Number(left.record.midTurn))
     keeperTrace(`pass start: ${String(found.length)} detached keeper(s)${found.map(({ dir, record }) => ` ${dir}=${record.sessionId}${record.midTurn ? '(mid-turn)' : ''}`).join('')}`, root)
     // Resolve every session's agent at once: a resume takes 20-60 s on a
@@ -1216,6 +1217,18 @@ export class ClaudeSupervisor {
     keeperTrace('pass end')
   }
 
+  /** What the Claude of a keeper that ended while no Host ran had
+   *  acknowledged: its Claude session's transcript holds those ids, and a
+   *  resume of that session must not get them again. Its pending ids died
+   *  with the process (S8). Each record is read once, then removed. */
+  #restoreEnded(root?: string, sessionId?: string): void {
+    for (const { dir, record } of endedKeeperRecords(root)) {
+      if (sessionId !== undefined && record.sessionId !== sessionId) continue
+      if (record.messageIds !== undefined && record.claudeSessionId !== undefined) this.#receive(record.claudeSessionId, record.messageIds)
+      removeAdoptRecord(dir)
+    }
+  }
+
   /** This session's keeper that the last Host left, if keepers are on. */
   #keptFor(sessionId: string): { readonly dir: string; readonly record: KeeperAdoptRecord; readonly writtenAt: number } | undefined {
     const launch = this.#config.keeper?.()
@@ -1246,6 +1259,10 @@ export class ClaudeSupervisor {
     try {
       await entry.sdkInitialization
     } catch (error) {
+      // No kept Claude goes on with the cut-short turn: its auto-resume is
+      // sent. The acknowledged ids stay; the Claude session's transcript has them.
+      this.#keptMidTurn.delete(sessionId)
+      this.#legacyKept.delete(sessionId)
       if (this.#entries.get(sessionId) === entry) this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'keeper adoption failed')
       throw error
@@ -1900,6 +1917,8 @@ export class ClaudeSupervisor {
       // Claude session. When that session has every input, start no process
       // only to send nothing.
       if (kept === undefined) {
+        const launch = this.#config.keeper?.()
+        if (launch !== undefined) this.#restoreEnded(launch.root, sessionId)
         const projection = await this.#sidecar.read(sessionId)
         const conversation = projection.rewind?.pending === undefined ? projection.binding?.claudeSessionId : undefined
         const received = conversation === undefined ? undefined : this.#received.get(conversation)
@@ -1955,11 +1974,17 @@ export class ClaudeSupervisor {
       || (this.#keptMidTurn.has(sessionId) && (keptMark === undefined || keptMark === conversation))
     const adoptionFollowup = entry.adoption?.followupId
     const fresh: ClaudeTurnInput[] = []
+    // Parts only this live process holds, unacknowledged: they die with it.
+    const pendingOnly: ClaudeTurnInput[] = []
     let droppedResume = false
     for (const part of parts) {
       const id = part.id
       // A supervisor label is never Claude input.
-      if (id !== undefined && (this.#handledFollowups.has(id) || id === adoptionFollowup || legacy.has(id) || this.#holds(entry, id))) continue
+      if (id !== undefined && (this.#handledFollowups.has(id) || id === adoptionFollowup || legacy.has(id))) continue
+      if (id !== undefined && this.#holds(entry, id)) {
+        if (conversation === undefined || this.#received.get(conversation)?.has(id) !== true) pendingOnly.push(part)
+        continue
+      }
       if (part.autoResume === true && keptGoesOn) {
         droppedResume = true
         continue
@@ -1969,13 +1994,18 @@ export class ClaudeSupervisor {
     if (droppedResume) this.#keptMidTurn.delete(sessionId)
     this.#receive(conversation, legacy)
     // The ids this turn does not send: the conversation has them, or must
-    // not get them (a label, the auto-resume of a turn it goes on with).
-    const notSent = parts.flatMap(part => (part.id !== undefined && !fresh.includes(part) ? [part.id] : []))
+    // not get them (a label, the auto-resume of a turn it goes on with). An
+    // id this process holds unacknowledged is not one: only the CLI's
+    // acknowledgement binds it to the Claude session (#acknowledge, S8).
+    const notSent = parts.flatMap(part => (part.id !== undefined && !fresh.includes(part) && !pendingOnly.includes(part) ? [part.id] : []))
+    const model = request.model ?? this.#config.defaultModel
+    // A model change ends this process, and the parts only it holds with it.
+    const endsProcess = entry.adoption === undefined && !tookOverMidTurn && model !== entry.model
     // Nothing to send: draw a turn Claude runs already. A reattached or
     // scheduled turn still waiting for a DSH turn is drawn here; this may be
     // the only DSH turn that can (S5).
     const drawOnly = fresh.length === 0 && (entry.adoption !== undefined || tookOverMidTurn)
-    if (fresh.length === 0 && !drawOnly) {
+    if (fresh.length === 0 && !drawOnly && !(endsProcess && pendingOnly.length > 0)) {
       this.#receive(conversation, notSent)
       // A taken-over keeper waits for its first turn to read its output:
       // let the pump go on, and let the idle reaper end it later (S11).
@@ -1999,7 +2029,6 @@ export class ClaudeSupervisor {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = undefined
     }
-    const model = request.model ?? this.#config.defaultModel
     const mode = request.thinkingMode
     const effort = liveEffortSettings(mode)
     // Moving between effort levels is one control request, so the process — and
@@ -2021,6 +2050,8 @@ export class ClaudeSupervisor {
     if (!adopting && (model !== entry.model || (mode !== entry.thinkingMode && !switchedLive))) {
       this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'model or effort switch')
+      // The new process gets what only the old one held, in turn order.
+      if (pendingOnly.length > 0) fresh.splice(0, fresh.length, ...parts.filter(part => fresh.includes(part) || pendingOnly.includes(part)))
       if (createdForRequest === entry) createdForRequest = undefined
       await throwIfUnavailable()
       try {
@@ -2740,6 +2771,12 @@ export class ClaudeSupervisor {
       entry.namesPrompts = message.namesPrompts
       entry.claudeSessionId = message.sessionId
       entry.state = entry.active === undefined ? 'idle' : 'running'
+      // A CLI without prompt lifecycle frames sends system/init as each turn
+      // starts: the prompts the open turn wrote are in the session now. A CLI
+      // with them acknowledges each prompt by its own frame (below). Before
+      // any await: a turn opened while this init waits on a write is not the
+      // one this init started.
+      if (!entry.namesPrompts && entry.active !== undefined) for (const uuid of entry.active.ownedPromptUuids) this.#acknowledge(entry, uuid)
       // A newly created Query cannot retain tasks from the previous process,
       // but repeated init messages from this same long-lived Query are only
       // protocol refreshes and must not erase background work still running.
@@ -2752,10 +2789,6 @@ export class ClaudeSupervisor {
         cliVersion: message.cliVersion,
         cwd: message.cwd,
       })
-      // A CLI without prompt lifecycle frames sends system/init as each turn
-      // starts: the prompts the open turn wrote are in the session now. A CLI
-      // with them acknowledges each prompt by its own frame (below).
-      if (!entry.namesPrompts && entry.active !== undefined) for (const uuid of entry.active.ownedPromptUuids) this.#acknowledge(entry, uuid)
       // The fork target is spent the moment Claude resumes at it; leaving it
       // armed would re-truncate the session on the next respawn.
       if (entry.consumedRewind) {

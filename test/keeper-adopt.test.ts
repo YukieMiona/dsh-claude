@@ -816,4 +816,62 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     await until(() => second.supervisor.snapshots().length === 0, 5_000)
     expect((await new ClaudeSidecarRepository({ root: join(root, 'sidecar') }).read('kept-session')).promptSuggestion).toBe('run the tests')
   })
+
+  it('M4: the kept Claude dies while no Host runs; the auto-resume does not send deploy X again into the same Claude session', async () => {
+    const root = fixtureRoot()
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    process.kill(readKeeperInfo(kept!.dir)!.claudePid!, 'SIGKILL')
+    await until(() => detachedKeepers(join(root, 'keepers')).length === 0)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const second = harness(root, false, { status: 'running', events: log.events })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toEqual([])
+    const resumed = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await until(() => second.queries.length === 1)
+    // The same Claude session, whose transcript holds 'deploy X' (its turn started).
+    expect(second.queries[0]!.options.resume).toBe('claude-1')
+    second.queries[0]!.push(init)
+    await until(() => second.queries[0]!.sent.length === 1)
+    await sleep(150)
+    const sent = everythingSent(second)
+    second.queries[0]!.push(result('ok', second.queries[0]!.sent[0]!.uuid!))
+    await resumed.catch(() => undefined)
+    expect(sent.join('\n')).not.toContain('deploy X')
+  })
+
+  it('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on', async () => {
+    const root = fixtureRoot()
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    const claudePid = readKeeperInfo(kept!.dir)!.claudePid!
+    const second = harness(root, false, {
+      status: 'running',
+      events: log.events,
+      onQuery: query => {
+        if (query.process.dir !== kept!.dir) return
+        // The kept Claude dies between the scan and the adoption's init.
+        query.initializationResult.mockRejectedValue(new Error('keeper gone'))
+        try { process.kill(claudePid, 'SIGKILL') } catch { /* gone */ }
+      },
+    })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await until(() => detachedKeepers(join(root, 'keepers')).length === 0)
+    expect(second.warnings.join('\n')).toMatch(/could not be adopted/)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const turn = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await Promise.race([until(() => second.queries.length === 2 && second.queries[1]!.sent.length === 1, 3_000).catch(() => undefined), turn])
+    if (second.queries.length === 2) second.queries[1]!.push(init)
+    await sleep(150)
+    const sent = second.queries.slice(1).flatMap(query => query.sent.map(textOf))
+    if (second.queries[1]?.sent[0] !== undefined) second.queries[1].push(result('ok', second.queries[1].sent[0].uuid!))
+    const output = JSON.stringify(await turn.catch(() => []))
+    // Nothing runs the cut-short turn any more: the auto-resume must reach the resumed Claude.
+    expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(AUTO_TEXT)
+    expect(sent[0]).not.toContain('deploy X')
+  })
 })

@@ -4359,3 +4359,132 @@ describe('inputs a turn sends, bound to the Claude session that received them', 
     await runtime.dispose()
   })
 })
+
+describe('pending ids are not promoted before the CLI acknowledges them', () => {
+  const inputs = (parts: Array<{ id: string; prompt: string }>) => ({
+    parts,
+    compose: (fresh: readonly { prompt: unknown }[]) => fresh.map(part => String(part.prompt)).join('\n\n'),
+  })
+  const reader = (query: FakeQuery) => query.input[Symbol.asyncIterator]()
+  const STEER = { id: 's-1', prompt: 'watch fired' }
+  const NEXT = { id: 'n-1', prompt: 'next' }
+  const TRY = { id: 't-1', prompt: 'try again' }
+
+  /** One turn with a steered message the CLI never started (s-1 pending), then idle. */
+  async function idleWithPendingSteer(runtime: ClaudeSupervisor, transport: ReturnType<typeof factory>, owner: ReturnType<typeof fakeAgent>) {
+    const first = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'w-1', prompt: 'work' }]) })
+    const query = transport.queries[0]!
+    const input = reader(query)
+    expect((await input.next()).value?.message.content).toBe('work')
+    query.push(init())
+    await vi.waitFor(() => { expect(runtime.canSteer('dsh-session-1')).toBe(true) })
+    expect(runtime.deliverSteering('dsh-session-1', STEER.prompt, [STEER.id])).toBe('delivered')
+    expect((await input.next()).value?.message.content).toBe(STEER.prompt)
+    query.push(result('done'))
+    await collect(first)
+    return { query, input }
+  }
+
+  it('M1 (line 2221): a pending id promoted by a later turn is sent again after the process dies', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const { query, input } = await idleWithPendingSteer(runtime, transport, owner)
+    const second = await runtime.runTurn({ agent: owner.agent, inputs: inputs([STEER, NEXT]) })
+    expect((await input.next()).value?.message.content).toBe('next')
+    // The CLI dies before it starts either queued prompt (no init, no answer).
+    query.fail(new Error('process crashed'))
+    await collect(second).catch(() => undefined)
+    await vi.waitFor(() => { expect(runtime.snapshots()).toHaveLength(0) })
+    const third = await runtime.runTurn({ agent: owner.agent, inputs: inputs([STEER, NEXT, TRY]) })
+    const resumed = transport.queries[1]!
+    expect(resumed.options.resume).toBe('claude-session-1')
+    expect((await reader(resumed).next()).value?.message.content).toBe('watch fired\n\nnext\n\ntry again')
+    resumed.push(init())
+    resumed.push(result('ok'))
+    await collect(third)
+    await runtime.dispose()
+  })
+
+  it('M1 (line 1979): a pending id promoted by a turn with nothing to send is sent again after the process dies', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    const { query } = await idleWithPendingSteer(runtime, transport, owner)
+    const only = await runtime.runTurn({ agent: owner.agent, inputs: inputs([STEER]) })
+    expect(await collect(only)).toEqual([{ type: 'complete', text: ALREADY_SENT_TO_CLAUDE, visible: true }])
+    query.fail(new Error('process crashed'))
+    await vi.waitFor(() => { expect(runtime.snapshots()).toHaveLength(0) })
+    const next = await runtime.runTurn({ agent: owner.agent, inputs: inputs([STEER, TRY]) })
+    const resumed = transport.queries[1]!
+    expect(resumed.options.resume).toBe('claude-session-1')
+    expect((await reader(resumed).next()).value?.message.content).toBe('watch fired\n\ntry again')
+    resumed.push(init())
+    resumed.push(result('ok'))
+    await collect(next)
+    await runtime.dispose()
+  })
+
+  it('M2: a model switch that ends the process holding a pending id sends that id in the new process', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create)
+    await idleWithPendingSteer(runtime, transport, owner)
+    const switched = await runtime.runTurn({ agent: owner.agent, model: 'other-model', inputs: inputs([STEER, NEXT]) })
+    expect(transport.queries).toHaveLength(2)
+    const rebuilt = transport.queries[1]!
+    expect(rebuilt.options.resume).toBe('claude-session-1')
+    expect((await reader(rebuilt).next()).value?.message.content).toBe('watch fired\n\nnext')
+    rebuilt.push(init())
+    rebuilt.push(result('ok'))
+    await collect(switched)
+    await runtime.dispose()
+  })
+
+  it('M3: a late system/init does not acknowledge the prompt of a turn opened while its binding write waited', async () => {
+    class GatedBindingSidecar extends ClaudeSidecarRepository {
+      gate: Promise<void> | undefined
+      entered: (() => void) | undefined
+      override async writeBinding(...args: Parameters<ClaudeSidecarRepository['writeBinding']>) {
+        if (this.gate !== undefined) { this.entered?.(); await this.gate }
+        return super.writeBinding(...args)
+      }
+    }
+    const root = join(tmpdir(), `dsh-claude-supervisor-${randomUUID()}`)
+    sidecarRoots.push(root)
+    const sidecar = new GatedBindingSidecar({ root })
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = supervisor(transport.create, 4, 60_000, sidecar)
+    const first = await runtime.runTurn({ agent: owner.agent, inputs: inputs([{ id: 'h-1', prompt: 'hi' }]) })
+    const query = transport.queries[0]!
+    const input = reader(query)
+    await input.next()
+    query.push(init())
+    query.push(result('hello'))
+    await collect(first)
+    // The CLI starts a turn by itself; the pump waits on the binding write.
+    let release!: () => void
+    sidecar.gate = new Promise(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { sidecar.entered = resolve })
+    query.push(init())
+    await entered
+    const second = await runtime.runTurn({ agent: owner.agent, inputs: inputs([NEXT]) })
+    expect((await input.next()).value?.message.content).toBe('next')
+    sidecar.gate = undefined
+    release()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    // The CLI dies before it starts the turn for "next".
+    query.fail(new Error('process crashed'))
+    await collect(second).catch(() => undefined)
+    await vi.waitFor(() => { expect(runtime.snapshots()).toHaveLength(0) })
+    const third = await runtime.runTurn({ agent: owner.agent, inputs: inputs([NEXT, TRY]) })
+    const resumed = transport.queries[1]!
+    expect(resumed.options.resume).toBe('claude-session-1')
+    expect((await reader(resumed).next()).value?.message.content).toBe('next\n\ntry again')
+    resumed.push(init())
+    resumed.push(result('ok'))
+    await collect(third)
+    await runtime.dispose()
+  })
+})

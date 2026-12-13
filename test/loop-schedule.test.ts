@@ -403,6 +403,8 @@ describe('Claude Code /loop under the supervisor', () => {
     expect(h.supervisor.wasSteered('loop-session', followup.id)).toBe(false)
     await drain(await h.answer(followup))
     expect(h.supervisor.wasSteered('loop-session', followup.id)).toBe(true)
+    // The follow-up's label never reached Claude as input.
+    expect(query.sentText).toEqual(['/loop check CI'])
     await h.supervisor.dispose()
   })
 
