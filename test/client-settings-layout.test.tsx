@@ -303,7 +303,7 @@ describe('settings page states', () => {
   it('tags features still settling as Beta', async () => {
     const page = await tabRows(await render(), 'display')
     const tagged = [...page.querySelectorAll('[data-setting]')].filter(node => node.querySelector('.dsh-claude-clean-tag')).map(node => node.getAttribute('data-setting'))
-    expect(tagged.sort()).toEqual(['dshToolCards', 'timelineProgress'])
+    expect(tagged.sort()).toEqual(['awaySummary', 'dshToolCards', 'timelineProgress'])
   })
 
   it('keeps the custom quota thresholds visible but locked until Custom is chosen', async () => {

@@ -21,7 +21,7 @@ import { ClaudeSidecarRepository } from './sidecar.ts'
 import { keeperSupported, keeperTrace, pruneKeeperDirs } from './keeper-spawn.ts'
 import { resolveClaudeExecutable } from './executable.ts'
 import { probeNativeToolRows, type NativeRowsSupport } from './native-tool-rows.ts'
-import { CLAUDE_FOREGROUND_BASH_BACKGROUND_MS, ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
+import { CLAUDE_FOREGROUND_BASH_BACKGROUND_MS, ClaudeMetadataDeferredError, ClaudeProcessLimitError, ClaudeSupervisor, ClaudeTurnBusyError, pluginRecordWriter, type ClaudeSteeringOutcome, type ClaudeSteeringService } from './supervisor.ts'
 import { mountClaudeSteering } from './steering.ts'
 import { createClaudeCodeAdapter } from './adapter.ts'
 import { nativeStepsEnabled, registerProxyTools } from './native-steps.ts'
@@ -48,6 +48,9 @@ import { registerReviewCommentRoute } from './review-comment-routes.ts'
 import { registerPlanFeedbackRoute } from './plan-feedback-routes.ts'
 import { registerClaudeClientDiagnosticsRoute } from './client-diagnostics-routes.ts'
 import { registerClaudeRewindRoute } from './rewind-routes.ts'
+import { registerClaudeRecapRoute } from './away-summary-routes.ts'
+import { summarizeAway } from './away-summary.ts'
+import { awaySummaryOn } from './live-settings.ts'
 import { registerClaudeBackgroundTaskRoute } from './background-task-routes.ts'
 import { registerClaudePermissionModeRoute } from './permission-mode-routes.ts'
 import { claudePermissionMode, type ClaudePermissionModeView, type ClaudePermissionSelector } from './permission-mode.ts'
@@ -908,6 +911,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         const cwd = agent?.session.header.cwd
         return cwd === undefined ? false : restoreWorktreeTree(subprocess, cwd, tree)
       },
+    })
+    const claudeAgent = (sessionId: string) => {
+      const agent = webCtx.agents.get(sessionId as never)
+      return agent === undefined || webCtx.agentPresets.composedPreset(agent.ctx) !== CLAUDE_CODE_PRESET_ID ? undefined : agent
+    }
+    registerClaudeRecapRoute(webCtx, {
+      eventsFor: sessionId => claudeAgent(sessionId)?.session.snapshotEvents(),
+      enabled: () => awaySummaryOn(),
+      writerFor: sessionId => {
+        const agent = claudeAgent(sessionId)
+        return agent === undefined ? undefined : pluginRecordWriter(agent.session)
+      },
+      summarize: context => summarizeAway(supervisorConfig.executablePath, { context }),
     })
     registerPlanUsageRoute(webCtx, async fetchedAt => {
       const quotas = await readGatewayQuotas(fetchedAt)

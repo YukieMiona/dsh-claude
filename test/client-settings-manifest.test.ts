@@ -66,6 +66,12 @@ describe('settings manifest', () => {
     }
   })
 
+  it('puts the away recap switch in the conversation view, Beta, without a description', () => {
+    expect(rowSpec('awaySummary')).toEqual({ key: 'awaySummary', control: 'switch', group: 'conversationView', title: 'awaySummarySetting', description: null, beta: true, switchValues: { on: 'on', off: 'off' } })
+    expect(zh.awaySummarySetting).toBe('离开后回顾')
+    expect(en.awaySummarySetting).toBe('Recap after away')
+  })
+
   it('finds a row by key', () => {
     expect(rowSpec('renderer')?.control).toBe('segmented')
     expect(rowSpec('nope')).toBeUndefined()

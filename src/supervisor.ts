@@ -1896,7 +1896,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
-        proseRecordWriter(request.agent.session),
+        pluginRecordWriter(request.agent.session),
       )
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
@@ -4222,7 +4222,8 @@ void import(SESSION_STORE_PACKAGE)
     }
   })
 
-function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
+/** Appends plugin records (prose, call, recap) to `session`, or undefined on a Host without them. */
+export function pluginRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
 }
