@@ -159,6 +159,8 @@ declare const en: {
   readonly linkedRepositories: "Git status bar";
   readonly turnDurationSetting: "Turn duration";
   readonly workingDockSetting: "Running status while reading back";
+  readonly awaySummarySetting: "Recap after away";
+  readonly recapLabel: "Recap";
   readonly displayShown: "Shown";
   readonly displayHidden: "Hidden";
   readonly linkedRepositoriesAuto: "One line (click to open)";
