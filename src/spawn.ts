@@ -55,8 +55,12 @@ export function toolPathEnv(env: NodeJS.ProcessEnv = process.env): Record<string
   return PATH === undefined ? {} : { PATH }
 }
 
-/** The git config a root-run DSH host keeps for its forge credentials. */
-export const HOST_GIT_CONFIG_GLOBAL = '/root/.dsh/git-forge/gitconfig'
+/** The git config a DSH host keeps for its forge credentials, from env
+ *  DSH_CLAUDE_GIT_CONFIG_GLOBAL; undefined when it is unset or empty. */
+export function hostGitConfigGlobal(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const path = env.DSH_CLAUDE_GIT_CONFIG_GLOBAL
+  return path === undefined || path.length === 0 ? undefined : path
+}
 
 /** What `hostSpawnEnv` looks at, injectable so tests do not depend on the
  *  machine they run on. */
@@ -75,8 +79,8 @@ export function defaultHostSpawnProbe(): HostSpawnProbe {
  *
  *  `GIT_CONFIG_GLOBAL` replaces `~/.gitconfig` outright, so pointing it at a
  *  file that does not exist silently drops the user's git identity and
- *  settings: set it only when the forge config is there and the caller has not
- *  chosen its own. `IS_SANDBOX=1` lifts the CLI's refusal to bypass
+ *  settings: set it only when DSH_CLAUDE_GIT_CONFIG_GLOBAL names a forge config
+ *  that is there and the caller has not chosen its own. `IS_SANDBOX=1` lifts the CLI's refusal to bypass
  *  permissions as root; a non-root user never hits that check, so it is set
  *  only for root. One `stat` per spawn, and spawns are per session. */
 export function hostSpawnEnv(
@@ -84,9 +88,8 @@ export function hostSpawnEnv(
   provided: Readonly<Record<string, string | undefined>> = {},
 ): { GIT_CONFIG_GLOBAL?: string; IS_SANDBOX?: string } {
   const env: { GIT_CONFIG_GLOBAL?: string; IS_SANDBOX?: string } = {}
-  if (provided.GIT_CONFIG_GLOBAL === undefined && probe.exists(HOST_GIT_CONFIG_GLOBAL)) {
-    env.GIT_CONFIG_GLOBAL = HOST_GIT_CONFIG_GLOBAL
-  }
+  const gitConfig = provided.GIT_CONFIG_GLOBAL === undefined ? hostGitConfigGlobal() : undefined
+  if (gitConfig !== undefined && probe.exists(gitConfig)) env.GIT_CONFIG_GLOBAL = gitConfig
   if (probe.uid === 0) env.IS_SANDBOX = '1'
   return env
 }
