@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Options, Query, SDKMessage, SDKUserMessage, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { AsyncQueue } from '../src/async-queue.ts'
+import { ClaudeCodeAdapter } from '../src/adapter.ts'
+import { CLAUDE_CODE_PRESET_ID } from '../src/constants.ts'
+import type { ReviewComment } from '../src/review-comments.ts'
+import { ALREADY_SENT_TO_CLAUDE } from '../src/turn-labels.ts'
 import { readKeeperInfo } from '../src/keeper-client.ts'
 import { detachedKeepers, KeeperClaudeProcess } from '../src/keeper-spawn.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
@@ -71,21 +76,34 @@ afterEach(async () => {
   }
 })
 
-function harness(root: string, hostStopping = false) {
+interface HarnessOptions {
+  /** The agent's status: a running DSH turn whose request has not come yet. */
+  readonly status?: 'idle' | 'running'
+  /** The session log both Hosts share (user/message events carry their time). */
+  readonly events?: Array<{ type: string; data: unknown; seq: number; time: number }>
+  readonly onQuery?: (query: FakeQuery) => void
+  readonly idleTimeoutMs?: number
+}
+
+function harness(root: string, hostStopping = false, harnessOptions: HarnessOptions = {}) {
   const script = join(root, 'fake-claude.cjs')
   writeFileSync(script, FAKE_CLAUDE)
   const queries: FakeQuery[] = []
   const create: ClaudeQueryFactory = ({ prompt, options }) => {
     const fake = new FakeQuery(prompt as AsyncIterable<SDKUserMessage>, options, script)
     queries.push(fake)
+    harnessOptions.onQuery?.(fake)
     return fake as unknown as Query
   }
   const followups: Array<{ id: string; text: string }> = []
+  const events = harnessOptions.events ?? [{ type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 }, { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 }]
   const agent = {
     id: 'kept-session',
+    status: harnessOptions.status ?? 'idle',
+    inbox: { remove: vi.fn((_id: string) => true), append: vi.fn() },
     session: {
       header: { cwd: '/workspace' },
-      snapshotEvents: () => Object.freeze([{ type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 }, { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 }]),
+      snapshotEvents: () => Object.freeze([...events]),
       append: async (type: string, data: unknown) => ({ type, data, seq: 2, time: Date.now() }),
     },
     ctx: { tools: { register: () => () => undefined } },
@@ -99,7 +117,7 @@ function harness(root: string, hostStopping = false) {
     approval: { request: async () => 'allowed-once' },
     userQuestions: { ask: async () => ({ answers: [] }) },
     config: {
-      executablePath: process.execPath, idleTimeoutMs: 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin',
+      executablePath: process.execPath, idleTimeoutMs: harnessOptions.idleTimeoutMs ?? 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin',
       keeper: () => ({ root: join(root, 'keepers'), entry: KEEPER, scope: false }),
     },
     queryFactory: create,
@@ -109,7 +127,7 @@ function harness(root: string, hostStopping = false) {
     logger: { warn: message => { warnings.push(message) } },
   })
   supervisors.push(supervisor)
-  return { supervisor, queries, agent, followups, warnings }
+  return { supervisor, queries, agent, followups, warnings, events }
 }
 
 function fixtureRoot(): string {
@@ -495,5 +513,307 @@ describe('keeper adoption pass order', () => {
     await pass
     expect(calls.filter(id => id === 'busy-session')).toHaveLength(2)
     await supervisor.dispose()
+  })
+})
+
+// What the kept or new Claude RECEIVES (the fake SDK query's sent list) and
+// what DSH shows, when the turns come through the real adapter after a
+// restart. Every DSH message id counts as received only by the Claude
+// conversation that got it (resume redesign, S5-S11).
+describe('inputs Claude receives through the adapter after a restart', { timeout: 30_000 }, () => {
+  type Events = NonNullable<HarnessOptions['events']>
+  const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+  const reply = (id: string, text: string) => ({ id, role: 'assistant', content: [{ type: 'text', text }] })
+  const AUTO_TEXT = 'Continue from where you left off.'
+
+  /** A session log with turn markers; `say` adds a user/message event now. */
+  function sessionLog() {
+    const events: Events = [{ type: 'turn/start', data: { turn: 1 }, seq: 0, time: 1 }, { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 }]
+    const say = (id: string, text: string, kind = 'user') => {
+      const message = { id, role: 'user', content: [{ type: 'text', text }], source: { kind } }
+      events.push({ type: 'user/message', data: message, seq: events.length, time: Date.now() })
+      return message
+    }
+    return { events, say }
+  }
+
+  function adapterFor(h: ReturnType<typeof harness>, comments: ReviewComment[] = []): ClaudeCodeAdapter {
+    return new ClaudeCodeAdapter(
+      h.supervisor,
+      { currentInitiator: () => h.agent, get: () => h.agent } as never,
+      { imageLimits: { maxImageBytes: 10, maxImagesPerMessage: 2, maxMessageImageBytes: 16, maxImagePixels: 1_000_000, mediaTypes: ['image/png'] }, readImage: async () => { throw new Error('no images') }, fileHostPath: () => '/dev/null' } as never,
+      () => CLAUDE_CODE_PRESET_ID,
+      () => comments.splice(0),
+      async () => 'plugin',
+      undefined,
+      undefined,
+      undefined,
+      () => false,
+    )
+  }
+
+  function request(messages: unknown[], signal?: AbortSignal): GenerateOptions {
+    return { provider: 'claude', model: 'default', messages: messages as GenerateOptions['messages'], sessionId: 'kept-session' as never, ...(signal === undefined ? {} : { signal }) }
+  }
+
+  async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of stream) chunks.push(chunk)
+    return chunks
+  }
+
+  const textOf = (message: SDKUserMessage): string => {
+    const content = message.message.content
+    return typeof content === 'string' ? content : content.map(block => (block.type === 'text' ? block.text : '')).join('\n')
+  }
+  const everythingSent = (h: ReturnType<typeof harness>) => h.queries.flatMap(query => query.sent.map(textOf))
+
+  /** The first Host sends 'deploy X' through the adapter; the CLI starts its
+   *  turn (system/init after the prompt) and the Host leaves it running in a
+   *  keeper. `legacy` rewrites the record as the installed plugin writes it:
+   *  no ids. Returns the prompt's CLI uuid and the shared log. */
+  async function keptDeployX(root: string, legacy: boolean) {
+    const log = sessionLog()
+    const Q = log.say('q-1', 'q')
+    const A = reply('a-1', 'a')
+    log.events.push({ type: 'assistant/message', data: A, seq: log.events.length, time: Date.now() })
+    const DEPLOY = log.say('deploy-x', 'deploy X')
+    const first = harness(root, false, { events: log.events })
+    const turn = collect(adapterFor(first).stream(request([Q, A, DEPLOY])))
+    await until(() => first.queries.length === 1)
+    await until(() => first.queries[0]!.sent.length === 1)
+    expect(textOf(first.queries[0]!.sent[0]!)).toContain('deploy X')
+    const promptUuid = first.queries[0]!.sent[0]!.uuid!
+    first.queries[0]!.push(init)
+    // This CLI reports prompt lifecycles: it started the turn of 'deploy X'.
+    first.queries[0]!.push({ type: 'command_lifecycle', command_uuid: promptUuid, state: 'started', session_id: 'claude-1' } as unknown as SDKMessage)
+    // The pump has handled both frames once a frame pushed after them is
+    // taken from the queue (it reads one at a time).
+    first.queries[0]!.push({ type: 'prompt_suggestion', suggestion: 'marker' } as unknown as SDKMessage)
+    await until(() => !first.queries[0]!.queued(() => true))
+    await sleep(100)
+    await first.supervisor.dispose()
+    await turn.catch(() => undefined)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    expect(kept!.record.midTurn).toBe(true)
+    // The CLI started the turn: the id is bound to its Claude session.
+    expect(kept!.record).toMatchObject({ claudeSessionId: 'claude-1', messageIds: ['deploy-x'] })
+    if (legacy) {
+      const { sessionId, model, midTurn, promptUuids } = kept!.record
+      writeFileSync(join(kept!.dir, 'adopt.json'), JSON.stringify({ sessionId, model, midTurn, promptUuids }))
+    }
+    // The restart takes a moment: messages typed after it are newer than the record.
+    await sleep(30)
+    return { promptUuid, log, Q, A, DEPLOY }
+  }
+
+  const ORDERS = [
+    ['the auto-resume request reaches the supervisor before the adoption pass', 'before'],
+    ['the adoption pass has started but has not registered its entry', 'during'],
+    ['the adoption pass is done first', 'after'],
+  ] as const
+  const RECORDS = [['a record with session-bound ids', false], ['a record without ids (installed plugin)', true]] as const
+
+  describe.each(RECORDS)('%s', (_record, legacy) => {
+    it.each(ORDERS)('S5/S6/S7: draws the kept turn in the auto-resume turn and sends nothing: %s', async (_name, order) => {
+      const root = fixtureRoot()
+      const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
+      const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+      let chunks: Promise<StreamChunk[]> | undefined
+      let adapter: ClaudeCodeAdapter | undefined
+      const second = harness(root, false, {
+        status: 'running',
+        events: log.events,
+        onQuery: () => {
+          // Inside the adoption's process start: its entry is not registered yet.
+          if (order === 'during' && chunks === undefined) chunks = collect(adapter!.stream(request([Q, A, DEPLOY, AUTO])))
+        },
+      })
+      adapter = adapterFor(second)
+      if (order === 'before') chunks = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+      if (order !== 'before') await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+      if (order === 'after') chunks = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+      await until(() => second.queries.length === 1)
+      second.queries[0]!.push(init)
+      await sleep(300)
+      expect(everythingSent(second)).toEqual([])
+      second.queries[0]!.push(result('done after the restart', promptUuid))
+      const output = JSON.stringify(await chunks!)
+      expect(output).toContain('done after the restart')
+      expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+      expect(everythingSent(second)).toEqual([])
+      expect(second.followups).toEqual([])
+
+      // A message typed after the restart still goes, alone.
+      const NEW = log.say('n-1', 'and also Y')
+      const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, reply('a-2', 'done after the restart'), NEW])))
+      await until(() => second.queries[0]!.sent.length === 1)
+      await sleep(150)
+      expect(everythingSent(second)).toEqual(['and also Y'])
+      second.queries[0]!.push(result('Y done', second.queries[0]!.sent[0]!.uuid!))
+      expect(JSON.stringify(await next)).toContain('Y done')
+    })
+
+    it('S3/S5/S6/S7: a reattached follow-up drawn first; the later auto-resume shows one line and sends nothing', async () => {
+      const root = fixtureRoot()
+      const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
+      const second = harness(root, false, { events: log.events })
+      const adapter = adapterFor(second)
+      await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+      await until(() => second.followups.length === 1)
+      const LABEL = log.say(second.followups[0]!.id, second.followups[0]!.text)
+      const drawn = collect(adapter.stream(request([Q, A, DEPLOY, LABEL])))
+      second.queries[0]!.push(init)
+      await sleep(200)
+      second.queries[0]!.push(result('done after the restart', promptUuid))
+      expect(JSON.stringify(await drawn)).toContain('done after the restart')
+
+      const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+      const resumed = JSON.stringify(await collect(adapter.stream(request([Q, A, DEPLOY, LABEL, reply('a-2', 'done after the restart'), AUTO]))))
+      expect(resumed.split(ALREADY_SENT_TO_CLAUDE)).toHaveLength(2)
+      expect(everythingSent(second)).toEqual([])
+    })
+
+    it('S6/S7: the owner types a new message before the auto-resume; only that message goes', async () => {
+      const root = fixtureRoot()
+      const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
+      const second = harness(root, false, { status: 'running', events: log.events })
+      const adapter = adapterFor(second)
+      await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+      const NEW = log.say('n-1', 'and also Y')
+      const typed = collect(adapter.stream(request([Q, A, DEPLOY, NEW])))
+      second.queries[0]!.push(init)
+      await until(() => second.queries[0]!.sent.length === 1)
+      await sleep(150)
+      expect(everythingSent(second)).toEqual(['and also Y'])
+      second.queries[0]!.push(result('done after the restart', promptUuid))
+      second.queries[0]!.push(result('Y done', second.queries[0]!.sent[0]!.uuid!))
+      expect(JSON.stringify(await typed)).toContain('Y done')
+
+      const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+      const resumed = JSON.stringify(await collect(adapter.stream(request([Q, A, DEPLOY, NEW, reply('a-2', 'Y done'), AUTO]))))
+      expect(resumed).toContain(ALREADY_SENT_TO_CLAUDE)
+      expect(everythingSent(second)).toEqual(['and also Y'])
+    })
+
+    it.each([
+      ['a background task keeps the process', true],
+      ['the interrupt ends the process', false],
+    ] as const)('S10: after Stop in a draw-only turn, neither the auto-resume nor deploy X goes again: %s', async (_name, background) => {
+      const root = fixtureRoot()
+      const { log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
+      const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+      const second = harness(root, false, { status: 'running', events: log.events })
+      const adapter = adapterFor(second)
+      await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+      const stop = new AbortController()
+      const drawn = collect(adapter.stream(request([Q, A, DEPLOY, AUTO], stop.signal)))
+      second.queries[0]!.push(init)
+      if (background) second.queries[0]!.push({ type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'sleep 600', task_type: 'local_bash', session_id: 'claude-1' } as unknown as SDKMessage)
+      await sleep(300)
+      expect(everythingSent(second)).toEqual([])
+      stop.abort()
+      await drawn.catch(() => undefined)
+      await sleep(300)
+
+      const NEW = log.say('n-1', 'and Y')
+      const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, NEW])))
+      const expected = background ? 1 : 2
+      await until(() => second.queries.length === expected)
+      const query = second.queries[expected - 1]!
+      if (!background) query.push(init)
+      await until(() => query.sent.length === 1)
+      await sleep(200)
+      expect(everythingSent(second)).toEqual(['and Y'])
+      query.push(result('Y done', query.sent[0]!.uuid!))
+      await next.catch(() => undefined)
+    })
+  })
+
+  it('S9: keeps a queued review comment through a draw-only turn, for the next real prompt', async () => {
+    const root = fixtureRoot()
+    const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const second = harness(root, false, { status: 'running', events: log.events })
+    const comments: ReviewComment[] = [{ id: 'c-1', path: 'src/x.ts', line: 3, side: 'new', text: 'rename this variable' }]
+    const adapter = adapterFor(second, comments)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    const drawn = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+    second.queries[0]!.push(init)
+    await sleep(200)
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    expect(JSON.stringify(await drawn)).toContain('done after the restart')
+    expect(everythingSent(second)).toEqual([])
+    expect(comments).toHaveLength(1)
+    // A closed turn keeps it too.
+    const closed = JSON.stringify(await collect(adapter.stream(request([Q, A, DEPLOY, AUTO]))))
+    expect(closed).toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(comments).toHaveLength(1)
+
+    const NEW = log.say('n-1', 'next')
+    const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, reply('a-2', 'done after the restart'), NEW])))
+    await until(() => second.queries[0]!.sent.length === 1)
+    const sent = textOf(second.queries[0]!.sent[0]!)
+    expect(sent).toContain('next')
+    expect(sent).toContain('rename this variable')
+    expect(sent).not.toContain('deploy X')
+    second.queries[0]!.push(result('ok', second.queries[0]!.sent[0]!.uuid!))
+    await next
+  })
+
+  it('S8: the kept CLI dies before it answers; a new session gets deploy X again with the next message', async () => {
+    const root = fixtureRoot()
+    const log = sessionLog()
+    const Q = log.say('q-1', 'q')
+    const A = reply('a-1', 'a')
+    const DEPLOY = log.say('deploy-x', 'deploy X')
+    const first = harness(root, false, { events: log.events })
+    const turn = collect(adapterFor(first).stream(request([Q, A, DEPLOY])))
+    await until(() => first.queries.length === 1)
+    await until(() => first.queries[0]!.sent.length === 1)
+    // No system/init: the CLI never started a session for it.
+    await first.supervisor.dispose()
+    await turn.catch(() => undefined)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    // The kept CLI dies before the next Host comes.
+    const info = readKeeperInfo(kept!.dir)!
+    process.kill(info.claudePid!, 'SIGKILL')
+    await until(() => detachedKeepers(join(root, 'keepers')).length === 0)
+
+    const second = harness(root, false, { events: log.events })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toEqual([])
+    const TRY = log.say('try-1', 'try again')
+    const next = collect(adapterFor(second).stream(request([Q, A, DEPLOY, TRY])))
+    await until(() => second.queries.length === 1)
+    expect(second.queries[0]!.options.resume).toBeUndefined()
+    await until(() => second.queries[0]!.sent.length === 1)
+    expect(textOf(second.queries[0]!.sent[0]!)).toBe('deploy X\n\ntry again')
+    second.queries[0]!.push(init)
+    second.queries[0]!.push(result('deployed', second.queries[0]!.sent[0]!.uuid!))
+    await next
+  })
+
+  it('S11: a user turn that takes over an idle keeper with nothing to send releases the pump and arms the idle timer', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const hello = first.supervisor.runTurn({ agent: first.agent, inputs: { parts: [{ id: 'q-1', prompt: 'hi' }], compose: parts => parts[0]!.prompt }, model: 'default' })
+    await until(() => first.queries.length === 1)
+    await until(() => first.queries[0]!.sent.length === 1)
+    first.queries[0]!.push(init)
+    first.queries[0]!.push(result('hello', first.queries[0]!.sent[0]!.uuid!))
+    await drain(await hello)
+    await first.supervisor.dispose()
+    expect(detachedKeepers(join(root, 'keepers'))[0]!.record.midTurn).toBe(false)
+
+    const second = harness(root, false, { idleTimeoutMs: 400 })
+    const closed = await drain(await second.supervisor.runTurn({ agent: second.agent, inputs: { parts: [{ id: 'q-1', prompt: 'hi' }], compose: parts => parts[0]!.prompt }, model: 'default' }))
+    expect(closed).toEqual([{ type: 'complete', text: ALREADY_SENT_TO_CLAUDE, visible: true }])
+    expect(second.queries).toHaveLength(1)
+    expect(second.queries[0]!.sent).toEqual([])
+    // Background output is still read.
+    second.queries[0]!.push({ type: 'prompt_suggestion', suggestion: 'run the tests' } as unknown as SDKMessage)
+    await until(() => second.supervisor.snapshots().length === 0, 5_000)
+    expect((await new ClaudeSidecarRepository({ root: join(root, 'sidecar') }).read('kept-session')).promptSuggestion).toBe('run the tests')
   })
 })

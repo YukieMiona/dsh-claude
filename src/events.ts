@@ -554,6 +554,19 @@ export function currentClaudeActivityCursor(events: readonly SessionEvent[]): Cl
   return { turn, step, nextOrdinal: 0 }
 }
 
+/** The newest turn the Host started (its `turn/start` event), or undefined.
+ *  It leads the turn's first `step/start` by the time the step takes to begin. */
+export function latestTurnStarted(events: readonly SessionEvent[]): number | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type === 'turn/start') {
+      const turn = (event.data as { turn?: unknown }).turn
+      return typeof turn === 'number' ? turn : undefined
+    }
+  }
+  return undefined
+}
+
 /** When the Host opened a turn (its `turn/start` event), the same time the
  *  Host's running row and turn header count from. */
 export function turnStartTime(events: readonly SessionEvent[], turn: number): number | undefined {
