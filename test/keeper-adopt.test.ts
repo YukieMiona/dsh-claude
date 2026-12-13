@@ -11,7 +11,7 @@ import { AsyncQueue } from '../src/async-queue.ts'
 import { ClaudeCodeAdapter } from '../src/adapter.ts'
 import { CLAUDE_CODE_PRESET_ID } from '../src/constants.ts'
 import type { ReviewComment } from '../src/review-comments.ts'
-import { ALREADY_SENT_TO_CLAUDE } from '../src/turn-labels.ts'
+import { ALREADY_SENT_TO_CLAUDE, REATTACHED_TURN_LABEL } from '../src/turn-labels.ts'
 import { readKeeperInfo } from '../src/keeper-client.ts'
 import { detachedKeepers, KeeperClaudeProcess } from '../src/keeper-spawn.ts'
 import { ClaudeSidecarRepository } from '../src/sidecar.ts'
@@ -895,6 +895,52 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain(AUTO_TEXT)
     expect(sent[0]).not.toContain('deploy X')
+  })
+
+  it('L6: the Host starts its auto-resume turn before the adoption pass; no follow-up is queued, no turn closes empty, and the label never reaches Claude', async () => {
+    // 2026-12-13 10:45Z: the auto-resume turn opened 2 s before the adoption
+    // pass asked for its reattached turn. The installed plugin then opened a
+    // second turn with the label, closed it with an empty answer, and the
+    // label was later glued to the owner's next prompt.
+    const root = fixtureRoot()
+    const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    log.events.push({ type: 'turn/start', data: { turn: 2 }, seq: log.events.length, time: Date.now() })
+    // The auto-resume turn runs; its request has not reached the supervisor.
+    const second = harness(root, false, { status: 'running', events: log.events })
+    const adapter = adapterFor(second)
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await sleep(200)
+    const removed = (second.agent.inbox!.remove as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([id]) => id)
+    expect(second.followups.filter(followup => !removed.includes(followup.id))).toEqual([])
+
+    const resumed = collect(adapter.stream(request([Q, A, DEPLOY, AUTO])))
+    second.queries[0]!.push(init)
+    await sleep(200)
+    expect(everythingSent(second)).toEqual([])
+    second.queries[0]!.push(result('done after the restart', promptUuid))
+    const output = await resumed
+    // The answer DSH keeps: streamed text, or the text blocks the turn ends with.
+    const answer = output.map(chunk => {
+      const shaped = chunk as { type: string; text?: string; block?: { type: string; text?: string } }
+      if (shaped.type === 'text-delta') return shaped.text ?? ''
+      return shaped.type === 'block-end' && shaped.block?.type === 'text' ? shaped.block.text ?? '' : ''
+    }).join('')
+    expect(answer.trim()).not.toBe('')
+    expect(JSON.stringify(output)).toContain('done after the restart')
+    expect(JSON.stringify(output)).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(second.followups.filter(followup => !removed.includes(followup.id))).toEqual([])
+
+    // The owner's next prompt goes alone, without the label.
+    const NEW = log.say('n-1', 'and also Y')
+    const labels = second.followups.map(followup => log.say(followup.id, followup.text))
+    const next = collect(adapter.stream(request([Q, A, DEPLOY, AUTO, reply('a-2', 'done after the restart'), ...labels, NEW])))
+    await until(() => second.queries[0]!.sent.length === 1)
+    await sleep(150)
+    expect(everythingSent(second)).toEqual(['and also Y'])
+    expect(everythingSent(second).join('\n')).not.toContain(REATTACHED_TURN_LABEL)
+    second.queries[0]!.push(result('Y done', second.queries[0]!.sent[0]!.uuid!))
+    expect(JSON.stringify(await next)).toContain('Y done')
   })
 
   it.each(RECORDS)('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
