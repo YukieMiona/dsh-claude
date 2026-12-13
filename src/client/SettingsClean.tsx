@@ -1,14 +1,8 @@
 /**
- * The `clean` settings layout, built to the dsh-plugin-ui standard
- * (~/.dsh/skills/dsh-plugin-ui): quiet group labels and hairline rows, no
- * cards (U2); the control follows the value (U3); dependent rows hang under
- * their parent and say why they cannot act (U4); one-sentence descriptions
- * (U5). Colours come only from DSH alias tokens (U1).
-
- *
- * Prototype measurements that chose this form (cards, dropdowns and
- * tooltips each measured against it) are in
- * Desktop/Project/active/workspace/dsh-claude/notes/settings-redo/clean/.
+ * The `clean` settings layout: quiet group labels and hairline rows, no
+ * cards; the control follows the value; dependent rows hang under their
+ * parent and say why they cannot act; one-sentence descriptions. Colours come
+ * only from DSH alias tokens.
  */
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
@@ -129,7 +123,7 @@ export function CleanValueRow({ label, value }: { label: string; value: ReactNod
   )
 }
 
-/** The control a row spec asks for (ADR U3). */
+/** The control a row spec asks for. */
 export function CleanControl({ spec, setting, label, disabled, optionLabel, onChange }: {
   spec: SettingRowSpec
   setting: GlobalSettingView

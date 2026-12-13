@@ -97,7 +97,6 @@ Cleanup removes only installer-written content and refuses to delete user-modifi
 - **Goals** — while a `/goal` holds the session, the composer dock shows the condition, how many times Claude was sent back to work, and a button that clears it.
 - **Send later** — the opened dock has a form that schedules a message for this session: once after a delay or at a chosen time, or repeating hourly or daily. Pending messages are kept on disk, survive a Host restart, and are sent as ordinary user messages; one that falls due while the session has no live agent goes out when the session is next opened.
 - **Long commands** — a blocking Bash call is moved to the background after 5 minutes (`foregroundBashBackgroundMs` in the plugin config; `0` never moves it).
-- **Restarting the Host** — `scripts/restart-dsh-when-idle.sh` waits until no Claude turn is running before it restarts the DSH service, because a restart aborts every open turn.
 - **Bilingual interface** — Ships every user-facing string in both English and Chinese.
 
 ### 3.2 Repository, worktrees, and pull requests
@@ -121,6 +120,7 @@ Cleanup removes only installer-written content and refuses to delete user-modifi
 - **Plan usage** — Reports the signed-in subscription's utilization windows — five-hour, weekly across all models, and weekly per model — with reset countdowns, degrading to unavailable rather than failing on API-key, Bedrock, and Vertex sessions.
 - **Bounded requests and a rationed connection pool** — Caps the plugin's share of the browser's per-origin connections so its own panels can never starve each other or the Host, and gives every route a declared time budget — answers from memory, local Git work, and calls that reach the network each get their own — with the client waiting one round trip longer than the server, so a slow operation reports which budget elapsed instead of hanging in the browser's queue.
 - **Plugin updates** — Checks npm for new releases and updates in place, only when the installation is uniquely identified; local development links are never replaced.
+- **Optional environment variables** — Set them in the environment of the DSH Host process. `CLAUDE_GO_KEY_FILE` names a file with the key of a local Anthropic-compatible gateway. When it is set, session titles and Timeline reports go to that gateway (`CLAUDE_GO_GATEWAY`, default `http://127.0.0.1:3425`) instead of the Claude plan. `DSH_CLAUDE_GIT_CONFIG_GLOBAL` names a Git config file by its absolute path. When it is set and the file exists, Claude processes get it as `GIT_CONFIG_GLOBAL`. Both are off when unset.
 - **Declared Claude preset** — The bundle patch declares the Claude preset as an `@deepseek-ai/dsh-agent-preset` row; its route reuses the active profile package source, so no second client-module Loader appears.
 
 ## 4. Contributing
