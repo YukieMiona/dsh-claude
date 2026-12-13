@@ -151,7 +151,7 @@ export interface ClaudeSupervisorConfig {
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
   /** Start Claude through a keeper process outside the Host's service
-   *  (keeper plan, step 2). Read per process start. Undefined: the Host owns it. */
+   *  Read per process start. Undefined: the Host owns it. */
   keeper?: () => KeeperLaunch | undefined
 }
 
@@ -526,7 +526,7 @@ interface SupervisorEntry {
    *  out or no agent was reachable). The process is busy until its result. */
   orphanScheduledTurn?: boolean
   /** An adopted keeper replays what Claude wrote while no Host was attached.
-   *  The pump waits here until a DSH turn can show it (keeper plan, step 3). */
+   *  The pump waits here until a DSH turn can show it. */
   pumpHold?: Promise<void>
   releasePump?: () => void
   /** Scheduler-fired turns that have started and not yet reported a result.
@@ -4478,7 +4478,7 @@ export class ClaudeSupervisor {
     if (entry.workflowPoll !== undefined) clearInterval(entry.workflowPoll)
     entry.releasePump?.()
     // A Host that unloads leaves a keeper's Claude running, with a record the
-    // next Host adopts (keeper plan, step 3). Any other end still ends Claude.
+    // next Host adopts. Any other end still ends Claude.
     if (reason === PLUGIN_UNLOADED && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null) {
       const promptUuids = [...new Set([...(entry.active?.ownedPromptUuids ?? []), ...entry.sentPrompts])]
       try {

@@ -2,8 +2,7 @@
  *  step proxies.
  *
  *  Both exist for Claude Code's own calls. The Claude preset can also run
- *  another provider (a DSH-native model picked in the same session, 2026-12-10:
- *  `magpie-responses` / Muse). That model saw the mirrors (`Read` with an empty
+ *  another provider (a DSH-native model picked in the same session). That model saw the mirrors (`Read` with an empty
  *  schema) and every call failed with "Claude Code owns execution of Read";
  *  with native steps on, the proxies would also shadow its `bash`, `read` and
  *  `edit` and wait for a Claude result that never comes.

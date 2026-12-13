@@ -127,7 +127,7 @@ export function closingReason(kind: string | undefined): ClosingReason {
 }
 
 /** The closing line: how the turn ended and how long it took. The end time
- *  is the Host's, on the action row right under it (owner, 2026-12-05). */
+ *  is the Host's, on the action row right under it. */
 export function closingLine(reason: ClosingReason, durationMs: number, t: Translate): string {
   const duration = closingDuration(durationMs, t)
   const key = reason === 'stopped' ? 'closingStopped' : reason === 'failed' ? 'closingFailed' : 'closingDone'

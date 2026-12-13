@@ -7,15 +7,14 @@
  *  user's transcript and context. A separate one-shot turn reads a flattened,
  *  size-capped copy of what the session log holds since the owner left.
  *
- *  Route: the Claude subscription only, on the title tier. The OpenCode Go
- *  route would send a wider slice of session text to a third party, and that
- *  use is not approved (2026-12-12). `recapRoutes` is the one place to add a
- *  route later.
+ *  Route: the Claude subscription only, on the title tier. A side-task gateway
+ *  route would send a wider slice of session text to another provider.
+ *  `recapRoutes` is the one place to add a route.
  *
  *  The turn loads no settings file. A user settings `env` block overrides the
  *  endpoint and the `haiku` alias of the process environment, and on a host
  *  whose Claude Code goes through a magpie gateway the alias named a routing
- *  group that also serves OpenCode Go and the Anthropic API (2026-12-13). So
+ *  group that also serves other upstreams and the Anthropic API. So
  *  the route reads only the gateway address and its token from that file and
  *  asks for magpie's subscription model id; with no gateway, the CLI uses its
  *  own Claude sign-in. A gateway that does not know the id fails the recap,

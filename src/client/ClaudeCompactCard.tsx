@@ -5,7 +5,7 @@ import type { ClaudeCodeSettingsKey } from './locales.ts'
 import type { ClaudeClientProjection } from './projection.ts'
 import * as styles from './styles.ts'
 
-/** Context share at which the card offers Claude's /compact (owner, 2026-12-06). */
+/** Context share at which the card offers Claude's /compact. */
 export const COMPACT_AT_PERCENT = 75
 
 /** The Host's context pressure projection, as far as this card reads it. */

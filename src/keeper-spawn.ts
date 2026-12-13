@@ -12,7 +12,7 @@ import type { ClaudeProcess } from './spawn.ts'
 
 /**
  * Claude Code started through a keeper (keeper.ts) instead of as a child of
- * the Host. Step 2 of the keeper plan: the process lives outside the Host's
+ * the Host. The process lives outside the Host's
  * service, but the plugin still ends it on every path that ended it before.
  */
 

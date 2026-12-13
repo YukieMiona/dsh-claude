@@ -148,10 +148,10 @@ describe('summarizeAway', () => {
       // No gateway: the CLI's own Claude sign-in, with no inherited route variable.
       expect(recapRoutes(file, { PATH: '/bin', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-haiku-5-5', CLAUDE_CODE_USE_BEDROCK: '1' }))
         .toEqual([{ model: 'haiku', env: { OPENVIKING_MEMORY_ENABLED: '0', PATH: '/bin' } }])
-      // A magpie gateway: its address and token, and the subscription id, never the alias.
-      await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-haiku-5-5[1m]', ANTHROPIC_SMALL_FAST_MODEL: 'auto/x' } }))
+      // A gateway: its address and token, and the subscription id, never the alias.
+      await writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'auto/claude-haiku-5-5[1m]', ANTHROPIC_SMALL_FAST_MODEL: 'auto/x' } }))
       expect(recapRoutes(file, { PATH: '/bin', ANTHROPIC_BASE_URL: 'http://other' }))
-        .toEqual([{ model: GATEWAY_RECAP_MODEL, env: { OPENVIKING_MEMORY_ENABLED: '0', PATH: '/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 't' } }])
+        .toEqual([{ model: GATEWAY_RECAP_MODEL, env: { OPENVIKING_MEMORY_ENABLED: '0', PATH: '/bin', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080', ANTHROPIC_AUTH_TOKEN: 't' } }])
       expect(GATEWAY_RECAP_MODEL).toBe('claude/claude-haiku-5-5')
     } finally {
       await rm(root, { recursive: true, force: true })

@@ -15,7 +15,7 @@ describe('ClaudeOnlyToolRegistry', () => {
     expect(seesClaudeTools(agentOn(undefined))).toBe(true)
   })
 
-  // 2026-12-10: Muse in the Claude preset saw the mirrors and every call failed.
+  // A non-Claude agent in the Claude preset saw the mirrors and every call failed.
   it('hides them from the steps of another provider, so its own tools resolve', () => {
     const registry = new ClaudeOnlyToolRegistry<{ name: string }>()
     registry.register({ name: 'Read' })

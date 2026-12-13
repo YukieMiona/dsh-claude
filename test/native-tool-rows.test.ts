@@ -228,7 +228,7 @@ describe('native tool rows', () => {
   // DSH can die at any row of a native turn. On reopen the Host appends its
   // own crash closers (dsh-session interruptedTurnClosers: an error result for
   // each announced call left open, then step/end and turn/end). Every cut of a
-  // turn written by these rows must load after that repair (keeper plan, step 0).
+  // turn written by these rows must load after that repair.
   it.runIf(existsSync(hostEntry))('loads after the Host crash repair at every cut of a turn', async () => {
     const loader = await hostLogLoader(hostEntry)
     const session = await import('/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session/lib/index.js' as string) as { interruptedTurnClosers: (events: readonly unknown[]) => unknown[] }

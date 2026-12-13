@@ -121,13 +121,13 @@ describe('direct prompt resolution', () => {
   })
 
   it('sends a subagent notice that arrives after an answer, marked as DSH, not the older prompt', async () => {
-    // 2026-12-10: Muse finished under a Claude lead; the notice was filtered
+    // A background subagent finished under a Claude lead; the notice was filtered
     // out, so Claude never read the result. A turn it starts alone must not
     // resend the owner's earlier prompt either.
-    const answer = { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'started muse-review' }] }
-    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'Background subagent muse-review finished.' }], source: { kind: 'subagent-settled', form: 'notice', summary: 's' } }
+    const answer = { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'started code-review' }] }
+    const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'Background subagent code-review finished.' }], source: { kind: 'subagent-settled', form: 'notice', summary: 's' } }
     const prompt = await resolveDirectUserPrompt([user('review 7afcf0c'), answer, settled] as never, attachmentStore())
-    expect(prompt).toBe('<dsh-notice source="subagent-settled">\nThis notice comes from DSH, not from the owner.\nBackground subagent muse-review finished.\n</dsh-notice>')
+    expect(prompt).toBe('<dsh-notice source="subagent-settled">\nThis notice comes from DSH, not from the owner.\nBackground subagent code-review finished.\n</dsh-notice>')
   })
 
   it('keeps every input after the last answer: the owner\'s message and a notice in one step', async () => {
@@ -146,7 +146,7 @@ describe('direct prompt resolution', () => {
   })
 
   it('steers every message that arrived between two steps, not only the newest', async () => {
-    // Muse review, 2026-12-10: the steered list has no assistant message, so
+    // The steered list has no assistant message, so
     // the turn-input rule kept only its newest entry.
     const settled = { id: 'n-1', role: 'user', content: [{ type: 'text', text: 'a finished' }], source: { kind: 'subagent-settled' } }
     const prompt = await resolveInputs([user('stop after this'), settled] as never, attachmentStore())
@@ -963,7 +963,7 @@ describe('DSH stream mapping under the native renderer', () => {
     expect(chunks.filter(chunk => chunk.type === 'block-end')).toEqual([{ type: 'block-end', index: 0, block: { type: 'text', text: 'Waiting.\n\nDone.' } }])
   })
 
-  /** The flicker the owner saw (2026-12-10): a text block that streamed and
+  /** A flicker: a text block that streamed and
    *  then ended empty, its text drawn again in a later block. */
   function erasedTexts(chunks: readonly StreamChunk[]): string[] {
     const streamed = new Map<number, string>()
@@ -976,7 +976,7 @@ describe('DSH stream mapping under the native renderer', () => {
   }
 
   it('draws settled thinking ahead of the streaming answer and never erases the answer', async () => {
-    // The order a recorded step took (session d0444ce2, turn 1 step 2): the
+    // The order a recorded step takes: the
     // thinking settles, the answer streams, then the final blocks come. The
     // supervisor leaves the thinking drawn live out of them.
     const answer = 'ls 列出了三项。TCP 需要三次握手，因为双方都要确认对方的初始序列号。'

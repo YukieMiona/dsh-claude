@@ -1,4 +1,4 @@
-/** Option copy keys of the global settings, shared by the page and scripts/settings-manifest.mts. */
+/** Option copy keys of the global settings, shared by the settings page and its manifest. */
 
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
