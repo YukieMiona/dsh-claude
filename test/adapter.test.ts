@@ -685,10 +685,19 @@ describe('Claude Code model catalog', () => {
 
 describe('reasoning effort', () => {
   it('advertises the seven Claude thinking modes for selector surfaces', async () => {
-    const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
-    const info = await adapter.resolveModel('claude', 'sonnet')
-    expect(info.reasoning?.efforts.map(effort => effort.id)).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'])
-    expect(info.reasoning?.defaultEffort).toBeUndefined()
+    // An empty home: the host's own Claude settings must not set the default.
+    const home = process.env.HOME
+    const root = await mkdtemp(join(tmpdir(), 'dsh-claude-effort-home-'))
+    try {
+      process.env.HOME = root
+      const adapter = new ClaudeCodeAdapter(supervisorEvents([]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+      const info = await adapter.resolveModel('claude', 'sonnet')
+      expect(info.reasoning?.efforts.map(effort => effort.id)).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'])
+      expect(info.reasoning?.defaultEffort).toBeUndefined()
+    } finally {
+      process.env.HOME = home
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('offers the effortLevel of the Claude settings file as the default effort', async () => {
