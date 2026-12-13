@@ -252,25 +252,32 @@ export function detachedKeepers(root = defaultKeeperRoot()): Array<{
 /** Adopt records of keepers whose Claude has exited (or whose keeper is
  *  gone) before any Host adopted them. Nothing can adopt these; what their
  *  Claude acknowledged is still in its Claude session's transcript. */
-export function endedKeeperRecords(root = defaultKeeperRoot()): Array<{ readonly dir: string; readonly record: KeeperAdoptRecord }> {
+export function endedKeeperRecords(root = defaultKeeperRoot()): Array<{
+  readonly dir: string
+  readonly record: KeeperAdoptRecord
+  /** When the unloading Host wrote the record (its mtime), as in detachedKeepers. */
+  readonly writtenAt: number
+}> {
   let names: string[]
   try {
     names = readdirSync(root)
   } catch {
     return []
   }
-  const found: Array<{ dir: string; record: KeeperAdoptRecord }> = []
+  const found: Array<{ dir: string; record: KeeperAdoptRecord; writtenAt: number }> = []
   for (const name of names) {
     const dir = join(root, name)
     const info = readKeeperInfo(dir)
     if (info === undefined || (info.exit === null && alive(info.pid))) continue
     let record: unknown
+    let writtenAt: number
     try {
       record = JSON.parse(readFileSync(join(dir, ADOPT_FILE), 'utf8'))
+      writtenAt = statSync(join(dir, ADOPT_FILE)).mtimeMs
     } catch {
       continue
     }
-    if (isAdoptRecord(record)) found.push({ dir, record })
+    if (isAdoptRecord(record)) found.push({ dir, record, writtenAt })
   }
   return found
 }

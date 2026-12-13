@@ -1222,9 +1222,16 @@ export class ClaudeSupervisor {
    *  resume of that session must not get them again. Its pending ids died
    *  with the process (S8). Each record is read once, then removed. */
   #restoreEnded(root?: string, sessionId?: string): void {
-    for (const { dir, record } of endedKeeperRecords(root)) {
+    for (const { dir, record, writtenAt } of endedKeeperRecords(root)) {
       if (sessionId !== undefined && record.sessionId !== sessionId) continue
       if (record.messageIds !== undefined && record.claudeSessionId !== undefined) this.#receive(record.claudeSessionId, record.messageIds)
+      // A mid-turn record without ids (a plugin before 2026-12-13): its write
+      // time is the only mark of what the kept Claude got from the earlier
+      // Host, as for an adoption that failed. Without it, the resumed Claude
+      // session got the cut-short turn's parts again (L3).
+      else if (record.messageIds === undefined && record.midTurn) {
+        this.#legacyKept.set(record.sessionId, Math.max(writtenAt, this.#legacyKept.get(record.sessionId) ?? 0))
+      }
       removeAdoptRecord(dir)
     }
   }

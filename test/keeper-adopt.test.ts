@@ -841,6 +841,32 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent.join('\n')).not.toContain('deploy X')
   })
 
+  it('L3: a keeper of a record without ids dies while no Host runs; the auto-resume does not send deploy X again into the same Claude session', async () => {
+    const root = fixtureRoot()
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, true)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    process.kill(readKeeperInfo(kept!.dir)!.claudePid!, 'SIGKILL')
+    await until(() => detachedKeepers(join(root, 'keepers')).length === 0)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const second = harness(root, false, { status: 'running', events: log.events })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toEqual([])
+    const resumed = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await until(() => second.queries.length === 1)
+    expect(second.queries[0]!.options.resume).toBe('claude-1')
+    second.queries[0]!.push(init)
+    await until(() => second.queries[0]!.sent.length === 1)
+    await sleep(150)
+    const sent = everythingSent(second)
+    second.queries[0]!.push(result('ok', second.queries[0]!.sent[0]!.uuid!))
+    await resumed.catch(() => undefined)
+    // Nothing runs the cut-short turn any more: the auto-resume goes, deploy X does not.
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(AUTO_TEXT)
+    expect(sent[0]).not.toContain('deploy X')
+  })
+
   it.each(RECORDS)('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
     const root = fixtureRoot()
     const { log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
