@@ -651,9 +651,13 @@ type ClaudeTurnStreamEvent = {
 {
   type: 'answer';
   text: string;
-} | {
+} |
+/** `visible`: the turn has no Claude output, so the adapter shows `text`
+ *  as its answer. A Host turn with an empty answer is drawn blank. */
+{
   type: 'complete';
   text: string;
+  visible?: true;
 } |
 /** Native steps: the proxied calls of one Claude model response. The
  *  adapter ends the DSH step with them as `tool-call` blocks. */
@@ -662,9 +666,30 @@ type ClaudeTurnStreamEvent = {
   calls: readonly StepToolCall[];
 };
 type ClaudeThinkingMode = 'off' | 'ultracode' | EffortLevel;
+/** One DSH message of a turn, as Claude would read it. */
+interface ClaudeTurnInput {
+  /** The DSH message id. Without one the input is always sent. */
+  readonly id?: string;
+  /** The Host's session-auto-resume of a turn a restart cut short. */
+  readonly autoResume?: true;
+  readonly prompt: SDKUserMessage['message']['content'];
+}
 interface ClaudeTurnRequest {
   agent: Agent;
-  prompt: SDKUserMessage['message']['content'];
+  /** A ready prompt, sent as it is (its id is `messageId`). Give this or `inputs`. */
+  prompt?: SDKUserMessage['message']['content'];
+  /** The turn's DSH messages. After admission, and after a keeper takeover
+   *  or adoption restored what the kept Claude holds, the supervisor drops
+   *  the ones the Claude session about to run the turn already has, and
+   *  then sends the rest, draws a kept turn, or closes. Deciding before
+   *  admission missed the restored ids (2026-12-13). */
+  inputs?: {
+    readonly parts: readonly ClaudeTurnInput[];
+    /** Builds the prompt from the parts left to send. Called once, and only
+     *  when the turn sends: what it takes along (review comments, runtime
+     *  context) then reaches Claude. A turn that sends nothing leaves them. */
+    readonly compose: (parts: readonly ClaudeTurnInput[]) => SDKUserMessage['message']['content'];
+  };
   model?: string;
   thinkingMode?: ClaudeThinkingMode;
   /** The renderer this turn is produced for, frozen by the caller before the
@@ -803,7 +828,9 @@ declare class ClaudeSupervisor {
   deliverSteering(sessionId: string, prompt: SDKUserMessage['message']['content'],
   /** The DSH messages this prompt carries, so a later step does not send them again. */
   messageIds?: readonly string[]): ClaudeSteeringOutcome;
-  /** Whether the DSH message `messageId` was already steered into this session's Claude process. */
+  /** Whether the Claude this session runs now has the DSH message
+   *  `messageId` (steered into a turn, or sent as a turn's prompt), or must
+   *  never get it (the label of a scheduled follow-up whose turn ran). */
   wasSteered(sessionId: string, messageId: string): boolean;
   /** Native steps: the Host started the next step of `agent`'s running
    *  turn. Moves the turn's cursor to that step and lets the pump go on.
