@@ -1089,13 +1089,12 @@ describe('inputs after a restart that reattached a running turn (2026-12-13)', (
   const answer = (text: string) => ({ id: crypto.randomUUID(), role: 'assistant', content: [{ type: 'text', text }] })
   const autoResume = { id: 'resume-1', role: 'user', content: [{ type: 'text', text: 'Continue from where you left off.' }], source: { kind: 'session-auto-resume' } }
 
-  function inputSupervisor(sent: (id: string) => boolean = () => false, keeperResumed = false) {
-    const calls: Array<{ prompt: unknown; messageIds?: readonly string[] }> = []
+  function inputSupervisor(sent: (id: string) => boolean = () => false) {
+    const calls: Array<{ prompt: unknown; messageIds?: readonly string[]; resumeOnly?: true }> = []
     const supervisor = {
       contextWindow: () => undefined,
       wasSteered: (_session: string, id: string) => sent(id),
-      consumeKeeperResume: () => keeperResumed,
-      runTurn: (request: { prompt: unknown; messageIds?: readonly string[] }) => {
+      runTurn: (request: { prompt: unknown; messageIds?: readonly string[]; resumeOnly?: true }) => {
         calls.push(request)
         return (async function* () { yield { type: 'complete', text: 'ok' } as ClaudeTurnStreamEvent })()
       },
@@ -1140,19 +1139,22 @@ describe('inputs after a restart that reattached a running turn (2026-12-13)', (
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
   })
 
-  it('sends nothing for the Host\'s auto-resume after the plugin reattached the running turn', async () => {
-    const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
-    const { adapter, calls } = inputSupervisor(() => false, true)
-    const chunks = await run(adapter, [user('older'), sentinel, answer('done'), autoResume])
-    expect(calls).toEqual([])
-    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } })
-  })
-
-  it('sends the Host\'s auto-resume as a DSH notice when no kept Claude went on', async () => {
+  it('runs the Host\'s auto-resume as a resume-only turn, so a reattached Claude turn is drawn in it', async () => {
+    // Defect A (2026-12-13): the adapter answered the auto-resume itself, and
+    // the reattached turn waiting for a DSH turn was never drawn.
     const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
     const { adapter, calls } = inputSupervisor()
     await run(adapter, [user('older'), sentinel, answer('done'), autoResume])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.resumeOnly).toBe(true)
+    // The notice stays the prompt: with no kept Claude, the supervisor sends it.
     expect(calls[0]!.prompt).toBe('<dsh-notice source="session-auto-resume">\nThis notice comes from DSH, not from the owner.\nContinue from where you left off.\n</dsh-notice>')
+  })
+
+  it('does not mark a turn resume-only when it carries more than the auto-resume', async () => {
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('older'), answer('done'), { ...user('deploy X'), id: 'd-1' }, autoResume])
+    expect(calls[0]!.resumeOnly).toBeUndefined()
   })
 
   it('shows the text of a turn the supervisor closes without Claude', async () => {

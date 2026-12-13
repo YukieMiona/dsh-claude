@@ -24,7 +24,7 @@ import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
 import { isAutoResumeMessage, isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
-import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
+import { ALREADY_SENT_TO_CLAUDE, SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
 
 const THINKING_MODES = [
@@ -167,10 +167,7 @@ export function livePieces(text: string): string[] {
   return pieces
 }
 
-/** The answer of a turn whose inputs Claude already has: nothing is sent.
- *  The Host draws a turn with an empty answer blank, and leaves it out of the
- *  model view. */
-export const ALREADY_SENT_TO_CLAUDE = '_Claude Code already has this input; its work is shown in an earlier turn._'
+export { ALREADY_SENT_TO_CLAUDE }
 
 /** A supervisor turn label (turn-labels.ts) that is not the turn's own
  *  newest input. The label of a follow-up turn whose answer the Host dropped
@@ -551,6 +548,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     }
     let prompt: ClaudePrompt
     let messageIds: string[]
+    let resumeOnly = false
     try {
       // A turn that ended just after a message was steered into it leaves
       // that message after its last answer; it was read already. A prompt a
@@ -560,10 +558,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         (typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id))
         && !staleTurnLabel(inputs, at)
       ))
-      // Claude has every input already, or the Host auto-resumes a turn the
-      // kept Claude goes on with: sending would repeat a prompt (2026-12-13).
-      if (inputs.length > 0 && (unread.length === 0
-        || (unread.every(isAutoResumeMessage) && this.#supervisor.consumeKeeperResume(agentId)))) {
+      // Claude has every input already: sending would repeat a prompt (2026-12-13).
+      if (inputs.length > 0 && unread.length === 0) {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -571,6 +567,11 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
       prompt = await resolveInputs(unread, this.#attachments, options.signal)
       messageIds = unread.flatMap(message => typeof message.id === 'string' ? [message.id] : [])
+      // Only the Host's auto-resume: the supervisor decides. A kept Claude that
+      // goes on with the interrupted turn is drawn in this turn and gets
+      // nothing; answering here instead left that turn with no DSH turn to
+      // draw it, and its answer was lost (2026-12-13).
+      resumeOnly = unread.length > 0 && unread.every(isAutoResumeMessage)
     } catch (error) {
       if ((error as Error).name !== 'AbortError') throw error
       yield {
@@ -601,6 +602,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       agent,
       ...(messageId === undefined ? {} : { messageId }),
       ...(messageIds.length === 0 ? {} : { messageIds }),
+      ...(resumeOnly ? { resumeOnly: true as const } : {}),
       ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
       // A slash command must start the prompt, or Claude Code takes it as
       // text: review comments and runtime context wait for the next turn.

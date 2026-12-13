@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { FOREIGN_TURN_LABEL, REATTACHED_TURN_LABEL, TASK_REACTION_LABEL } from './turn-labels.ts'
+import { ALREADY_SENT_TO_CLAUDE, FOREIGN_TURN_LABEL, REATTACHED_TURN_LABEL, TASK_REACTION_LABEL } from './turn-labels.ts'
 import { readFile } from 'node:fs/promises'
 import {
   query as claudeQuery,
@@ -282,6 +282,11 @@ export interface ClaudeTurnRequest {
   /** Every DSH message the prompt carries. Once sent, a later turn must not
    *  send them again (see steeredMessageIds). */
   messageIds?: readonly string[]
+  /** The prompt is only the Host's session-auto-resume of a turn a restart
+   *  cut short. If this Host took that Claude turn over from a keeper, the
+   *  turn draws it (or closes, if it was shown already) and sends nothing;
+   *  otherwise the prompt goes to Claude as usual. */
+  resumeOnly?: true
   /** Native steps: Claude tool names whose root calls go through the DSH
    *  loop (native-steps.ts). Empty or omitted: every call keeps the rows path. */
   proxiedTools?: ReadonlySet<string>
@@ -545,6 +550,14 @@ interface SupervisorEntry {
 }
 
 /** The folder a session's CLI runs in. */
+/** Note DSH messages this process's Claude already has (steeredMessageIds). */
+function rememberMessageIds(entry: Pick<SupervisorEntry, 'steeredMessageIds'>, ids: readonly string[]): void {
+  for (const id of ids) {
+    entry.steeredMessageIds.add(id)
+    if (entry.steeredMessageIds.size > MAX_STEERED_MESSAGE_IDS) entry.steeredMessageIds.delete(entry.steeredMessageIds.values().next().value!)
+  }
+}
+
 function agentCwd(agent: Agent): string {
   return agent.session.header.cwd ?? process.cwd()
 }
@@ -1209,6 +1222,7 @@ export class ClaudeSupervisor {
     const entry = await this.#createEntry(agent, record.model, record.thinkingMode as ClaudeThinkingMode | undefined, undefined, undefined, dir)
     keeperTrace(`${sessionId}: attached; waiting for SDK initialization`)
     for (const uuid of record.promptUuids) entry.sentPrompts.add(uuid)
+    rememberMessageIds(entry, record.messageIds ?? [])
     this.#entries.set(sessionId, entry)
     try {
       await entry.sdkInitialization
@@ -1535,10 +1549,10 @@ export class ClaudeSupervisor {
   /** The turn for a follow-up whose scheduled turn is already gone (it timed
    *  out, a user prompt took it over, or its process ended). Nothing is sent:
    *  sending the label would run the loop body a second time. */
-  #closedTurn(sessionId: string): AsyncIterable<ClaudeTurnStreamEvent> {
-    this.#logger?.warn(`dsh-claude: scheduled Claude Code turn in ${sessionId} was already handled; its follow-up turn closes empty`)
+  #closedTurn(sessionId: string, text = SCHEDULED_TURN_ALREADY_SHOWN): AsyncIterable<ClaudeTurnStreamEvent> {
+    this.#logger?.warn(`dsh-claude: Claude Code turn in ${sessionId} was already handled; its DSH turn closes without Claude`)
     const output = new AsyncQueue<ClaudeTurnStreamEvent>()
-    output.push({ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN, visible: true })
+    output.push({ type: 'complete', text, visible: true })
     output.close()
     return output
   }
@@ -1562,10 +1576,7 @@ export class ClaudeSupervisor {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active
     if (entry === undefined || active === undefined || !this.canSteer(sessionId)) return 'unavailable'
-    for (const id of messageIds) {
-      entry.steeredMessageIds.add(id)
-      if (entry.steeredMessageIds.size > MAX_STEERED_MESSAGE_IDS) entry.steeredMessageIds.delete(entry.steeredMessageIds.values().next().value!)
-    }
+    rememberMessageIds(entry, messageIds)
     const uuid = randomUUID()
     const goal = goalCommand(promptText(prompt))
     if (goal?.kind === 'set') this.#goals.set(sessionId, { condition: goal.condition, setAt: Date.now(), rounds: 0 })
@@ -1794,6 +1805,7 @@ export class ClaudeSupervisor {
       entry = undefined
     }
     let tookOverMidTurn = false
+    let keptPromptUuids: readonly string[] = []
     if (entry === undefined) {
       await this.#makeRoom()
       await throwIfUnavailable()
@@ -1819,6 +1831,8 @@ export class ClaudeSupervisor {
         )
         if (kept !== undefined) {
           for (const uuid of kept.record.promptUuids) entry.sentPrompts.add(uuid)
+          rememberMessageIds(entry, kept.record.messageIds ?? [])
+          keptPromptUuids = kept.record.promptUuids
           removeAdoptRecord(kept.dir)
           this.#logger?.warn(`dsh-claude: a turn in ${sessionId} took over Claude Code from keeper ${kept.dir}`)
         }
@@ -1834,6 +1848,14 @@ export class ClaudeSupervisor {
       throw new Error(`dsh-claude: live agent identity changed for session ${sessionId}`)
     }
     if (entry.active !== undefined || entry.state === 'interrupting') throw new ClaudeTurnBusyError(sessionId)
+    // The Host's auto-resume of a turn this Host took over from a keeper: the
+    // kept Claude goes on with it, so nothing is sent. A reattached turn still
+    // waiting for a DSH turn is drawn here; it may be the only turn that can
+    // (2026-12-13). With none left, it was shown already.
+    const resumeWithoutInput = request.resumeOnly === true && this.consumeKeeperResume(sessionId)
+    if (resumeWithoutInput && entry.adoption === undefined && !tookOverMidTurn) {
+      return this.#closedTurn(sessionId, ALREADY_SENT_TO_CLAUDE)
+    }
     try {
       const initialization = withAbort(entry.sdkInitialization, cancellationSignal)
       await (abortDuringAdmission ? withAbort(initialization, request.signal) : initialization)
@@ -2026,13 +2048,16 @@ export class ClaudeSupervisor {
       // A turn reattached after a restart closes on the result of the prompt
       // the earlier Host sent. A user prompt that draws it instead must not:
       // that result is then a late answer, and the prompt's own closes the turn.
-      if (request.messageId === adoption.followupId) for (const uuid of adoption.ownedPromptUuids ?? []) active.ownedPromptUuids.add(uuid)
+      const drawsOnly = request.messageId === adoption.followupId || resumeWithoutInput
+      if (drawsOnly) for (const uuid of adoption.ownedPromptUuids ?? []) active.ownedPromptUuids.add(uuid)
       adoption.attach()
       // The turn now owns what the replay answers; let the pump read it.
       entry.releasePump?.()
+      // An auto-resume turn draws it in place of the follow-up: take that back.
+      if (resumeWithoutInput && request.messageId !== adoption.followupId) request.agent.inbox.remove(adoption.followupId as never)
       // The CLI's scheduler already started this turn; DSH only needed a turn
       // to draw it in, so there is nothing to send.
-      if (request.messageId === adoption.followupId) return active.output
+      if (drawsOnly) return active.output
       // A user prompt reached DSH first and now draws the scheduled turn. The
       // CLI queues the prompt behind it, so the scheduled turn's result lands
       // as a progress segment and the prompt's own result ends this turn.
@@ -2043,6 +2068,12 @@ export class ClaudeSupervisor {
       request.agent.inbox.remove(adoption.followupId as never)
     }
     entry.releasePump?.()
+    if (resumeWithoutInput) {
+      // This auto-resume turn took the kept Claude over mid-turn: it closes on
+      // the result of the prompt the earlier Host sent.
+      for (const uuid of keptPromptUuids) active.ownedPromptUuids.add(uuid)
+      return active.output
+    }
     if (isLoopCommand(text)) {
       this.#loop(sessionId).command = text
       active.loopTurn = true
@@ -2053,10 +2084,7 @@ export class ClaudeSupervisor {
     else if (goal?.kind === 'clear') this.#goals.delete(sessionId)
     active.promptSent = true
     entry.sentPrompts.add(promptUuid)
-    for (const id of request.messageIds ?? []) {
-      entry.steeredMessageIds.add(id)
-      if (entry.steeredMessageIds.size > MAX_STEERED_MESSAGE_IDS) entry.steeredMessageIds.delete(entry.steeredMessageIds.values().next().value!)
-    }
+    rememberMessageIds(entry, request.messageIds ?? [])
     entry.input.push(sdkUserMessage(request.prompt, promptUuid))
     return active.output
   }
@@ -4223,6 +4251,9 @@ export class ClaudeSupervisor {
           // still go in the record, to recognise a late answer.
           midTurn: entry.active !== undefined || entry.adoption !== undefined,
           promptUuids,
+          // The DSH side of the same prompts: the next Host must not send
+          // them again into this Claude (2026-12-13).
+          messageIds: [...entry.steeredMessageIds],
         })
         entry.process.detach()
         this.#logger?.warn(`dsh-claude: left Claude Code for ${entry.sessionId} running in keeper ${entry.process.dir}`)

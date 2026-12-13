@@ -144,6 +144,10 @@ export interface KeeperAdoptRecord {
   readonly midTurn: boolean
   /** Prompt ids whose result the reattached turn may close on. */
   readonly promptUuids: readonly string[]
+  /** DSH messages this Claude already got, as a prompt or steered into a
+   *  turn, so the next Host does not send them again. Absent in a record
+   *  of a plugin before 2026-12-13. */
+  readonly messageIds?: readonly string[]
 }
 
 const ADOPT_FILE = 'adopt.json'
@@ -169,6 +173,7 @@ function isAdoptRecord(value: unknown): value is KeeperAdoptRecord {
   return typeof record.sessionId === 'string' && typeof record.model === 'string' && typeof record.midTurn === 'boolean'
     && Array.isArray(record.promptUuids) && record.promptUuids.every(uuid => typeof uuid === 'string')
     && (record.thinkingMode === undefined || typeof record.thinkingMode === 'string')
+    && (record.messageIds === undefined || (Array.isArray(record.messageIds) && record.messageIds.every(id => typeof id === 'string')))
 }
 
 function alive(pid: number): boolean {
