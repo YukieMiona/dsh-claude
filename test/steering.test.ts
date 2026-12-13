@@ -142,7 +142,7 @@ describe('steering bridge', () => {
   it('hands a subagent notice to the running turn, marked as DSH', async () => {
     // A lead that waits for its DSH subagent reads the result in the same turn.
     const deliverSteering = vi.fn(() => 'delivered' as const)
-    const notice = { ...userMessage('Background subagent muse-review finished.'), source: { kind: 'subagent-settled', form: 'notice', summary: 's' } } as unknown as UserMessage
+    const notice = { ...userMessage('Background subagent code-review finished.'), source: { kind: 'subagent-settled', form: 'notice', summary: 's' } } as unknown as UserMessage
     const pending = [notice]
     const agent = fakeAgent(pending)
     const { insert } = mount({ canSteer: () => true, deliverSteering })
