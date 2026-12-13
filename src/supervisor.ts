@@ -285,6 +285,9 @@ export interface ClaudeSupervisorSnapshot {
   model: string
   thinkingMode?: ClaudeThinkingMode
   lastUsedAt: number
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true
 }
 
 export class ClaudeTurnBusyError extends Error {
@@ -952,6 +955,10 @@ export class ClaudeSupervisor {
       model: entry.model,
       ...(entry.thinkingMode === undefined ? {} : { thinkingMode: entry.thinkingMode }),
       lastUsedAt: entry.lastUsedAt,
+      ...((entry.state === 'running' || entry.state === 'interrupting') && entry.active !== undefined
+        && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null
+        ? { keptTurn: true as const }
+        : {}),
     }))
   }
 

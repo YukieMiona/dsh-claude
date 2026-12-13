@@ -162,6 +162,22 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(readKeeperInfo(left[0]!.dir)).toMatchObject({ exit: null })
   })
 
+  it('marks only a running turn in a live keeper as kept, for the idle restart', async () => {
+    const root = fixtureRoot()
+    const first = harness(root)
+    const turn = first.supervisor.runTurn({ agent: first.agent, prompt: 'work on it', model: 'default' })
+    await until(() => first.queries.length === 1)
+    first.queries[0]!.push(init)
+    await until(() => first.queries[0]!.sent.length === 1)
+    expect(first.supervisor.snapshots()[0]).toMatchObject({ state: 'running', keptTurn: true })
+    first.queries[0]!.push(result('done', first.queries[0]!.sent[0]!.uuid!))
+    await drain(await turn)
+    // The keeper stays up while idle; a later turn of another agent in this
+    // session must not count as held by it (review of PR #5, 2026-12-13).
+    expect(first.supervisor.snapshots()[0]!.keptTurn).toBeUndefined()
+    await first.supervisor.disposeSession('kept-session')
+  })
+
   it('ends Claude on any other end, such as a session reset', async () => {
     const root = fixtureRoot()
     const first = harness(root)
