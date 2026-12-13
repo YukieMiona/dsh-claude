@@ -36,7 +36,7 @@ export function goRoute(
     model: routed,
     env: {
       ...rest,
-      ANTHROPIC_BASE_URL: env.CLAUDE_GO_GATEWAY ?? GO_GATEWAY,
+      ANTHROPIC_BASE_URL: env.CLAUDE_GO_GATEWAY || GO_GATEWAY,
       ANTHROPIC_AUTH_TOKEN: key,
       // Claude Code's own background helpers must stay on a model Go serves.
       ANTHROPIC_MODEL: routed,
