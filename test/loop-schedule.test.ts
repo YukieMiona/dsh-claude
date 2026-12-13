@@ -57,8 +57,11 @@ function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undef
     { type: 'step/start', data: { turn: 1, step: 1 }, seq: 1, time: 2 },
   ]
   const followups: Followup[] = []
+  const state = { status: 'idle' as 'idle' | 'running' }
   const agent = {
     id: 'loop-session',
+    get status() { return state.status },
+    inbox: { remove: vi.fn((_id: string) => true) },
     session: {
       header: { cwd: '/workspace' },
       snapshotEvents: () => Object.freeze([...events]),
@@ -90,7 +93,7 @@ function harness(idleTimeoutMs = 60_000, saves: Array<[string, SavedLoop | undef
   })
   /** What DSH does with a follow-up: open a turn for that very message. */
   const answer = (followup: Followup, model = 'default') => supervisor.runTurn({ agent, prompt: followup.text, messageId: followup.id, model })
-  return { supervisor, queries, agent, followups, warnings, approvals, answer }
+  return { supervisor, queries, agent, followups, warnings, approvals, answer, events, state }
 }
 
 const init = () => ({ type: 'system', subtype: 'init', session_id: 'claude-1', claude_code_version: '2.1.318', cwd: '/workspace' }) as SDKMessage
@@ -361,7 +364,7 @@ describe('Claude Code /loop under the supervisor', () => {
     query.push(result('ran unseen'))
 
     const events = await drain(await h.answer(followup))
-    expect(events).toEqual([{ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN }])
+    expect(events).toEqual([{ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN, visible: true }])
     expect(query.sentText).toEqual(['/loop check CI'])
     await h.supervisor.dispose()
   })
@@ -378,8 +381,79 @@ describe('Claude Code /loop under the supervisor', () => {
     query.push(result('Sunny.', { user_message_uuid: query.sent[1]!.uuid }))
     expect(await drain(user)).toContainEqual({ type: 'complete', text: 'Sunny.' })
 
-    expect(await drain(await h.answer(followup))).toEqual([{ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN }])
+    expect(await drain(await h.answer(followup))).toEqual([{ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN, visible: true }])
     expect(query.sentText).toEqual(['/loop check CI', 'what is the weather'])
+    await h.supervisor.dispose()
+  })
+
+  it('remembers the DSH messages a turn sent and the follow-ups it handled, so neither goes to Claude again', async () => {
+    const h = harness()
+    const scheduledFor = Date.now() + 120_000
+    const stream = await h.supervisor.runTurn({ agent: h.agent, prompt: '/loop check CI', messageIds: ['m-1'], model: 'default' })
+    const query = h.queries[0]!
+    query.push(init())
+    for (const message of scheduleWakeup('tool-wake-1', scheduledFor)) query.push(message)
+    query.push(result('Waiting for CI.', { user_message_uuid: query.sent[0]?.uuid }))
+    await drain(stream)
+    expect(h.supervisor.wasSteered('loop-session', 'm-1')).toBe(true)
+
+    const followup = await fireWakeup(h, query, scheduledFor)
+    await vi.advanceTimersByTimeAsync(121_000)
+    query.push(result('ran unseen'))
+    expect(h.supervisor.wasSteered('loop-session', followup.id)).toBe(false)
+    await drain(await h.answer(followup))
+    expect(h.supervisor.wasSteered('loop-session', followup.id)).toBe(true)
+    await h.supervisor.dispose()
+  })
+
+  it('takes back the queued follow-up when a user prompt draws the scheduled turn', async () => {
+    // 2026-12-13: a reattach follow-up stayed queued after a user turn drew
+    // the adoption, and later opened a turn with an empty answer.
+    const h = harness()
+    const scheduledFor = Date.now() + 120_000
+    const query = await startLoop(h, scheduledFor)
+    const followup = await fireWakeup(h, query, scheduledFor)
+
+    const user = await h.supervisor.runTurn({ agent: h.agent, prompt: 'what is the weather', messageId: 'user-message', model: 'default' })
+    await vi.waitFor(() => { expect(query.sentText).toEqual(['/loop check CI', 'what is the weather']) })
+    expect(h.agent.inbox.remove).toHaveBeenCalledWith(followup.id)
+    query.push(result('CI is green.', { queued_turn_count: 1 }))
+    query.push(result('Sunny.', { user_message_uuid: query.sent[1]!.uuid }))
+    await drain(user)
+    await h.supervisor.dispose()
+  })
+
+  it('asks for no follow-up while a DSH turn has started but not reached the supervisor yet', async () => {
+    // 2026-12-13: the Host had started the sentinel's turn 175 ms before its
+    // runTurn was admitted; the follow-up queued then became an empty turn.
+    const h = harness()
+    const scheduledFor = Date.now() + 120_000
+    const query = await startLoop(h, scheduledFor)
+    h.events.push({ type: 'turn/end', data: { turn: 1 }, seq: h.events.length, time: Date.now() })
+    h.events.push({ type: 'turn/start', data: { turn: 2 }, seq: h.events.length, time: Date.now() })
+    h.state.status = 'running'
+    query.push(wakeupStarted(scheduledFor))
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.followups).toHaveLength(0)
+
+    h.events.push({ type: 'step/start', data: { turn: 2, step: 1 }, seq: h.events.length, time: Date.now() })
+    const user = await h.supervisor.runTurn({ agent: h.agent, prompt: 'what is the weather', messageId: 'user-message', model: 'default' })
+    await vi.waitFor(() => { expect(query.sentText).toEqual(['/loop check CI', 'what is the weather']) })
+    query.push(result('CI is green.', { queued_turn_count: 1 }))
+    query.push(result('Sunny.', { user_message_uuid: query.sent[1]!.uuid }))
+    expect(await drain(user)).toContainEqual({ type: 'complete', text: 'Sunny.' })
+    expect(h.followups).toHaveLength(0)
+    await h.supervisor.dispose()
+  })
+
+  it('still asks for a follow-up while the DSH turn that already ran its Claude turn closes', async () => {
+    const h = harness()
+    const scheduledFor = Date.now() + 120_000
+    const query = await startLoop(h, scheduledFor)
+    // The Host has not ended turn 1 yet; its Claude turn is over.
+    h.state.status = 'running'
+    const followup = await fireWakeup(h, query, scheduledFor)
+    expect(followup.text).toBe('/loop check CI')
     await h.supervisor.dispose()
   })
 

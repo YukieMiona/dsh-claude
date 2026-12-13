@@ -4,10 +4,12 @@ import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { ReasoningEffortId, type GenerateOptions, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, directUserMessageId, resolveDirectUserPrompt, resolveInputs } from '../src/adapter.ts'
+import { ALREADY_SENT_TO_CLAUDE, LIVE_MS_PER_CHAR, livePieces, ClaudeCodeAdapter, directUserMessageId, resolveDirectUserPrompt, resolveInputs } from '../src/adapter.ts'
 import { claudeModelRow, claudeModelValue, latestClaudeModels, recordClaudeModels, resetClaudeModels, setClaudeProviderRoutes } from '../src/model-catalog.ts'
 import { initialClaudeProviderRoutes } from '../src/provider-routes.ts'
 import type { ClaudeSupervisor, ClaudeTurnStreamEvent } from '../src/supervisor.ts'
+import { turnInputs } from '../src/prompt-sources.ts'
+import { REATTACHED_TURN_LABEL } from '../src/turn-labels.ts'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1080,5 +1082,96 @@ describe('DSH stream mapping under the native renderer', () => {
       { type: 'block-end', index: 0, block: { type: 'text', text: 'partial' } },
       { type: 'finish', reason: { kind: 'aborted', failure: { code: 'aborted', message: 'Claude Code turn aborted' } } },
     ])
+  })
+})
+
+describe('inputs after a restart that reattached a running turn (2026-12-13)', () => {
+  const answer = (text: string) => ({ id: crypto.randomUUID(), role: 'assistant', content: [{ type: 'text', text }] })
+  const autoResume = { id: 'resume-1', role: 'user', content: [{ type: 'text', text: 'Continue from where you left off.' }], source: { kind: 'session-auto-resume' } }
+
+  function inputSupervisor(sent: (id: string) => boolean = () => false, keeperResumed = false) {
+    const calls: Array<{ prompt: unknown; messageIds?: readonly string[] }> = []
+    const supervisor = {
+      contextWindow: () => undefined,
+      wasSteered: (_session: string, id: string) => sent(id),
+      consumeKeeperResume: () => keeperResumed,
+      runTurn: (request: { prompt: unknown; messageIds?: readonly string[] }) => {
+        calls.push(request)
+        return (async function* () { yield { type: 'complete', text: 'ok' } as ClaudeTurnStreamEvent })()
+      },
+    } as unknown as ClaudeSupervisor
+    const adapter = new ClaudeCodeAdapter(supervisor, { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    return { adapter, calls }
+  }
+
+  async function run(adapter: ClaudeCodeAdapter, messages: unknown[]): Promise<StreamChunk[]> {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream(options(messages as Message[]))) chunks.push(chunk)
+    return chunks
+  }
+
+  it('never sends a supervisor turn label, even when the Host dropped the empty answer after it', async () => {
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('q'), answer('a'), user(REATTACHED_TURN_LABEL), user('next')])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.prompt).toBe('next')
+  })
+
+  it('never sends a follow-up whose scheduled turn the supervisor already handled', async () => {
+    const label = { ...user('Scheduled wakeup: waiting on CI'), id: 'f-1' }
+    const { adapter, calls } = inputSupervisor(id => id === 'f-1')
+    await run(adapter, [user('q'), answer('a'), label, user('next')])
+    expect(calls[0]!.prompt).toBe('next')
+  })
+
+  it('tells the supervisor which DSH messages a turn sends', async () => {
+    const message = { ...user('hello'), id: 'm-1' }
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [message])
+    expect(calls[0]!.messageIds).toEqual(['m-1'])
+  })
+
+  it('does not send again a prompt Claude already has; the turn closes with a visible line', async () => {
+    const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
+    const { adapter, calls } = inputSupervisor(id => id === 's-1')
+    const chunks = await run(adapter, [user('older'), answer('a'), sentinel])
+    expect(calls).toEqual([])
+    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } })
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  })
+
+  it('sends nothing for the Host\'s auto-resume after the plugin reattached the running turn', async () => {
+    const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
+    const { adapter, calls } = inputSupervisor(() => false, true)
+    const chunks = await run(adapter, [user('older'), sentinel, answer('done'), autoResume])
+    expect(calls).toEqual([])
+    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } })
+  })
+
+  it('sends the Host\'s auto-resume as a DSH notice when no kept Claude went on', async () => {
+    const sentinel = { ...user('[sentinel] watch-9 fired', 'sentinel'), id: 's-1' }
+    const { adapter, calls } = inputSupervisor()
+    await run(adapter, [user('older'), sentinel, answer('done'), autoResume])
+    expect(calls[0]!.prompt).toBe('<dsh-notice source="session-auto-resume">\nThis notice comes from DSH, not from the owner.\nContinue from where you left off.\n</dsh-notice>')
+  })
+
+  it('shows the text of a turn the supervisor closes without Claude', async () => {
+    const chunks: StreamChunk[] = []
+    const adapter = new ClaudeCodeAdapter(supervisorEvents([{ type: 'complete', text: 'shown in the previous turn', visible: true }]), { currentInitiator: () => agent, get: () => agent }, attachmentStore(), claudePreset)
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    expect(chunks).toContainEqual({ type: 'block-end', index: 0, block: { type: 'text', text: 'shown in the previous turn' } })
+  })
+})
+
+describe('turnInputs', () => {
+  it('never falls back to an older prompt when an answer is in view', () => {
+    const s1 = { id: 's-1', role: 'user', content: [], source: { kind: 'sentinel' } }
+    const done = { id: 'a-1', role: 'assistant', content: [] }
+    const resume = { id: 'r-1', role: 'user', content: [], source: { kind: 'session-auto-resume' } }
+    const plugin = { id: 'p-1', role: 'user', content: [], source: { kind: 'plugin' } }
+    expect(turnInputs([s1, done, resume]).map(message => message.id)).toEqual(['r-1'])
+    expect(turnInputs([s1, done, plugin])).toEqual([])
+    // A new or compacted context still takes its newest input.
+    expect(turnInputs([s1, plugin]).map(message => message.id)).toEqual(['s-1'])
   })
 })

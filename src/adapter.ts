@@ -23,7 +23,8 @@ import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, 
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
 import { summarizeSessionTitle, type SessionTitleRequest } from './session-title.ts'
 import { answerTimelineReport, type TimelineReportRequest } from './timeline-report.ts'
-import { isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
+import { isAutoResumeMessage, isNoticeMessage, noticeText, turnInputs } from './prompt-sources.ts'
+import { SUPERVISOR_TURN_LABELS } from './turn-labels.ts'
 import { RuntimeContextForwarder, isSlashCommand } from './runtime-context.ts'
 
 const THINKING_MODES = [
@@ -164,6 +165,24 @@ export function livePieces(text: string): string[] {
   }
   if (current.length > 0) pieces.push(current)
   return pieces
+}
+
+/** The answer of a turn whose inputs Claude already has: nothing is sent.
+ *  The Host draws a turn with an empty answer blank, and leaves it out of the
+ *  model view. */
+export const ALREADY_SENT_TO_CLAUDE = '_Claude Code already has this input; its work is shown in an earlier turn._'
+
+/** A supervisor turn label (turn-labels.ts) that is not the turn's own
+ *  newest input. The label of a follow-up turn whose answer the Host dropped
+ *  from the model view then reads as unread input (2026-12-13: it was glued
+ *  to the owner's next message). */
+function staleTurnLabel(inputs: GenerateOptions['messages'], at: number): boolean {
+  const message = inputs[at]!
+  if (at === inputs.length - 1 || message.role !== 'user') return false
+  const text = message.content
+    .map(block => (block.type === 'text' ? block.text : ''))
+    .join('')
+  return SUPERVISOR_TURN_LABELS.has(text)
 }
 
 /** Id of the message this turn answers (its newest input), so the supervisor
@@ -531,12 +550,27 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       }
     }
     let prompt: ClaudePrompt
+    let messageIds: string[]
     try {
       // A turn that ended just after a message was steered into it leaves
-      // that message after its last answer; it was read already.
+      // that message after its last answer; it was read already. A prompt a
+      // turn sent is read too, and a supervisor label is never input.
       const inputs = turnInputs(options.messages)
-      const unread = inputs.filter(message => typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id))
-      prompt = await resolveInputs(unread.length > 0 ? unread : inputs, this.#attachments, options.signal)
+      const unread = inputs.filter((message, at) => (
+        (typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id))
+        && !staleTurnLabel(inputs, at)
+      ))
+      // Claude has every input already, or the Host auto-resumes a turn the
+      // kept Claude goes on with: sending would repeat a prompt (2026-12-13).
+      if (inputs.length > 0 && (unread.length === 0
+        || (unread.every(isAutoResumeMessage) && this.#supervisor.consumeKeeperResume(agentId)))) {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: ALREADY_SENT_TO_CLAUDE } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      prompt = await resolveInputs(unread, this.#attachments, options.signal)
+      messageIds = unread.flatMap(message => typeof message.id === 'string' ? [message.id] : [])
     } catch (error) {
       if ((error as Error).name !== 'AbortError') throw error
       yield {
@@ -566,6 +600,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     const events = await this.#supervisor.runTurn({
       agent,
       ...(messageId === undefined ? {} : { messageId }),
+      ...(messageIds.length === 0 ? {} : { messageIds }),
       ...(proxiedTools === undefined || proxiedTools.size === 0 ? {} : { proxiedTools }),
       // A slash command must start the prompt, or Claude Code takes it as
       // text: review comments and runtime context wait for the next turn.
@@ -799,6 +834,8 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           blockIndex += 1
           continue
         }
+        // A turn the supervisor closed without Claude: its text is the answer.
+        if (event.type === 'complete' && event.visible === true) text = event.text
         yield* flushText()
         if (event.type === 'segment-complete') {
           // Native tool rows: the segment stays open (the final blocks carry

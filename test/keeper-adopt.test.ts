@@ -211,6 +211,9 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'done after the restart' })
     // Nothing was sent: the CLI was already working on the earlier prompt.
     expect(second.queries[0]!.sent).toEqual([])
+    // The Host's own auto-resume of the same turn finds it handled, once.
+    expect(second.supervisor.consumeKeeperResume('kept-session')).toBe(true)
+    expect(second.supervisor.consumeKeeperResume('kept-session')).toBe(false)
   })
 
   it('lets the reattached turn take steered messages, whatever the earlier turn owned', async () => {
@@ -287,6 +290,7 @@ describe('Claude across a Host restart', { timeout: 20_000 }, () => {
     second.queries[0]!.push(result('the new answer', newUuid))
     const output = await events
     expect(output.at(-1)).toMatchObject({ type: 'complete', text: 'the new answer' })
+    expect(second.supervisor.consumeKeeperResume('kept-session')).toBe(true)
     // The adoption pass that runs later finds nothing left to take.
     await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
     expect(second.queries).toHaveLength(1)

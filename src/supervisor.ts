@@ -24,6 +24,7 @@ import { AsyncQueue } from './async-queue.ts'
 import { API_RETRY_TITLE, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, TASK_TOOL_NAMES, type ClaudeRenderMode } from './constants.ts'
 import {
   currentClaudeActivityCursor,
+  latestTurnStarted,
   turnStartTime,
   redactText,
   type ClaudeActivityCursor,
@@ -184,7 +185,9 @@ export type ClaudeTurnStreamEvent =
   /** The turn's closing prose, sent under the plugin renderer just before
    *  `complete` so the Host has a final answer to keep outside its fold. */
   | { type: 'answer'; text: string }
-  | { type: 'complete'; text: string }
+  /** `visible`: the turn has no Claude output, so the adapter shows `text`
+   *  as its answer. A Host turn with an empty answer is drawn blank. */
+  | { type: 'complete'; text: string; visible?: true }
   /** Native steps: the proxied calls of one Claude model response. The
    *  adapter ends the DSH step with them as `tool-call` blocks. */
   | { type: 'tool-calls'; calls: readonly StepToolCall[] }
@@ -272,6 +275,9 @@ export interface ClaudeTurnRequest {
   /** The DSH message this turn answers. Lets the supervisor recognise the
    *  follow-up turns it asked the agent for itself. */
   messageId?: string
+  /** Every DSH message the prompt carries. Once sent, a later turn must not
+   *  send them again (see steeredMessageIds). */
+  messageIds?: readonly string[]
   /** Native steps: Claude tool names whose root calls go through the DSH
    *  loop (native-steps.ts). Empty or omitted: every call keeps the rows path. */
   proxiedTools?: ReadonlySet<string>
@@ -516,10 +522,12 @@ interface SupervisorEntry {
    *  result for one that the running DSH turn does not own is a late answer to
    *  an earlier turn, not a protocol violation. */
   sentPrompts: Set<string>
-  /** Ids of DSH messages already steered into a turn of this process. The
-   *  steering bridge puts each on DSH's surface, so the next native step sees
-   *  it again among its messages; this set keeps it from going a second time
-   *  (2026-12-10: two notices arrived twice). Bounded, oldest out. */
+  /** Ids of DSH messages already steered into a turn of this process, or sent
+   *  as a turn's prompt. The steering bridge puts each on DSH's surface, so the
+   *  next native step sees it again among its messages; this set keeps it from
+   *  going a second time (2026-12-10: two notices arrived twice; 2026-12-13: a
+   *  prompt that a user turn sent into a reattached Claude turn went again).
+   *  Bounded, oldest out. */
   steeredMessageIds: Set<string>
   /** Claude's task-tool list (TaskCreate / TaskUpdate), mirrored into the Host to-do dock. */
   taskBoard: ClaudeTaskBoard
@@ -837,6 +845,17 @@ export class ClaudeSupervisor {
   readonly #goals = new Map<string, ClaudeGoalView>()
   /** Follow-up turns the supervisor asked an agent for, by DSH message id. */
   readonly #issuedFollowups = new Map<string, { sessionId: string; kind: 'scheduled' | 'resume' }>()
+  /** Scheduled follow-ups whose turn already ran. Their text is a label, never
+   *  Claude input: the Host drops the empty answer of a closed one from the
+   *  model view, and the label then read as unread input (2026-12-13). Bounded. */
+  readonly #handledFollowups = new Set<string>()
+  /** The newest DSH turn whose request reached admission, per session. A newer
+   *  running turn has not asked for its Claude turn yet. */
+  readonly #admittedTurns = new Map<string, number>()
+  /** Sessions whose Claude this Host took over mid-turn from a keeper. The
+   *  Host's session-auto-resume resumes the same interrupted turn; its message
+   *  finds the work already going on. */
+  readonly #keeperResumed = new Set<string>()
   readonly #runtime: Pick<SubprocessRuntime, 'spawn' | 'resolveExecutable'>
   readonly #approval: Pick<ApprovalService, 'request'>
   readonly #userQuestions: Pick<UserQuestionService, 'ask'>
@@ -1204,6 +1223,7 @@ export class ClaudeSupervisor {
     this.#logger?.warn(`dsh-claude: adopted Claude Code for ${sessionId} from keeper ${dir}${record.midTurn ? ', mid-turn' : ''}`)
     this.#notifyCapacityChange()
     if (record.midTurn) {
+      this.#keeperResumed.add(sessionId)
       // Not awaited: the follow-up turn needs this gate. The pump stays held
       // until that turn attaches, so the replay is drawn in it.
       void this.#adoptScheduledTurn(entry, { kind: 'scheduled-turn', commandUuid: '', source: 'reattached', ownedPromptUuids: record.promptUuids })
@@ -1424,7 +1444,7 @@ export class ClaudeSupervisor {
     const userTurnPending = this.#turnAdmissions.some(admission => (
       (admission.request.agent.id as string) === entry.sessionId
       && (admission.request.messageId === undefined || !this.#issuedFollowups.has(admission.request.messageId))
-    ))
+    )) || this.#turnNotAdmittedYet(entry)
     if (!userTurnPending) {
       const requested = this.#followup(entry.sessionId, label, `Claude Code ${message.source}`, 'scheduled', followupId)
       if (requested === undefined) {
@@ -1442,6 +1462,19 @@ export class ClaudeSupervisor {
       entry.orphanScheduledTurn = true
       this.#logger?.warn(`dsh-claude: no DSH turn opened for a scheduled Claude Code turn in ${entry.sessionId}; its output is not shown`)
     }
+  }
+
+  /** The session's agent runs a DSH turn whose request has not reached
+   *  admission yet: the Host started it, and its runTurn follows. A running
+   *  turn whose request was admitted already ran its Claude turn and will not
+   *  draw a scheduled one. */
+  #turnNotAdmittedYet(entry: SupervisorEntry): boolean {
+    const agent = entry.ownerAgent
+    if (agent.status !== 'running') return false
+    const started = latestTurnStarted(agent.session.snapshotEvents())
+    if (started === undefined) return false
+    const admitted = this.#admittedTurns.get(entry.sessionId)
+    return admitted === undefined || started > admitted
   }
 
   /** A /loop turn ended. If it left nothing scheduled the loop is over —
@@ -1499,7 +1532,7 @@ export class ClaudeSupervisor {
   #closedTurn(sessionId: string): AsyncIterable<ClaudeTurnStreamEvent> {
     this.#logger?.warn(`dsh-claude: scheduled Claude Code turn in ${sessionId} was already handled; its follow-up turn closes empty`)
     const output = new AsyncQueue<ClaudeTurnStreamEvent>()
-    output.push({ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN })
+    output.push({ type: 'complete', text: SCHEDULED_TURN_ALREADY_SHOWN, visible: true })
     output.close()
     return output
   }
@@ -1550,9 +1583,17 @@ export class ClaudeSupervisor {
     return 'delivered'
   }
 
-  /** Whether the DSH message `messageId` was already steered into this session's Claude process. */
+  /** Whether Claude already has the DSH message `messageId` (steered into a
+   *  turn, or sent as a turn's prompt), or must never get it (the label of a
+   *  scheduled follow-up whose turn already ran). */
   wasSteered(sessionId: string, messageId: string): boolean {
-    return this.#entries.get(sessionId)?.steeredMessageIds.has(messageId) === true
+    return this.#entries.get(sessionId)?.steeredMessageIds.has(messageId) === true || this.#handledFollowups.has(messageId)
+  }
+
+  /** Once per takeover: whether this session's Claude was taken over mid-turn
+   *  from a keeper, so a Host auto-resume of that turn has nothing to send. */
+  consumeKeeperResume(sessionId: string): boolean {
+    return this.#keeperResumed.delete(sessionId)
   }
 
   /** Native steps: the Host started the next step of `agent`'s running
@@ -1709,6 +1750,12 @@ export class ClaudeSupervisor {
     let entry = this.#entries.get(sessionId)
     const issued = request.messageId === undefined ? undefined : this.#issuedFollowups.get(request.messageId)
     if (issued !== undefined) this.#issuedFollowups.delete(request.messageId!)
+    if (issued?.kind === 'scheduled') {
+      this.#handledFollowups.add(request.messageId!)
+      if (this.#handledFollowups.size > MAX_STEERED_MESSAGE_IDS) this.#handledFollowups.delete(this.#handledFollowups.values().next().value!)
+    }
+    const turnStarted = latestTurnStarted(request.agent.session.snapshotEvents())
+    if (turnStarted !== undefined) this.#admittedTurns.set(sessionId, turnStarted)
     if (issued?.kind === 'scheduled' && (entry?.adoption?.followupId !== request.messageId || entry?.state === 'disposed')) {
       return this.#closedTurn(sessionId)
     }
@@ -1752,6 +1799,7 @@ export class ClaudeSupervisor {
       // or effort change; that change waits for the next turn, as it does
       // for a turn the adoption pass reattached.
       tookOverMidTurn = kept?.record.midTurn === true
+      if (tookOverMidTurn) this.#keeperResumed.add(sessionId)
       try {
         entry = await this.#createEntry(
           request.agent,
@@ -1980,6 +2028,9 @@ export class ClaudeSupervisor {
       // A user prompt reached DSH first and now draws the scheduled turn. The
       // CLI queues the prompt behind it, so the scheduled turn's result lands
       // as a progress segment and the prompt's own result ends this turn.
+      // The follow-up asked for meanwhile has nothing left to draw: take it
+      // back, or it opens a turn of its own later (2026-12-13).
+      request.agent.inbox.remove(adoption.followupId as never)
     }
     entry.releasePump?.()
     if (isLoopCommand(text)) {
@@ -1992,6 +2043,10 @@ export class ClaudeSupervisor {
     else if (goal?.kind === 'clear') this.#goals.delete(sessionId)
     active.promptSent = true
     entry.sentPrompts.add(promptUuid)
+    for (const id of request.messageIds ?? []) {
+      entry.steeredMessageIds.add(id)
+      if (entry.steeredMessageIds.size > MAX_STEERED_MESSAGE_IDS) entry.steeredMessageIds.delete(entry.steeredMessageIds.values().next().value!)
+    }
     entry.input.push(sdkUserMessage(request.prompt, promptUuid))
     return active.output
   }
@@ -2228,6 +2283,8 @@ export class ClaudeSupervisor {
     )
     // A disposed or reset session must not be woken by a loop it no longer has.
     this.#clearLoop(sessionId)
+    this.#admittedTurns.delete(sessionId)
+    this.#keeperResumed.delete(sessionId)
     const entry = this.#entries.get(sessionId)
     if (entry !== undefined) this.#entries.delete(sessionId)
     await Promise.allSettled([
