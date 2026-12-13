@@ -309,15 +309,15 @@ describe('model settings in the Claude settings file (round 4)', () => {
   })
 
   it('shows ultracode as the default effort and keeps one key for the choice', async () => {
-    // Claude Code runs at xhigh while `ultracode` is true, whatever effortLevel says
-    // (measured 2026-12-12), so both keys belong to this one row.
+    // Ultracode and effortLevel are separate keys in the file, and both decide how
+    // a session runs, so both belong to this one row.
     const deps = await setup({ ultracode: true, effortLevel: 'low', keep: 1 })
     expect(await view(deps, 'effortLevel')).toMatchObject({ value: 'ultracode' })
     expect((await view(deps, 'effortLevel') as { options: { value: string }[] }).options.map(option => option.value)).toEqual(['default', 'low', 'medium', 'high', 'xhigh', 'ultracode'])
     await updateGlobalSettings({ effortLevel: 'high' }, deps)
     expect(await file(deps)).toEqual({ effortLevel: 'high', keep: 1 })
     await updateGlobalSettings({ effortLevel: 'ultracode' }, deps)
-    expect(await file(deps)).toEqual({ ultracode: true, keep: 1 })
+    expect(await file(deps)).toEqual({ ultracode: true, effortLevel: 'xhigh', keep: 1 })
     await updateGlobalSettings({ effortLevel: 'default' }, deps)
     expect(await file(deps)).toEqual({ keep: 1 })
   })

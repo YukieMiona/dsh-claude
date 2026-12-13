@@ -534,8 +534,8 @@ const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 
 /** The effort a session starts with when DSH sends none; the adapter also
  *  offers it as the composer's default (adapter.ts). Read at session start.
- *  `ultracode` is its own key in the file, and Claude Code runs at xhigh while it
- *  is true whatever effortLevel says, so this row owns both keys. */
+ *  `ultracode` is its own key in the file and does not set the effort, so this
+ *  row owns both keys: Ultracode writes `ultracode: true` with `effortLevel: xhigh`. */
 const EFFORT_LEVEL: SelectSettingDescriptor = {
   key: 'effortLevel',
   kind: 'select',
@@ -552,8 +552,10 @@ const EFFORT_LEVEL: SelectSettingDescriptor = {
     if (value !== 'default' && value !== 'ultracode' && !EFFORT_LEVELS.includes(value as never)) throw new Error('Invalid value for global setting effortLevel')
     delete document.ultracode
     delete document.effortLevel
-    if (value === 'ultracode') document.ultracode = true
-    else if (value !== 'default') document.effortLevel = value
+    if (value === 'ultracode') {
+      document.ultracode = true
+      document.effortLevel = 'xhigh'
+    } else if (value !== 'default') document.effortLevel = value
   },
 }
 
