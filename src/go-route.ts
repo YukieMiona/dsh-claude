@@ -1,14 +1,14 @@
-/** Side tasks (session titles, Timeline reports) on the OpenCode Go
- *  subscription instead of the Claude plan (owner, 2026-12-10: Claude leads,
- *  cheaper models do the routine work).
+/** Optional side-task route: session titles and Timeline reports can go to a
+ *  cheaper model through a local Anthropic-compatible gateway (for example
+ *  one that serves the OpenCode Go subscription).
  *
- *  The route is the one `claude-go` uses: the local magpie gateway holds the
- *  Go sign-in, and its key can reach Go models only, so a side task on this
- *  route cannot spend the Claude plan. Undefined when the key file cannot be
- *  read (another host): the caller then stays on the Claude route. */
+ *  Set CLAUDE_GO_KEY_FILE to a file that holds the gateway key to enable it;
+ *  CLAUDE_GO_GATEWAY overrides the gateway URL. A key that reaches only the
+ *  gateway's models keeps side tasks off the Claude plan. Undefined when
+ *  CLAUDE_GO_KEY_FILE is unset or the file cannot be read: the caller then
+ *  stays on the Claude route. */
 import { readFileSync } from 'node:fs'
 
-export const GO_KEY_FILE = '/root/.dsh/secrets/magpie-claude-go.key'
 export const GO_GATEWAY = 'http://127.0.0.1:3425'
 
 export interface GoRoute {
@@ -21,9 +21,11 @@ export function goRoute(
   env: NodeJS.ProcessEnv = process.env,
   readKey: (path: string) => string = path => readFileSync(path, 'utf8'),
 ): GoRoute | undefined {
+  const keyFile = env.CLAUDE_GO_KEY_FILE
+  if (keyFile === undefined || keyFile.length === 0) return undefined
   let key: string
   try {
-    key = readKey(env.CLAUDE_GO_KEY_FILE ?? GO_KEY_FILE).replace(/\s+/gu, '')
+    key = readKey(keyFile).replace(/\s+/gu, '')
   } catch {
     return undefined
   }
