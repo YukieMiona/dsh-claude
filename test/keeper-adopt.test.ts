@@ -83,6 +83,8 @@ interface HarnessOptions {
   readonly events?: Array<{ type: string; data: unknown; seq: number; time: number }>
   readonly onQuery?: (query: FakeQuery) => void
   readonly idleTimeoutMs?: number
+  /** The wait for a reattached turn's DSH turn (120 s in production). */
+  readonly scheduledTurnAdoptionTimeoutMs?: number
 }
 
 function harness(root: string, hostStopping = false, harnessOptions: HarnessOptions = {}) {
@@ -119,6 +121,7 @@ function harness(root: string, hostStopping = false, harnessOptions: HarnessOpti
     config: {
       executablePath: process.execPath, idleTimeoutMs: harnessOptions.idleTimeoutMs ?? 60_000, maxProcesses: 4, defaultModel: 'default', renderMode: 'plugin',
       keeper: () => ({ root: join(root, 'keepers'), entry: KEEPER, scope: false }),
+      ...(harnessOptions.scheduledTurnAdoptionTimeoutMs === undefined ? {} : { scheduledTurnAdoptionTimeoutMs: harnessOptions.scheduledTurnAdoptionTimeoutMs }),
     },
     queryFactory: create,
     sidecar: new ClaudeSidecarRepository({ root: join(root, 'sidecar') }),
@@ -841,7 +844,7 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent.join('\n')).not.toContain('deploy X')
   })
 
-  it('L3: a keeper of a record without ids dies while no Host runs; the auto-resume does not send deploy X again into the same Claude session', async () => {
+  it('L3: a keeper of a record without ids dies while no Host runs; the resumed Claude session gets deploy X again with the auto-resume', async () => {
     const root = fixtureRoot()
     const { log, Q, A, DEPLOY } = await keptDeployX(root, true)
     const [kept] = detachedKeepers(join(root, 'keepers'))
@@ -861,10 +864,50 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     const sent = everythingSent(second)
     second.queries[0]!.push(result('ok', second.queries[0]!.sent[0]!.uuid!))
     await resumed.catch(() => undefined)
-    // Nothing runs the cut-short turn any more: the auto-resume goes, deploy X does not.
+    // The record cannot tell that this Claude started deploy X (F4 is the
+    // case where it did not): deploy X goes a second time with the auto-resume.
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain(AUTO_TEXT)
-    expect(sent[0]).not.toContain('deploy X')
+    expect(sent[0]).toContain('deploy X')
+  })
+
+  it('F4: a keeper of a record without ids whose Claude never started deploy X dies while no Host runs; the resumed Claude session still gets deploy X', async () => {
+    const root = fixtureRoot()
+    const log = sessionLog()
+    const Q = log.say('q-1', 'q')
+    const A = reply('a-1', 'a')
+    log.events.push({ type: 'assistant/message', data: A, seq: log.events.length, time: Date.now() })
+    const DEPLOY = log.say('deploy-x', 'deploy X')
+    const first = harness(root, false, { events: log.events })
+    const turn = collect(adapterFor(first).stream(request([Q, A, DEPLOY])))
+    await until(() => first.queries.length === 1)
+    await until(() => first.queries[0]!.sent.length === 1)
+    // No init and no command_lifecycle: the kept CLI never started this turn.
+    await first.supervisor.dispose()
+    await turn.catch(() => undefined)
+    const [kept] = detachedKeepers(join(root, 'keepers'))
+    expect(kept!.record.midTurn).toBe(true)
+    const { sessionId, model, midTurn, promptUuids } = kept!.record
+    writeFileSync(join(kept!.dir, 'adopt.json'), JSON.stringify({ sessionId, model, midTurn, promptUuids }))
+    await sleep(30)
+    process.kill(readKeeperInfo(kept!.dir)!.claudePid!, 'SIGKILL')
+    await until(() => detachedKeepers(join(root, 'keepers')).length === 0)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const second = harness(root, false, { status: 'running', events: log.events })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    expect(second.queries).toEqual([])
+    const resumed = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await until(() => second.queries.length === 1)
+    second.queries[0]!.push(init)
+    await Promise.race([until(() => second.queries[0]!.sent.length === 1, 3_000).catch(() => undefined), resumed])
+    await sleep(150)
+    const sent = everythingSent(second)
+    if (second.queries[0]!.sent[0] !== undefined) second.queries[0].push(result('ok', second.queries[0]!.sent[0].uuid!))
+    await resumed.catch(() => undefined)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('deploy X')
+    expect(sent[0]).toContain(AUTO_TEXT)
   })
 
   it.each(RECORDS)('L4: the adopted kept Claude dies before the turn that draws it; the later auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
@@ -892,6 +935,70 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     if (second.queries[1]?.sent[0] !== undefined) second.queries[1].push(result('ok', second.queries[1].sent[0].uuid!))
     const output = JSON.stringify(await turn.catch(() => []))
     expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(AUTO_TEXT)
+    expect(sent[0]).not.toContain('deploy X')
+  })
+
+  /** After the adoption pass, no DSH turn opens for the reattached follow-up.
+   *  `dies`: when the kept Claude dies, if it does. */
+  async function unshownReattachedTurn(dies: 'after-the-wait' | 'during-the-wait') {
+    const root = fixtureRoot()
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const claudePid = readKeeperInfo(detachedKeepers(join(root, 'keepers'))[0]!.dir)!.claudePid!
+    const second = harness(root, false, { events: log.events, scheduledTurnAdoptionTimeoutMs: 500 })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await until(() => second.followups.length === 1)
+    const waitEnded = () => second.warnings.some(warning => warning.includes('no DSH turn opened'))
+    if (dies === 'after-the-wait') await until(waitEnded, 5_000)
+    // The SDK stream ends behind the held pump (as in L4).
+    process.kill(claudePid, 'SIGKILL')
+    second.queries[0]!.fail(new Error('Claude Code exited'))
+    await until(waitEnded, 5_000)
+    await until(() => second.supervisor.snapshots().length === 0)
+    return { log, Q, A, DEPLOY, second }
+  }
+
+  it.each(['after-the-wait', 'during-the-wait'] as const)('F5: no DSH turn opens for the reattached turn and the kept Claude dies (%s); the auto-resume still asks the resumed Claude to go on', async dies => {
+    const { log, Q, A, DEPLOY, second } = await unshownReattachedTurn(dies)
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const turn = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await Promise.race([until(() => second.queries.length === 2 && second.queries[1]!.sent.length === 1, 3_000).catch(() => undefined), turn])
+    if (second.queries.length === 2) second.queries[1]!.push(init)
+    await sleep(150)
+    const sent = second.queries.slice(1).flatMap(query => query.sent.map(textOf))
+    if (second.queries[1]?.sent[0] !== undefined) second.queries[1].push(result('ok', second.queries[1].sent[0].uuid!))
+    const output = JSON.stringify(await turn.catch(() => []))
+    expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(AUTO_TEXT)
+    expect(sent[0]).not.toContain('deploy X')
+  })
+
+  it('F5: no DSH turn opens for the reattached turn and the kept turn ends unshown; the later auto-resume goes to the kept Claude', async () => {
+    const root = fixtureRoot()
+    const { promptUuid, log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const second = harness(root, false, { events: log.events, scheduledTurnAdoptionTimeoutMs: 500 })
+    await second.supervisor.adoptKeepers(async () => second.agent, join(root, 'keepers'))
+    await until(() => second.followups.length === 1)
+    await until(() => second.warnings.some(warning => warning.includes('no DSH turn opened')), 5_000)
+    second.queries[0]!.push(init)
+    second.queries[0]!.push(result('done unshown', promptUuid))
+    // The pump has handled the result once a frame pushed after it is taken.
+    second.queries[0]!.push({ type: 'prompt_suggestion', suggestion: 'marker' } as unknown as SDKMessage)
+    await until(() => !second.queries[0]!.queued(() => true))
+    await sleep(100)
+
+    const AUTO = log.say('resume-1', AUTO_TEXT, 'session-auto-resume')
+    const turn = collect(adapterFor(second).stream(request([Q, A, DEPLOY, AUTO])))
+    await Promise.race([until(() => second.queries[0]!.sent.length === 1, 3_000).catch(() => undefined), turn])
+    await sleep(150)
+    const sent = everythingSent(second)
+    if (second.queries[0]!.sent[0] !== undefined) second.queries[0].push(result('nothing left to do', second.queries[0]!.sent[0].uuid!))
+    const output = JSON.stringify(await turn.catch(() => []))
+    // Its work was never shown: the Claude that did it gets the auto-resume.
+    expect(output).not.toContain(ALREADY_SENT_TO_CLAUDE)
+    expect(second.queries).toHaveLength(1)
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain(AUTO_TEXT)
     expect(sent[0]).not.toContain('deploy X')

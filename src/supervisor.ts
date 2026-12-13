@@ -147,6 +147,9 @@ export interface ClaudeSupervisorConfig {
   renderMode?: ClaudeRenderMode
   /** After this long a blocking Bash call is moved to the background; 0 disables it. */
   foregroundBashBackgroundMs?: number
+  /** How long a scheduled or reattached Claude turn waits for its DSH turn
+   *  to open before it runs unshown. Undefined: 120 s. */
+  scheduledTurnAdoptionTimeoutMs?: number
   /** Whether the running Host loads the native tool rows (`probeNativeToolRows`).
    *  Undefined or not ok: the plugin keeps drawing Claude's tools. */
   nativeToolRows?: () => NativeRowsSupport | undefined
@@ -1230,16 +1233,12 @@ export class ClaudeSupervisor {
    *  resume of that session must not get them again. Its pending ids died
    *  with the process (S8). Each record is read once, then removed. */
   #restoreEnded(root?: string, sessionId?: string): void {
-    for (const { dir, record, writtenAt } of endedKeeperRecords(root)) {
+    for (const { dir, record } of endedKeeperRecords(root)) {
       if (sessionId !== undefined && record.sessionId !== sessionId) continue
+      // A record without ids (a plugin before 2026-12-13) cannot tell whether
+      // its Claude started the cut-short turn. Its parts go again: a part sent
+      // twice is recoverable, a part never sent is lost (L3, F4).
       if (record.messageIds !== undefined && record.claudeSessionId !== undefined) this.#receive(record.claudeSessionId, record.messageIds)
-      // A mid-turn record without ids (a plugin before 2026-12-13): its write
-      // time is the only mark of what the kept Claude got from the earlier
-      // Host, as for an adoption that failed. Without it, the resumed Claude
-      // session got the cut-short turn's parts again (L3).
-      else if (record.messageIds === undefined && record.midTurn) {
-        this.#legacyKept.set(record.sessionId, Math.max(writtenAt, this.#legacyKept.get(record.sessionId) ?? 0))
-      }
       removeAdoptRecord(dir)
     }
   }
@@ -1505,7 +1504,7 @@ export class ClaudeSupervisor {
     const followupId = randomUUID()
     let settle: (attached: boolean) => void = () => undefined
     const attached = new Promise<boolean>(resolve => { settle = resolve })
-    const timer = setTimeout(() => { settle(false) }, SCHEDULED_TURN_ADOPTION_TIMEOUT_MS)
+    const timer = setTimeout(() => { settle(false) }, this.#config.scheduledTurnAdoptionTimeoutMs ?? SCHEDULED_TURN_ADOPTION_TIMEOUT_MS)
     timer.unref?.()
     const adoption = { followupId, label, attached, attach: () => { clearTimeout(timer); settle(true) }, ...(message.ownedPromptUuids === undefined ? {} : { ownedPromptUuids: message.ownedPromptUuids }) }
     entry.adoption = adoption
@@ -2952,6 +2951,13 @@ export class ClaudeSupervisor {
           entry.orphanScheduledTurn = false
           if (entry.state === 'idle') this.#armIdleTimer(entry)
         }
+        // The turn a restart cut short ended unshown: the kept Claude no
+        // longer goes on with it, so its auto-resume is sent, and a later
+        // death of this process does not decide that (F5).
+        const keptMark = this.#keptMidTurn.get(entry.sessionId)
+        if (this.#keptMidTurn.has(entry.sessionId) && (keptMark === undefined || keptMark === this.#conversationOf(entry))) {
+          this.#keptMidTurn.delete(entry.sessionId)
+        }
       }
       return
     }
@@ -4377,11 +4383,12 @@ export class ClaudeSupervisor {
   async #handleDisconnect(entry: SupervisorEntry, error: unknown): Promise<void> {
     const active = entry.active
     // A kept Claude that ends before the turn a restart cut short ended (no
-    // DSH turn drew it yet, or the one that draws it is still open) goes on
-    // with nothing: the Host's auto-resume of that turn is sent to the
-    // resumed Claude session. Kept, it was dropped (L4).
+    // DSH turn drew it yet, the one that draws it is still open, or no DSH
+    // turn opened and it runs unshown) goes on with nothing: the Host's
+    // auto-resume of that turn is sent to the resumed Claude session. Kept,
+    // it was dropped (L4, F5). The mark goes once the kept turn ends.
     const keptMark = this.#keptMidTurn.get(entry.sessionId)
-    if ((active !== undefined || entry.adoption !== undefined) && this.#keptMidTurn.has(entry.sessionId)
+    if ((active !== undefined || entry.adoption !== undefined || entry.orphanScheduledTurn === true) && this.#keptMidTurn.has(entry.sessionId)
       && (keptMark === undefined || keptMark === this.#conversationOf(entry))) {
       this.#keptMidTurn.delete(entry.sessionId)
     }
