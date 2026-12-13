@@ -105,7 +105,20 @@ describe('POST recap', () => {
     expect(summarize.mock.calls[0]![0]).toContain('All 12 tests pass.')
     expect(summarize.mock.calls[0]![0]).toContain('run the tests')
     expect(summarize.mock.calls[0]![0]).not.toContain('starting')
-    expect(records).toEqual([{ type: RECAP_RECORD_TYPE, data: { text: '测试全部通过。等你审阅。', fromSeq: 3, toSeq: 4, at: NOW } }])
+    expect(records).toEqual([{ type: RECAP_RECORD_TYPE, data: { text: '测试全部通过。等你审阅。', fromSeq: 3, toSeq: 3, at: NOW } }])
+  })
+
+  it('skips when only a turn end or an empty answer came after the owner left', async () => {
+    const left = NOW - AWAY
+    const quiet = [
+      ev('user/message', 1, left - 60_000, { role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }),
+      ev('assistant/message', 2, left - 30_000, { message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] } }),
+      ev('assistant/message', 3, left + 30_000, { message: { role: 'assistant', content: [] } }),
+      ev('turn/end', 4, left + 60_000, { turn: 1, reason: 'completed' }),
+    ]
+    const { handler, summarize } = harness({ eventsFor: () => quiet })
+    expect((await post(handler, { sessionId: 's1', awayMs: AWAY })).body).toEqual({ recap: 'skipped', reason: 'no-output' })
+    expect(summarize).not.toHaveBeenCalled()
   })
 
   it('skips with no model call when the setting is off', async () => {

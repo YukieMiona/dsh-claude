@@ -91,7 +91,8 @@ describe('log reads', () => {
   it('finds the newest output, the last recap and the seq before a time', () => {
     seq = 0
     const events = [human('go'), reply({ type: 'text', text: 'a' }), recap(2), turnEnd(), human('again')]
-    expect(newestOutputSeq(events)).toBe(4)
+    expect(newestOutputSeq(events)).toBe(2)
+    expect(newestOutputSeq([...events, reply()])).toBe(2)
     expect(lastRecapToSeq(events)).toBe(2)
     expect(lastRecapToSeq(events.slice(0, 2))).toBeUndefined()
     expect(newestOutputSeq(events.slice(0, 1))).toBeUndefined()
