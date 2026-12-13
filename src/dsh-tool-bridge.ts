@@ -17,9 +17,8 @@ export const DSH_TOOL_BRIDGE_SERVER = 'dsh'
  *  task tree is the second: DSH-native models fill the panel's task tree and
  *  progress bar with it, and a Claude session left it empty (2026-12-10).
  *  Delegation is the third. */
-/** The line every delegated brief ends with. Without it, a Muse child ended
- *  2 of 5 reviews on a progress line, and its findings never reached the
- *  lead (2026-12-10); with it, every report came back. */
+/** The line every delegated brief ends with. Without it, a delegated child
+ *  could end on a progress line, and its findings did not reach the lead. */
 export const SUBAGENT_REPORT_RULE = 'Your last message must be the full report itself. Do not end on a progress line.'
 
 /** The arguments sent to the DSH tool: a subagent brief gets the report rule

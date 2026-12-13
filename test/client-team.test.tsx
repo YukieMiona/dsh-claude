@@ -114,7 +114,7 @@ describe('deriveTeam', () => {
     expect(team.tasks).toEqual([{ id: 'tc-9', subject: 'Still pending', status: 'pending', blockedBy: [] }])
   })
 
-  it('keeps a subagent of an earlier Claude process, with how it ended (session 8736a98b, 2026-11-29)', () => {
+  it('keeps a subagent of an earlier Claude process, with how it ended', () => {
     ordinal = 0
     const log: ClaudeActivityEvent[] = [
       call('spawn-a', 'Agent', { name: 'private-imports-819', description: 'Finish #819', prompt: 'p', run_in_background: true }),
@@ -145,7 +145,7 @@ describe('deriveTeam', () => {
     ])
   })
 
-  it('keeps one member for a subagent resumed by SendMessage, with its live status (session ef5233e7, 2026-12-02)', () => {
+  it('keeps one member for a subagent resumed by SendMessage, with its live status', () => {
     ordinal = 0
     const log: ClaudeActivityEvent[] = [
       call('spawn-a', 'Agent', { name: 'overlay', description: 'Overlay v6', prompt: 'p', run_in_background: true }),
