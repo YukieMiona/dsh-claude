@@ -533,22 +533,27 @@ const QUOTA_ALERT_LONG = integerSetting('quotaAlertLong', 1, 100, () => 20, 'imm
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 
 /** The effort a session starts with when DSH sends none; the adapter also
- *  offers it as the composer's default (adapter.ts). Read at session start. */
+ *  offers it as the composer's default (adapter.ts). Read at session start.
+ *  `ultracode` is its own key in the file, and Claude Code runs at xhigh while it
+ *  is true whatever effortLevel says, so this row owns both keys. */
 const EFFORT_LEVEL: SelectSettingDescriptor = {
   key: 'effortLevel',
   kind: 'select',
   document: 'claude',
   effect: 'new-session',
   async options() {
-    return ['default', ...EFFORT_LEVELS].map(value => ({ value, label: value, source: 'built-in' as const }))
+    return ['default', ...EFFORT_LEVELS, 'ultracode'].map(value => ({ value, label: value, source: 'built-in' as const }))
   },
   read(document) {
+    if (document.ultracode === true) return 'ultracode'
     return EFFORT_LEVELS.includes(document.effortLevel as never) ? document.effortLevel as string : 'default'
   },
   apply(document, value) {
-    if (value !== 'default' && !EFFORT_LEVELS.includes(value as never)) throw new Error('Invalid value for global setting effortLevel')
-    if (value === 'default') delete document.effortLevel
-    else document.effortLevel = value
+    if (value !== 'default' && value !== 'ultracode' && !EFFORT_LEVELS.includes(value as never)) throw new Error('Invalid value for global setting effortLevel')
+    delete document.ultracode
+    delete document.effortLevel
+    if (value === 'ultracode') document.ultracode = true
+    else if (value !== 'default') document.effortLevel = value
   },
 }
 
