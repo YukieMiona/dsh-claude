@@ -299,8 +299,7 @@ function mergeActivities(
 
 /** Cut a full window by what history loses least, not by age alone.
  *
- *  Session 8736a98b (2026-11-29) reached the cap at turn 84 and had lost
- *  turns 1-65, while its root conversation (prose, tool calls, results) was
+ *  A long session that reached the cap at turn 84 had lost turns 1-65, while its root conversation (prose, tool calls, results) was
  *  only ~1,500 of the 10,000 rows. The rest was status chatter no transcript
  *  draws ("requesting", rate limit changes) and the internal calls of
  *  subagents. So rows of finished turns go in this order: status rows, then

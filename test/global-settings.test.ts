@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readDefaultPermissionMode, readGlobalSettings, readPermissionSelector, readRenderMode, readSupervisorLimitOverrides, updateGlobalSettings } from '../src/global-settings.ts'
 import { isGlobalSettingsView } from '../src/client/ClaudeCodeSettings.tsx'
+import { awaySummaryOn } from '../src/live-settings.ts'
 
 const roots: string[] = []
 
@@ -157,6 +158,18 @@ describe('Claude Code global settings registry', () => {
     await expect(readRenderMode({ paths })).resolves.toBe('plugin')
   })
 
+  it('reports each setting\'s default beside its value, so the page can mark changed rows', async () => {
+    const paths = await fixture()
+    const deps = { paths, defaultLimits: { maxProcesses: 6, idleTimeoutMs: 45 * 60_000 } }
+    const changed = await updateGlobalSettings({ outputStyle: 'Concise', maxProcesses: '3', worktreeBranchPrefix: 'wt' }, deps)
+    const byKey = new Map(changed.settings.map(setting => [setting.key, setting]))
+    expect(byKey.get('outputStyle')).toMatchObject({ value: 'Concise', defaultValue: 'Default' })
+    expect(byKey.get('maxProcesses')).toMatchObject({ value: '3', defaultValue: '6' })
+    expect(byKey.get('worktreeBranchPrefix')).toMatchObject({ value: 'wt', defaultValue: 'claude' })
+    expect(byKey.get('idleTimeoutMinutes')).toMatchObject({ value: '45', defaultValue: '45' })
+    for (const setting of changed.settings) expect(setting.kind === 'list' ? Array.isArray(setting.defaultValue) : typeof setting.defaultValue === 'string').toBe(true)
+  })
+
   it('exposes supervisor limits as bounded integers seeded from the plugin config', async () => {
     const paths = await fixture()
     const deps = { paths, defaultLimits: { maxProcesses: 6, idleTimeoutMs: 45 * 60_000 } }
@@ -245,6 +258,21 @@ describe('Claude Code global settings registry', () => {
     await expect(updateGlobalSettings({ workingDock: 'off' }, { paths })).rejects.toThrow('Invalid value')
   })
 
+  it('stores the away recap switch in the plugin document, on by default', async () => {
+    const paths = await fixture()
+    const initial = await readGlobalSettings({ paths })
+    expect(initial.settings.find(setting => setting.key === 'awaySummary')).toMatchObject({ kind: 'select', value: 'on', defaultValue: 'on', effect: 'immediate' })
+    await updateGlobalSettings({ awaySummary: 'off' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ awaySummary: 'off' })
+    expect(awaySummaryOn(paths.pluginSettingsFile)).toBe(false)
+    await updateGlobalSettings({ awaySummary: 'on' }, { paths })
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({})
+    expect(awaySummaryOn(paths.pluginSettingsFile)).toBe(true)
+    await expect(updateGlobalSettings({ awaySummary: 'shown' }, { paths })).rejects.toThrow('Invalid value')
+    // ~/.claude/settings.json (and its awaySummaryEnabled key) is never written.
+    await expect(stat(paths.settingsFile)).rejects.toThrow()
+  })
+
   it('serializes concurrent changes without producing malformed settings', async () => {
     const paths = await fixture()
     await Promise.all([
@@ -272,5 +300,102 @@ describe('global settings client response validation', () => {
     expect(isGlobalSettingsView({
       settings: [{ key: 'outputStyle', kind: 'select', value: 'Default', effect: 'new-session', options: [{}] }],
     })).toBe(false)
+  })
+})
+
+describe('model settings in the Claude settings file (round 4)', () => {
+  const cliModels = () => [{ value: 'claude-opus-5-5', label: 'Opus 5.5' }, { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }]
+  const setup = async (claude: Record<string, unknown>) => {
+    const paths = await fixture()
+    await mkdir(join(paths.root, '.claude'), { recursive: true })
+    await writeFile(paths.settingsFile, JSON.stringify(claude))
+    return { paths, cliModels }
+  }
+  const file = async (deps: { paths: { settingsFile: string } }) => JSON.parse(await readFile(deps.paths.settingsFile, 'utf8')) as Record<string, unknown>
+  const view = async (deps: Parameters<typeof readGlobalSettings>[0], key: string) => (await readGlobalSettings(deps)).settings.find(setting => setting.key === key)
+
+  it('stores effortLevel, deletes it for the default, and refuses max', async () => {
+    const deps = await setup({ effortLevel: 'high', keep: 1 })
+    expect(await view(deps, 'effortLevel')).toMatchObject({ kind: 'select', value: 'high', defaultValue: 'default', effect: 'new-session' })
+    await updateGlobalSettings({ effortLevel: 'xhigh' }, deps)
+    expect(await file(deps)).toEqual({ effortLevel: 'xhigh', keep: 1 })
+    await updateGlobalSettings({ effortLevel: 'default' }, deps)
+    expect(await file(deps)).toEqual({ keep: 1 })
+    await expect(updateGlobalSettings({ effortLevel: 'max' }, deps)).rejects.toThrow('Invalid value')
+  })
+
+  it('shows ultracode as the default effort and keeps one key for the choice', async () => {
+    // Ultracode and effortLevel are separate keys in the file, and both decide how
+    // a session runs, so both belong to this one row.
+    const deps = await setup({ ultracode: true, effortLevel: 'low', keep: 1 })
+    expect(await view(deps, 'effortLevel')).toMatchObject({ value: 'ultracode' })
+    expect((await view(deps, 'effortLevel') as { options: { value: string }[] }).options.map(option => option.value)).toEqual(['default', 'low', 'medium', 'high', 'xhigh', 'ultracode'])
+    await updateGlobalSettings({ effortLevel: 'high' }, deps)
+    expect(await file(deps)).toEqual({ effortLevel: 'high', keep: 1 })
+    await updateGlobalSettings({ effortLevel: 'ultracode' }, deps)
+    expect(await file(deps)).toEqual({ ultracode: true, effortLevel: 'xhigh', keep: 1 })
+    await updateGlobalSettings({ effortLevel: 'default' }, deps)
+    expect(await file(deps)).toEqual({ keep: 1 })
+  })
+
+  it('stores autoCompactEnabled as a JSON Boolean and deletes it when switched back on', async () => {
+    const deps = await setup({ autoCompactEnabled: true, keep: 1 })
+    expect(await view(deps, 'autoCompactEnabled')).toMatchObject({ value: 'on', defaultValue: 'on', effect: 'new-session' })
+    await updateGlobalSettings({ autoCompactEnabled: 'off' }, deps)
+    expect(await file(deps)).toEqual({ autoCompactEnabled: false, keep: 1 })
+    await updateGlobalSettings({ autoCompactEnabled: 'on' }, deps)
+    expect(await file(deps)).toEqual({ keep: 1 })
+    await expect(updateGlobalSettings({ autoCompactEnabled: false }, deps)).rejects.toThrow('Invalid value')
+  })
+
+  it('offers the picker\'s own models as fallback, writes one, and keeps a longer list untouched', async () => {
+    const deps = await setup({ modelPicker: { options: [{ model: 'gw/model-x', label: 'X' }] }, fallbackModel: ['a', 'b'], keep: 1 })
+    const fallback = await view(deps, 'fallbackModel')
+    expect(fallback).toMatchObject({ value: 'a, b', defaultValue: 'none' })
+    expect(fallback?.kind === 'select' ? fallback.options.map(option => option.value) : []).toEqual(['none', 'gw/model-x', 'claude-opus-5-5', 'claude-sonnet-5-5', 'a, b'])
+    const before = await readFile(deps.paths.settingsFile, 'utf8')
+    await updateGlobalSettings({ fallbackModel: 'a, b' }, deps)
+    expect(await file(deps)).toEqual(JSON.parse(before))
+    await updateGlobalSettings({ fallbackModel: 'gw/model-x' }, deps)
+    expect((await file(deps)).fallbackModel).toEqual(['gw/model-x'])
+    await updateGlobalSettings({ fallbackModel: 'none' }, deps)
+    expect(await file(deps)).not.toHaveProperty('fallbackModel')
+    await expect(updateGlobalSettings({ fallbackModel: 'not-listed' }, deps)).rejects.toThrow('Invalid value')
+  })
+
+  it('edits the picker list in place: keeps entry labels and other keys, adds, drops, orders, and resets by deleting', async () => {
+    const deps = await setup({
+      modelPicker: { replaceBuiltInOptions: true, options: [{ model: 'gw/model-x', label: 'X', description: 'mine' }, { model: 'claude-opus-5-5', label: 'Opus (mine)' }] },
+      theme: 'dark',
+    })
+    const picker = await view(deps, 'modelPicker')
+    expect(picker).toMatchObject({ kind: 'list', value: ['gw/model-x', 'claude-opus-5-5'], defaultValue: [], effect: 'new-session' })
+    expect(picker?.kind === 'list' ? picker.options.map(option => option.value) : []).toEqual(['gw/model-x', 'claude-opus-5-5', 'claude-sonnet-5-5'])
+    await updateGlobalSettings({ modelPicker: ['claude-sonnet-5-5', 'gw/model-x'] }, deps)
+    expect(await file(deps)).toEqual({
+      modelPicker: { replaceBuiltInOptions: true, options: [{ model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }, { model: 'gw/model-x', label: 'X', description: 'mine' }] },
+      theme: 'dark',
+    })
+    await expect(updateGlobalSettings({ modelPicker: ['gw/model-x', 'gw/model-x'] }, deps)).rejects.toThrow('Invalid value')
+    await expect(updateGlobalSettings({ modelPicker: ['unknown'] }, deps)).rejects.toThrow('Invalid value')
+    await expect(updateGlobalSettings({ modelPicker: 'gw/model-x' }, deps)).rejects.toThrow('Invalid value')
+    await updateGlobalSettings({ modelPicker: [] }, deps)
+    expect(await file(deps)).toEqual({ theme: 'dark' })
+  })
+
+  it('starts a new picker list that replaces the built-in lineup, and reads duplicate entries once', async () => {
+    const deps = await setup({ keep: 1 })
+    await updateGlobalSettings({ modelPicker: ['claude-sonnet-5-5'] }, deps)
+    expect((await file(deps)).modelPicker).toEqual({ replaceBuiltInOptions: true, options: [{ model: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }] })
+    const dup = await setup({ modelPicker: { options: [{ model: 'gw/a', label: 'A1' }, { model: 'gw/a', label: 'A2' }] } })
+    expect((await view(dup, 'modelPicker'))?.value).toEqual(['gw/a'])
+    await updateGlobalSettings({ modelPicker: ['gw/a', 'claude-opus-5-5'] }, dup)
+    expect((await file(dup)).modelPicker).toEqual({ options: [{ model: 'gw/a', label: 'A1' }, { model: 'claude-opus-5-5', label: 'Opus 5.5' }] })
+  })
+
+  it('accepts a list view and rejects a list with a non-string value', () => {
+    const base = { key: 'modelPicker', kind: 'list', value: ['a'], defaultValue: [], options: [{ value: 'a', label: 'A', source: 'configured' }], effect: 'new-session' }
+    expect(isGlobalSettingsView({ settings: [base] })).toBe(true)
+    expect(isGlobalSettingsView({ settings: [{ ...base, value: [1] }] })).toBe(false)
   })
 })

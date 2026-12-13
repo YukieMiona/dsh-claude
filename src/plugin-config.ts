@@ -6,7 +6,7 @@
  * instead of remounting the plugin.
  */
 import z from '@deepseek-ai/schemastery'
-import { DEFAULT_BRIDGED_DSH_TOOLS } from './constants.ts'
+import { DEFAULT_BRIDGED_DSH_TOOLS, RESTART_FIELDS } from './constants.ts'
 
 export interface Config {
   /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
@@ -15,21 +15,18 @@ export interface Config {
   model?: string
   /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
   foregroundBashBackgroundMs?: number
-  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
-   *  upstreams; empty for none. The Claude models never go through it. */
+  /** A local Anthropic-compatible gateway URL for models of other upstreams;
+   *  empty for none. The Claude models never go through it. */
   gatewayUrl?: string
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string
   /** Start each Claude process through a keeper outside the Host's service,
-   *  so a Host restart leaves a running turn running. On by default (the
-   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
+   *  so a Host restart leaves a running turn running. On by default; false
+   *  starts Claude under the Host. */
   keeper?: boolean
 }
 
-/** Fields read once at start (the executable handshake, provider routes, the
- *  gateway model refresh, the keeper choice). A change to one restarts the
- *  plugin; the other fields are read at each use and apply to the next session. */
-export const RESTART_FIELDS: ReadonlySet<string> = new Set(['executablePath', 'keeper', 'gatewayUrl', 'gatewayKeyFile'])
+export { RESTART_FIELDS }
 
 /** `.volatile()` returns a marked copy. A schemastery build without it (the
  *  public package the tests load) keeps the field plain, which the Host's

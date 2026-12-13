@@ -4,6 +4,8 @@
  *  (global-settings.ts); a missing or unreadable file gives the defaults. */
 
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { DEFAULT_TIMELINE_PROGRESS, isTimelineProgressMode, type TimelineProgressMode } from './timeline-sync.ts'
 
@@ -20,9 +22,28 @@ function readSettings(file: string): Record<string, unknown> {
   }
 }
 
+/** Effort levels Claude Code's settings file takes (`max` is session-only). */
+const FILE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+export type FileEffortLevel = (typeof FILE_EFFORT_LEVELS)[number] | 'ultracode'
+
+/** The user's default effort in ~/.claude/settings.json (`effortLevel`, or `ultracode`), set on the Settings page;
+ *  undefined when absent or not a level the file takes. */
+export function claudeEffortLevel(file = join(homedir(), '.claude', 'settings.json')): FileEffortLevel | undefined {
+  const settings = readSettings(file)
+  // The row writes ultracode together with effortLevel xhigh; ultracode names the choice.
+  if (settings.ultracode === true) return 'ultracode'
+  const value = settings.effortLevel
+  return FILE_EFFORT_LEVELS.includes(value as never) ? value as FileEffortLevel : undefined
+}
+
 /** Whether Claude's calls of bridged DSH tools are drawn with DSH's own cards. */
 export function dshToolCardsOn(file = pluginSettingsFile()): boolean {
   return readSettings(file).dshToolCards !== 'off'
+}
+
+/** Whether a return to a session after 5 minutes away writes a recap (default on). */
+export function awaySummaryOn(file = pluginSettingsFile()): boolean {
+  return readSettings(file).awaySummary !== 'off'
 }
 
 /** How much of Claude's task list goes into the Timeline tree. */

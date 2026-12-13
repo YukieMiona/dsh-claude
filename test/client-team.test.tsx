@@ -114,10 +114,10 @@ describe('deriveTeam', () => {
     expect(team.tasks).toEqual([{ id: 'tc-9', subject: 'Still pending', status: 'pending', blockedBy: [] }])
   })
 
-  it('keeps a subagent of an earlier Claude process, with how it ended (session 8736a98b, 2026-11-29)', () => {
+  it('keeps a subagent of an earlier Claude process, with how it ended', () => {
     ordinal = 0
     const log: ClaudeActivityEvent[] = [
-      call('spawn-a', 'Agent', { name: 'private-imports-819', description: 'Finish #819', prompt: 'p', run_in_background: true }),
+      call('spawn-a', 'Agent', { name: 'feature-imports-1', description: 'Finish #1', prompt: 'p', run_in_background: true }),
       result('spawn-a', { isAsync: true, status: 'async_launched', agentId: 'agent-a' }),
       call('spawn-b', 'Agent', { name: 'providers-839', description: 'Implement #839', prompt: 'p', run_in_background: true }),
       result('spawn-b', { isAsync: true, status: 'async_launched', agentId: 'agent-b' }),
@@ -132,20 +132,20 @@ describe('deriveTeam', () => {
     // The board of the current process knows none of them.
     const team = deriveTeam(log, [])
     expect(team.members.map(member => [member.name, member.status, member.taskId])).toEqual([
-      ['private-imports-819', 'completed', 'agent-a'],
+      ['feature-imports-1', 'completed', 'agent-a'],
       ['providers-839', 'failed', 'agent-b'],
       ['docs', 'completed', 'spawn-c'],
       ['lost', 'ended', 'spawn-d'],
     ])
     expect(team.messages.map(message => `${message.from} -> ${message.to}: ${message.message}`)).toEqual([
-      'private-imports-819 -> lead: Opened three PRs',
+      'feature-imports-1 -> lead: Opened three PRs',
       'providers-839 -> lead: API limit',
-      'lead -> private-imports-819: Main moved',
+      'lead -> feature-imports-1: Main moved',
       'providers-839 -> lead: Done',
     ])
   })
 
-  it('keeps one member for a subagent resumed by SendMessage, with its live status (session ef5233e7, 2026-12-02)', () => {
+  it('keeps one member for a subagent resumed by SendMessage, with its live status', () => {
     ordinal = 0
     const log: ClaudeActivityEvent[] = [
       call('spawn-a', 'Agent', { name: 'overlay', description: 'Overlay v6', prompt: 'p', run_in_background: true }),
@@ -215,7 +215,7 @@ describe('ClaudeTeamHeaderAction', () => {
   })
 
   it('shows the trigger for a lead whose only team is DSH subagents', () => {
-    const children = () => [{ id: 'c-1', label: 'muse-review', status: 'running' as const, mode: 'continuable' }]
+    const children = () => [{ id: 'c-1', label: 'code-review', status: 'running' as const, mode: 'continuable' }]
     const markup = renderToStaticMarkup(<ClaudeTeamHeaderAction t={t} sessionId="s" toggleTeam={vi.fn()} teamOpen={closed} useClaudeProjection={hook(true, [teammates[2]!], [])} useDshChildren={children} />)
     expect(markup).toContain('<span class="dsh-claude-team-count">2</span>')
   })
@@ -232,8 +232,8 @@ describe('ClaudeTeamPanel', () => {
 
   it('lists the DSH subagents with the members, and opens one on click', () => {
     const markup = renderToStaticMarkup(<ClaudeTeamPanel t={t} team={deriveTeam([], [])} openTeammate={vi.fn()} openChild={vi.fn()}
-      dshChildren={[{ id: 'c-1', label: 'muse-review', status: 'running', mode: 'continuable' }]} />)
-    expect(markup).toContain('muse-review')
+      dshChildren={[{ id: 'c-1', label: 'code-review', status: 'running', mode: 'continuable' }]} />)
+    expect(markup).toContain('code-review')
     expect(markup).toContain('>DSH<')
     expect(markup).toMatch(/team-count">2</)
   })

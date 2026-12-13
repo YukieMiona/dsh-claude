@@ -12,16 +12,16 @@ describe('Claude Code task files', () => {
     const dir = await mkdtemp(join(tmpdir(), 'claude-tasks-'))
     dirs.push(dir)
     const task = (id: number, subject: string, status: string) => writeFile(join(dir, `${String(id)}.json`), JSON.stringify({ id: String(id), subject, status }))
-    // The board a DSH restart lost: only #2 was updated afterwards (2026-12-10).
+    // A board after a DSH restart: only #2 was updated afterwards.
     await task(10, 'Tenth', 'pending')
     await task(2, 'Verify B-1 live after restart', 'in_progress')
-    await task(1, 'Observe Muse', 'completed')
+    await task(1, 'Observe the run', 'completed')
     await task(3, 'Same subject', 'pending')
     await task(4, 'Same subject', 'pending')
     await writeFile(join(dir, '.lock'), '')
     await writeFile(join(dir, '5.json'), '{not json')
     expect(await readClaudeTasks(dir)).toEqual([
-      { content: 'Observe Muse', status: 'completed' },
+      { content: 'Observe the run', status: 'completed' },
       { content: 'Verify B-1 live after restart', status: 'in_progress' },
       { content: 'Same subject', status: 'pending' },
       { content: 'Tenth', status: 'pending' },

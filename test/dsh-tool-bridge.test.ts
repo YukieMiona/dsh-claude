@@ -47,8 +47,8 @@ describe('DSH tool bridge', () => {
   })
 
   it('ends every subagent brief with the report rule, once', async () => {
-    // 2026-12-10: Muse ended 2 of 5 reviews on a progress line; the lead
-    // never got the findings.
+    // A subagent can end on a progress line; the lead then never gets the
+    // findings.
     const host = registry({ getAll: () => [{ name: 'subagent', description: 'Delegate.', parameters: { type: 'object', properties: { prompt: { type: 'string' }, description: { type: 'string' } }, required: ['prompt'] } }] })
     const [spawn] = bridgedDshTools(host, () => agent, ['subagent'])
     await spawn!.handler({ prompt: 'Review the diff.\n', description: 'review' } as never, {})

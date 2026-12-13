@@ -100,6 +100,51 @@ describe('Claude Code global settings route', () => {
     expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ worktreeBranchPrefix: 'team' })
   })
 
+  it('lists the default-model choices beside the settings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-claude-global-route-'))
+    roots.push(root)
+    const ctx = context()
+    const models = [{ value: 'default', label: 'Default (recommended)' }, { value: 'opus[1m]', label: 'Opus (1M context)' }]
+    registerClaudeGlobalSettingsRoute(ctx, { paths: { settingsFile: join(root, 'settings.json'), outputStylesDir: join(root, 'styles'), pluginSettingsFile: join(root, 'plugin.json') }, models: () => models })
+    const get = response()
+    await ctx.handler(request('GET'), get)
+    expect(JSON.parse(get.body).models).toEqual(models)
+    const patch = response()
+    await ctx.handler(request('PATCH', { changes: { outputStyle: 'Concise' } }), patch)
+    expect(JSON.parse(patch.body).models).toEqual(models)
+  })
+
+  it('stores the quota alert level and the two custom thresholds in the plugin file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-claude-global-route-'))
+    roots.push(root)
+    const paths = { settingsFile: join(root, 'settings.json'), outputStylesDir: join(root, 'styles'), pluginSettingsFile: join(root, 'plugin.json') }
+    const ctx = context()
+    registerClaudeGlobalSettingsRoute(ctx, { paths })
+    const find = (body: string, key: string) => JSON.parse(body).settings.find((setting: { key: string }) => setting.key === key)
+
+    const get = response()
+    await ctx.handler(request('GET'), get)
+    expect(find(get.body, 'quotaAlert')).toMatchObject({ kind: 'select', value: '20', defaultValue: '20', effect: 'immediate' })
+    expect(find(get.body, 'quotaAlert').options.map((option: { value: string }) => option.value)).toEqual(['off', '20', '10', 'custom'])
+    expect(find(get.body, 'quotaAlertShort')).toMatchObject({ kind: 'text', value: '20', defaultValue: '20', maxLength: 3 })
+    expect(find(get.body, 'quotaAlertLong')).toMatchObject({ kind: 'text', value: '20', defaultValue: '20', maxLength: 3 })
+
+    const patch = response()
+    await ctx.handler(request('PATCH', { changes: { quotaAlert: 'custom', quotaAlertShort: '5', quotaAlertLong: '30' } }), patch)
+    expect(patch.statusCode).toBe(200)
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ quotaAlert: 'custom', quotaAlertShort: 5, quotaAlertLong: 30 })
+
+    for (const bad of [{ quotaAlert: '50' }, { quotaAlertShort: '0' }, { quotaAlertLong: '101' }]) {
+      const refused = response()
+      await ctx.handler(request('PATCH', { changes: bad }), refused)
+      expect(refused.statusCode).toBe(400)
+    }
+
+    const back = response()
+    await ctx.handler(request('PATCH', { changes: { quotaAlert: '20' } }), back)
+    expect(JSON.parse(await readFile(paths.pluginSettingsFile, 'utf8'))).toEqual({ quotaAlertShort: 5, quotaAlertLong: 30 })
+  })
+
   it('rejects cross-origin, unknown, and oversized changes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-claude-global-route-'))
     roots.push(root)

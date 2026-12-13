@@ -19,6 +19,8 @@ export default defineConfig({
     // which has no act(); tests always run against the development build.
     env: { NODE_ENV: 'test' },
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
+    // Empty HOME and no ANTHROPIC_* for every worker: see test/setup-env.ts.
+    globalSetup: ['test/setup-env.ts'],
     server: {
       deps: {
         inline: ['@deepseek-ai/dsh-client-ui-primitives'],

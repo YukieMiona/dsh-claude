@@ -11,6 +11,13 @@ import { CommandDescriptor } from "@deepseek-ai/dsh-commands";
 import { ApprovalService } from "@deepseek-ai/dsh-user-approval";
 import { UserQuestionService } from "@deepseek-ai/dsh-user-questions";
 import { JobRegistry } from "@deepseek-ai/dsh-jobs";
+//#region src/constants.d.ts
+/** Cordis service this package publishes so a steered message can reach the
+ *  turn a Claude session is running. That turn owns the only process that can
+ *  read it into Claude at the next model step. */
+declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
+type ClaudeRenderMode = 'plugin' | 'native';
+//#endregion
 //#region src/plugin-config.d.ts
 interface Config {
   /** DSH tools offered to Claude over MCP (`mcp__dsh__<name>`); an empty list offers none. */
@@ -19,14 +26,14 @@ interface Config {
   model?: string;
   /** How long a blocking Bash call runs before it is moved to the background; 0 never moves it. */
   foregroundBashBackgroundMs?: number;
-  /** A local magpie gateway (`http://127.0.0.1:3425`) for models of other
-   *  upstreams; empty for none. The Claude models never go through it. */
+  /** A local Anthropic-compatible gateway URL for models of other upstreams;
+   *  empty for none. The Claude models never go through it. */
   gatewayUrl?: string;
   /** The file holding the gateway key this plugin sends. */
   gatewayKeyFile?: string;
   /** Start each Claude process through a keeper outside the Host's service,
-   *  so a Host restart leaves a running turn running. On by default (the
-   *  owner's choice, 2026-12-05); false starts Claude under the Host. */
+   *  so a Host restart leaves a running turn running. On by default; false
+   *  starts Claude under the Host. */
   keeper?: boolean;
 }
 declare const Config: z<Config>;
@@ -121,13 +128,6 @@ interface SavedLoop {
   /** Crons by the id CronCreate returned, live or paused with their process. */
   crons: [string, TrackedCron][];
 }
-//#endregion
-//#region src/constants.d.ts
-/** Cordis service this package publishes so a steered message can reach the
- *  turn a Claude session is running. That turn owns the only process that can
- *  read it into Claude at the next model step. */
-declare const CLAUDE_STEERING_SERVICE = "claudeSteering";
-type ClaudeRenderMode = 'plugin' | 'native';
 //#endregion
 //#region src/events.d.ts
 type ClaudeActivityKind = 'text' |
@@ -690,6 +690,9 @@ interface ClaudeSupervisorSnapshot {
   model: string;
   thinkingMode?: ClaudeThinkingMode;
   lastUsedAt: number;
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true;
 }
 type ClaudeQueryFactory = (params: {
   prompt: AsyncIterable<SDKUserMessage>;

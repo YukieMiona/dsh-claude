@@ -1,4 +1,4 @@
-/** Option copy keys of the global settings, shared by the page and scripts/settings-manifest.mts. */
+/** Option copy keys of the global settings, shared by the settings page and its manifest. */
 
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 
@@ -26,4 +26,11 @@ export const SETTING_OPTION_COPY: Readonly<Record<string, ClaudeCodeSettingsKey>
   'linkedRepositories:hidden': 'linkedRepositoriesHidden',
   'linkedRepositories:off': 'linkedRepositoriesOff',
   'linkedRepositories:expanded': 'linkedRepositoriesExpanded',
+  'effortLevel:default': 'effortDefault',
+  'effortLevel:low': 'effortLow',
+  'effortLevel:medium': 'effortMedium',
+  'effortLevel:high': 'effortHigh',
+  'effortLevel:xhigh': 'effortXhigh',
+  'effortLevel:ultracode': 'effortUltracode',
+  'fallbackModel:none': 'fallbackNone',
 }

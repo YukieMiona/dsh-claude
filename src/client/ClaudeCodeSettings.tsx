@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
-import { CLAUDE_DOCTOR_PATH, CLAUDE_GLOBAL_SETTINGS_PATH, CLAUDE_UPDATE_CHECK_PATH, CLAUDE_UPDATE_PATH, CLAUDE_USAGE_PATH, DEFAULT_BRIDGED_DSH_TOOLS, DEFAULT_CLAUDE_PROSE_MODE, isClaudeProseMode, type ClaudeProseMode } from '../constants.ts'
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Button, Checkbox, IconChevronRightOutlineRegular, Input, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
+import { CLAUDE_DOCTOR_PATH, CLAUDE_GLOBAL_SETTINGS_PATH, CLAUDE_UPDATE_CHECK_PATH, CLAUDE_UPDATE_PATH, CLAUDE_USAGE_PATH, DEFAULT_BRIDGED_DSH_TOOLS, DEFAULT_CLAUDE_PROSE_MODE, RESTART_FIELDS, isClaudeProseMode, type ClaudeProseMode } from '../constants.ts'
 import type { PlanUsageReport, PlanUsageWindow } from '../plan-usage.ts'
 import { applyClaudeMarkdownTheme } from './markdown-theme.ts'
 import { applyLinkedRepositoriesMode, linkedRepositoriesModeOf } from './linked-repositories-mode.ts'
 import { applyDisplaySwitches } from './display-switches.ts'
+import { setQuotaAlertSettings } from './quota-alert.ts'
+import { setAwayRecapSetting } from './away-recap.ts'
 import type { ClaudeCodeSettingsKey } from './locales.ts'
 import { connectJira, disconnectJira, loadJiraStatus, type JiraStatus } from './jira-api.ts'
-import { PluginRequestError, pluginRead, pluginWrite } from './plugin-transport.ts'
+import { pluginRead, pluginWrite } from './plugin-transport.ts'
+import { EFFECT_COPY, checkText, requestFailure, signInText, type RequestFailure, type SettingEffect } from './settings-status.ts'
 import { SETTING_OPTION_COPY } from './settings-copy.ts'
-import { CleanControl, CleanFailure, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanRow, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
-import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup } from './settings-manifest.ts'
+import { useStyleOwnsPermissions } from './style-ownership.ts'
+import { CleanControl, CleanEffect, CleanFailure, CleanMenu, CleanFootnote, CleanGroup, CleanMeter, CleanPage, CleanQuota, CleanRow, CleanSwitch, CleanTabs, CleanTextField, CleanValueRow } from './SettingsClean.tsx'
+import { ROW_GROUP_TITLES, SETTING_ROWS, type RowGroup, type SettingRowSpec } from './settings-manifest.ts'
 
 interface DoctorReport {
   executable: { status: 'found' | 'missing'; path?: string; searched: readonly string[] }
@@ -54,31 +58,47 @@ export type GlobalSettingView = {
   key: string
   kind: 'select'
   value: string
+  /** Absent from servers older than the modified marks. */
+  defaultValue?: string
   options: readonly GlobalSettingOption[]
   effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
 } | {
   key: string
   kind: 'text'
   value: string
+  defaultValue?: string
   maxLength: number
+  effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
+} | {
+  key: string
+  kind: 'list'
+  value: readonly string[]
+  defaultValue?: readonly string[]
+  options: readonly GlobalSettingOption[]
   effect: 'immediate' | 'new-session' | 'next-turn' | 'next-worktree' | 'restart'
 }
 
 interface GlobalSettingsView {
   settings: readonly GlobalSettingView[]
+  models?: readonly { value: string; label: string }[]
 }
 
 export function isGlobalSettingsView(value: unknown): value is GlobalSettingsView {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const settings = (value as { settings?: unknown }).settings
+  const { settings, models } = value as { settings?: unknown; models?: unknown }
+  if (models !== undefined && !(Array.isArray(models) && models.every(model => typeof model === 'object' && model !== null
+    && typeof (model as Record<string, unknown>).value === 'string' && typeof (model as Record<string, unknown>).label === 'string'))) return false
   return Array.isArray(settings) && settings.every(setting => {
     if (typeof setting !== 'object' || setting === null || Array.isArray(setting)) return false
     const item = setting as Record<string, unknown>
+    const strings = (list: unknown): boolean => Array.isArray(list) && list.every(entry => typeof entry === 'string')
+    const list = item.kind === 'list'
     if (typeof item.key !== 'string'
-      || typeof item.value !== 'string'
+      || (list ? !strings(item.value) : typeof item.value !== 'string')
+      || (item.defaultValue !== undefined && (list ? !strings(item.defaultValue) : typeof item.defaultValue !== 'string'))
       || !['immediate', 'new-session', 'next-turn', 'next-worktree', 'restart'].includes(String(item.effect))) return false
     if (item.kind === 'text') return typeof item.maxLength === 'number' && item.maxLength > 0
-    return item.kind === 'select'
+    return (item.kind === 'select' || list)
       && Array.isArray(item.options)
       && item.options.every(option => typeof option === 'object' && option !== null
         && typeof (option as Record<string, unknown>).value === 'string'
@@ -131,30 +151,6 @@ export function durationLabel(milliseconds: number): string {
   return `${Math.floor(hours / 24)}d`
 }
 
-/**
- * These four cards are the ones that fail together when the connection pool
- * saturates, so the failure line has to say which kind of failure this was.
- * `starved` means the plugin is holding every connection it may hold and this
- * read never left the browser — a transient local condition the user can retry,
- * which is why it carries the meter's pressure tone rather than the error tone.
- * Every other reason is a Host that answered badly or not at all.
- *
- * The detail stays the failing route's own sentence, exactly as before; this
- * branch fixes a fault and ships no new user-facing copy.
- */
-export interface CardFailure {
-  detail: string
-  starved: boolean
-}
-
-export function cardFailure(cause: unknown): CardFailure {
-  return {
-    detail: cause instanceof Error ? cause.message : String(cause),
-    starved: cause instanceof PluginRequestError && cause.reason === 'starved',
-  }
-}
-
-
 export async function loadPlanUsage(refresh: boolean): Promise<PlanUsageReport> {
   const payload = refresh
     ? await pluginWrite(CLAUDE_USAGE_PATH, 'remote')
@@ -167,12 +163,12 @@ export async function loadPlanUsage(refresh: boolean): Promise<PlanUsageReport> 
 export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport>, enabled = true): {
   report: PlanUsageReport | undefined
   busy: boolean
-  error: CardFailure | undefined
+  error: RequestFailure | undefined
   request: (refresh: boolean) => Promise<void>
 } {
   const [report, setReport] = useState<PlanUsageReport>()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<CardFailure>()
+  const [error, setError] = useState<RequestFailure>()
 
   const request = useCallback(async (refresh: boolean) => {
     setBusy(true)
@@ -180,7 +176,7 @@ export function usePlanUsage(load: (refresh: boolean) => Promise<PlanUsageReport
     try {
       setReport(await load(refresh))
     } catch (cause) {
-      setError(cardFailure(cause))
+      setError(requestFailure(cause))
     } finally {
       setBusy(false)
     }
@@ -225,14 +221,14 @@ export interface ClaudeCodeSettingsInjected {
   pluginConfig?: PluginConfigForm | undefined
 }
 
-export const SETTINGS_TABS = ['overview', 'sessions', 'display', 'integrations', 'advanced'] as const
+/** Tabs name the thing the user looks at. */
+export const SETTINGS_TABS = ['conversation', 'display', 'connections', 'runtime'] as const
 export type SettingsTab = typeof SETTINGS_TABS[number]
 const TAB_LABELS: Readonly<Record<SettingsTab, ClaudeCodeSettingsKey>> = {
-  overview: 'tabOverview',
-  sessions: 'tabSessions',
+  conversation: 'tabConversation',
   display: 'tabDisplay',
-  integrations: 'tabIntegrations',
-  advanced: 'tabAdvanced',
+  connections: 'tabConnections',
+  runtime: 'tabRuntime',
 }
 
 /** The schema's limit for a timer in milliseconds (setTimeout's maximum). */
@@ -247,31 +243,45 @@ function usePluginConfig(form: PluginConfigForm | undefined): ReturnType<PluginC
   )
 }
 
+/** Schema defaults of config fields whose saved value can equal the default. */
+const CONFIG_DEFAULTS: Partial<Record<keyof PluginConfigValue, unknown>> = { model: 'default', keeper: true }
+
 export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInjected) {
-  const [tab, setTab] = useState<SettingsTab>('overview')
+  const [tab, setTab] = useState<SettingsTab>('conversation')
   const [report, setReport] = useState<DoctorReport>()
-  const [error, setError] = useState<CardFailure>()
+  const [error, setError] = useState<RequestFailure>()
   const [busy, setBusy] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<PluginUpdateStatus>()
-  const [updateError, setUpdateError] = useState<CardFailure>()
+  const [updateError, setUpdateError] = useState<RequestFailure>()
   const [updateBusy, setUpdateBusy] = useState<'check' | 'update'>()
   const [globalSettings, setGlobalSettings] = useState<GlobalSettingsView>()
-  const [globalSettingsError, setGlobalSettingsError] = useState<CardFailure>()
-  const [globalSettingsBusy, setGlobalSettingsBusy] = useState(false)
+  // Making 'skip permissions' the default for new sessions waits for the same risk confirmation as the composer menu.
+  const [bypassPending, setBypassPending] = useState(false)
+  const [bypassAcknowledged, setBypassAcknowledged] = useState(false)
+  /** A failed read belongs to the page; a failed write belongs to its row. */
+  const [globalSettingsError, setGlobalSettingsError] = useState<{ key: string | undefined; failure: RequestFailure }>()
+  const [pendingKey, setPendingKey] = useState<string>()
+  // Saves can overlap (a switch, then a reset): count them, so the first answer does not unlock a row whose own save is still pending.
+  const inFlight = useRef(0)
+  const [savesInFlight, setSavesInFlight] = useState(0)
+  const [revision, setRevision] = useState(0)
   const [jiraStatus, setJiraStatus] = useState<JiraStatus>()
-  const [jiraError, setJiraError] = useState<CardFailure>()
+  const [jiraError, setJiraError] = useState<RequestFailure>()
   const [jiraBusy, setJiraBusy] = useState(false)
   const [jiraSite, setJiraSite] = useState('')
   const [jiraEmail, setJiraEmail] = useState('')
   const [jiraToken, setJiraToken] = useState('')
-  const [configError, setConfigError] = useState(false)
+  const [jiraSheet, setJiraSheet] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [openList, setOpenList] = useState<string>()
+  const [configError, setConfigError] = useState<keyof PluginConfigValue>()
   const usage = usePlanUsage(loadPlanUsage)
+  const styleOwnsPermissions = useStyleOwnsPermissions()
   const config = usePluginConfig(pluginConfig)
-
   useEffect(() => {
     const controller = new AbortController()
     void loadJiraStatus(controller.signal).then(setJiraStatus, (reason: unknown) => {
-      if (!controller.signal.aborted) setJiraError(cardFailure(reason))
+      if (!controller.signal.aborted) setJiraError(requestFailure(reason))
     })
     return () => { controller.abort() }
   }, [])
@@ -281,8 +291,9 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     try {
       setJiraStatus(await connectJira({ siteUrl: jiraSite, email: jiraEmail, apiToken: jiraToken }))
       setJiraToken('')
+      setJiraSheet(false)
     } catch (cause) {
-      setJiraError(cardFailure(cause))
+      setJiraError(requestFailure(cause))
     } finally {
       setJiraBusy(false)
     }
@@ -294,7 +305,7 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       await disconnectJira()
       setJiraStatus({ connected: false })
     } catch (cause) {
-      setJiraError(cardFailure(cause))
+      setJiraError(requestFailure(cause))
     } finally {
       setJiraBusy(false)
     }
@@ -307,15 +318,17 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     try {
       setReport(await pluginRead<DoctorReport>(CLAUDE_DOCTOR_PATH, 'git'))
     } catch (cause) {
-      setError(cardFailure(cause))
+      setError(requestFailure(cause))
     } finally {
       setBusy(false)
     }
   }, [])
-  useEffect(() => { void refresh() }, [refresh])
 
-  const requestGlobalSettings = useCallback(async (changes?: Record<string, string>) => {
-    setGlobalSettingsBusy(true)
+  const requestGlobalSettings = useCallback(async (changes?: Record<string, string | readonly string[]>) => {
+    const key = changes === undefined ? undefined : Object.keys(changes)[0]
+    setPendingKey(key)
+    inFlight.current += 1
+    setSavesInFlight(inFlight.current)
     setGlobalSettingsError(undefined)
     try {
       const payload = changes === undefined
@@ -329,13 +342,20 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       applyClaudeMarkdownTheme(proseModeOf(payload.settings))
       applyLinkedRepositoriesMode(linkedRepositoriesModeOf(payload.settings))
       applyDisplaySwitches(payload.settings)
+      setQuotaAlertSettings(payload.settings)
+      setAwayRecapSetting(payload.settings)
     } catch (cause) {
-      setGlobalSettingsError(cardFailure(cause))
+      setGlobalSettingsError({ key, failure: requestFailure(cause) })
+      // A refused text value goes back to the saved one.
+      if (key !== undefined) setRevision(value => value + 1)
     } finally {
-      setGlobalSettingsBusy(false)
+      inFlight.current -= 1
+      setSavesInFlight(inFlight.current)
+      if (inFlight.current === 0) setPendingKey(undefined)
     }
   }, [])
   useEffect(() => { void requestGlobalSettings() }, [requestGlobalSettings])
+  useEffect(() => { void refresh() }, [refresh])
 
   const requestUpdate = useCallback(async (action: 'check' | 'update') => {
     setUpdateBusy(action)
@@ -347,69 +367,142 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
       if (!isPluginUpdateStatus(payload)) throw new Error('Invalid update response')
       setUpdateStatus(payload)
     } catch (cause) {
-      setUpdateError(cardFailure(cause))
+      setUpdateError(requestFailure(cause))
     } finally {
       setUpdateBusy(undefined)
     }
   }, [])
 
   const setConfig = (field: keyof PluginConfigValue, next: unknown): void => {
-    setConfigError(false)
+    setConfigError(undefined)
     // An emptied field clears the override, so the schema default applies again.
-    const write = next === '' ? pluginConfig?.unset(field) : pluginConfig?.set(field, next)
-    void write?.then(accepted => { if (!accepted) setConfigError(true) }, () => { setConfigError(true) })
+    const write = next === '' || next === undefined ? pluginConfig?.unset(field) : pluginConfig?.set(field, next)
+    void write?.then(accepted => { if (!accepted) setConfigError(field) }, () => { setConfigError(field) })
   }
 
-  const signIn = report === undefined ? undefined
-    : value(report.authentication.status, [report.authentication.method, report.authentication.subscription].filter(Boolean).join(' · ') || report.authentication.message)
-  // The sign-in state opens the Overview tab; the status group lists the rest.
+  const failureText = (verb: ClaudeCodeSettingsKey, failure: RequestFailure): string => t('failureLine', { verb: t(verb), reason: t(failure.reason) })
+  const effectFor = (effect: SettingEffect): string | undefined => effect === 'immediate' ? undefined : t(EFFECT_COPY[effect])
+  const effectNode = (effect: SettingEffect): ReactNode => {
+    const text = effectFor(effect)
+    return text === undefined ? undefined : <CleanEffect text={text} />
+  }
+  const configEffect = (field: keyof PluginConfigValue): SettingEffect => RESTART_FIELDS.has(field) ? 'reload' : 'new-session'
+
+  const signIn = report === undefined ? undefined : signInText(t, report.authentication)
+  // The sign-in state rides in the quota label; the diagnostics group lists the rest.
   const statusRows = report === undefined ? [] : [
-    [t('executable'), report.executable.status === 'found' ? report.executable.path ?? t('unknown') : `${t('missing')} · ${report.executable.searched.join(', ')}`],
-    [t('version'), value(report.version.status, report.version.value ?? report.version.message)],
-    [t('handshake'), report.handshake],
-    ...(report.initialization === undefined ? [] : [[t('initialization'), `${t('failed')} · ${report.initialization.message}`]]),
+    [t('executable'), report.executable.status === 'found' ? report.executable.path ?? t('unknown') : `${checkText(t, 'missing')} · ${report.executable.searched.join(', ')}`],
+    [t('version'), report.version.status === 'ok' && report.version.value !== undefined ? report.version.value : checkText(t, report.version.status)],
+    [t('handshake'), checkText(t, report.handshake)],
+    ...(report.initialization === undefined ? [] : [[t('initialization'), t('failed')]]),
     [t('processes'), t('processSummary', { total: report.processes.count, active: report.processes.active })],
   ]
 
   const settingByKey = new Map((globalSettings?.settings ?? []).map(setting => [setting.key, setting]))
-  const changeSetting = (key: string, nextValue: string): void => { void requestGlobalSettings({ [key]: nextValue }) }
-  const settingRows = (group: RowGroup) => SETTING_ROWS.filter(spec => spec.group === group).map(spec => {
-    const setting = settingByKey.get(spec.key)
-    if (setting === undefined) return null
+  const changeSetting = (key: string, nextValue: string | readonly string[]): void => {
+    if (key === 'permissionMode' && nextValue === 'bypassPermissions') { setBypassAcknowledged(false); setBypassPending(true); return }
+    void requestGlobalSettings({ [key]: nextValue })
+  }
+  const closeBypass = (): void => { setBypassPending(false); setBypassAcknowledged(false) }
+  /** A list setting (the picker's models): one row with a count, opened in
+   *  place into a checklist, like the tool list. A new choice goes last. */
+  const listRow = (spec: SettingRowSpec, setting: Extract<GlobalSettingView, { kind: 'list' }>, title: string, blocked: boolean): ReactNode => {
+    const open = openList === spec.key
+    const defaultValue = setting.defaultValue
+    const modified = defaultValue !== undefined && JSON.stringify(setting.value) !== JSON.stringify(defaultValue)
+    const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
+    // Each toggle builds on setting.value, so wait for any save in flight to answer.
+    const busy = blocked || savesInFlight > 0
+    const toggle = (model: string, on: boolean): void => {
+      changeSetting(spec.key, on ? [...setting.value.filter(value => value !== model), model] : setting.value.filter(value => value !== model))
+    }
+    return (
+      <Fragment key={spec.key}>
+        <CleanRow
+          rowKey={spec.key}
+          title={title}
+          badge={spec.beta === true ? t('beta') : undefined}
+          effect={effectNode(setting.effect)}
+          modified={modified}
+          reset={defaultValue === undefined ? undefined : { label: t('resetDefault'), onReset: () => { changeSetting(spec.key, defaultValue) } }}
+          disabled={blocked}
+          controlKind={spec.control}
+          failure={failure === undefined ? undefined : <span title={failure.detail}>{failureText('saveFailed', failure)}</span>}
+          control={(
+            <button type="button" className="dsh-claude-clean-drill" aria-label={`${title}: ${t('listCount', { on: setting.value.length })}`} aria-expanded={open} disabled={blocked} onClick={() => { setOpenList(open ? undefined : spec.key) }}>
+              {t('listCount', { on: setting.value.length })}
+              <IconChevronRightOutlineRegular />
+            </button>
+          )}
+        />
+        {open ? (
+          <div className="dsh-claude-clean-rows" data-columns="">
+            {setting.options.map(option => (
+              <div key={option.value} className="dsh-claude-clean-row" data-dense="" data-list-option={option.value}>
+                <Checkbox checked={setting.value.includes(option.value)} label={settingOptionLabel(spec.key, option, t)} disabled={busy} onChange={on => { toggle(option.value, on) }} />
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </Fragment>
+    )
+  }
+  const groupSpecs = (group: RowGroup) => SETTING_ROWS.filter(spec => spec.group === group && settingByKey.has(spec.key))
+  const settingRows = (group: RowGroup) => groupSpecs(group).map(spec => {
+    const setting = settingByKey.get(spec.key)!
     const parent = spec.parent === undefined ? undefined : settingByKey.get(spec.parent)
-    const blocked = spec.disabledWhen !== undefined && parent !== undefined && spec.disabledWhen.values.includes(parent.value)
+    // Settings both plugins offer belong to Claude Style while its control is on.
+    const styleOwned = spec.key === 'permissionSelector' && styleOwnsPermissions
+    const blocked = styleOwned || (spec.disabledWhen !== undefined && parent !== undefined && typeof parent.value === 'string' && spec.disabledWhen.values.includes(parent.value))
     const title = t(spec.title)
+    if (setting.kind === 'list') return listRow(spec, setting, title, blocked)
     const optionLabel = (optionValue: string): string => {
       const short = spec.optionLabels?.[optionValue]
       if (short !== undefined) return t(short)
       const option = setting.kind === 'select' ? setting.options.find(entry => entry.value === optionValue) : undefined
       return option === undefined ? optionValue : settingOptionLabel(setting.key, option, t)
     }
+    const modified = setting.defaultValue !== undefined && setting.value !== setting.defaultValue
+    const failure = globalSettingsError?.key === spec.key ? globalSettingsError.failure : undefined
     return (
       <CleanRow
         key={spec.key}
         rowKey={spec.key}
         title={title}
-        note={blocked && spec.disabledWhen !== undefined ? t(spec.disabledWhen.note) : undefined}
+        badge={spec.beta === true ? t('beta') : undefined}
+        effect={effectNode(setting.effect)}
+        modified={modified}
+        reset={setting.defaultValue === undefined ? undefined : { label: t('resetDefault'), onReset: () => { changeSetting(spec.key, setting.defaultValue!) } }}
+        note={styleOwned ? t('ownedByStyle') : blocked && spec.disabledWhen !== undefined ? t(spec.disabledWhen.note) : undefined}
         sub={spec.parent !== undefined}
         disabled={blocked}
         controlKind={spec.control}
-        control={<CleanControl spec={spec} setting={setting} label={title} disabled={blocked || globalSettingsBusy} optionLabel={optionLabel} onChange={nextValue => { changeSetting(spec.key, nextValue) }} />}
+        failure={failure === undefined ? undefined : <span title={failure.detail}>{failureText('saveFailed', failure)}</span>}
+        control={<CleanControl spec={spec} setting={setting} label={title} disabled={blocked || pendingKey === spec.key} revision={revision} optionLabel={optionLabel} onChange={nextValue => { changeSetting(spec.key, nextValue) }} />}
       />
     )
   })
-  const settingsGroup = (group: RowGroup) => (
+  const loadFailure = globalSettingsError !== undefined && globalSettingsError.key === undefined ? globalSettingsError.failure : undefined
+  const settingsGroup = (group: RowGroup, extra?: ReactNode) => (
     <CleanGroup label={t(ROW_GROUP_TITLES[group])}>
-      {globalSettings === undefined ? <CleanRow title={t('globalSettingsLoading')} /> : settingRows(group)}
-      {globalSettingsError === undefined ? null : <CleanFailure text={`${t('globalSettingsError')}: ${globalSettingsError.detail}`} />}
+      {globalSettings === undefined
+        ? loadFailure === undefined
+          ? <CleanRow title={t('globalSettingsLoading')} />
+          : <CleanFailure text={failureText('loadFailed', loadFailure)} detail={loadFailure.detail} action={{ label: t('retry'), onClick: () => { void requestGlobalSettings() } }} />
+        : settingRows(group)}
+      {extra}
     </CleanGroup>
   )
 
   const configValue = config.value
   const configReady = config.status === 'ready' && configValue !== undefined
   const configDisabled = !configReady || config.writable === false
-  const configUnavailable = config.status === 'unavailable' ? <CleanRow title={t('configUnavailable')} /> : null
-  const configFailure = configError ? <CleanFailure text={t('globalSettingsError')} /> : null
+  const configNotice = config.status === 'unavailable'
+    ? <CleanRow title={t('configUnavailable')} />
+    : config.writable === false ? <CleanRow title={t('configReadOnly')} /> : null
+  const configFailure = (fields: readonly (keyof PluginConfigValue)[]): ReactNode =>
+    configError !== undefined && fields.includes(configError) ? <CleanFailure text={t('failureLine', { verb: t('saveFailed'), reason: t('failureServer') })} /> : null
+  const configReset = (field: keyof PluginConfigValue) => ({ label: t('resetDefault'), onReset: () => { setConfig(field, undefined) } })
   const tools = configValue?.dshTools ?? [...DEFAULT_BRIDGED_DSH_TOOLS]
   // Writes queue in order but the snapshot changes only once the Host accepts
   // one, so a second toggle builds on the list the first one asked for.
@@ -427,16 +520,149 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
     const text = t(key)
     return text === key ? name : text
   }
+  const toolsModified = configValue?.dshTools !== undefined
+    && (configValue.dshTools.length !== DEFAULT_BRIDGED_DSH_TOOLS.length || !DEFAULT_BRIDGED_DSH_TOOLS.every(name => configValue.dshTools!.includes(name)))
   const bashMinutes = configValue?.foregroundBashBackgroundMs === undefined ? '' : String(Math.round(configValue.foregroundBashBackgroundMs / 60_000))
 
-  const overview = (
+  const configRows = (fields: readonly (keyof PluginConfigValue)[], rows: ReactNode): ReactNode => <>{configNotice ?? rows}{configFailure(fields)}</>
+  const configRow = (field: keyof PluginConfigValue, title: string, control: ReactNode): ReactNode => (
+    <CleanRow
+      title={title}
+      rowKey={`config:${field}`}
+      effect={effectNode(configEffect(field))}
+      modified={configValue?.[field] !== undefined && configValue[field] !== CONFIG_DEFAULTS[field]}
+      reset={configReset(field)}
+      disabled={configDisabled}
+      control={control}
+    />
+  )
+  // The composer picker's rows; a saved value the list lacks stays choosable.
+  const modelValue = configValue?.model ?? 'default'
+  const modelOptions = globalSettings?.models ?? [{ value: 'default', label: 'default' }]
+  const modelChoices = modelOptions.some(option => option.value === modelValue) ? modelOptions : [...modelOptions, { value: modelValue, label: modelValue }]
+  const modelRow = configRow('model', t('configModel'), <CleanMenu value={modelValue} options={modelChoices} label={t('configModel')} disabled={configDisabled} onChange={next => { setConfig('model', next) }} />)
+  const bashRow = configRow('foregroundBashBackgroundMs', t('configBashBackground'), <CleanTextField numeric value={bashMinutes} label={t('configBashBackground')} disabled={configDisabled} onCommit={next => {
+    if (next.trim() === '') { setConfig('foregroundBashBackgroundMs', ''); return true }
+    const minutes = Number(next.trim())
+    if (!Number.isFinite(minutes) || minutes < 0) return false
+    setConfig('foregroundBashBackgroundMs', Math.min(MAX_TIMER_MS, Math.round(minutes * 60_000)))
+    return true
+  }} />)
+  const keeperRow = configRow('keeper', t('configKeeper'), <CleanSwitch checked={configValue?.keeper !== false} label={t('configKeeper')} disabled={configDisabled} onChange={on => { setConfig('keeper', on) }} />)
+  const executableRow = configRow('executablePath', t('configExecutablePath'), <CleanTextField wide value={configValue?.executablePath ?? ''} label={t('configExecutablePath')} placeholder={t('configExecutableAuto')} disabled={configDisabled} onCommit={next => { setConfig('executablePath', next.trim()) }} />)
+
+  const conversation = (
     <>
-      <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
-      <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
-        {statusRows.length === 0 ? <CleanRow title={t('diagnosticsLoading')} /> : statusRows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
-        {error === undefined ? null : <CleanFailure text={`${t('error')}: ${error.detail}`} />}
+      {settingsGroup('permissions')}
+      {settingsGroup('sessionDefaults', configRows(['model', 'foregroundBashBackgroundMs'], <>{modelRow}{bashRow}</>))}
+      <CleanFootnote>{t('securityBody')}</CleanFootnote>
+    </>
+  )
+
+  const display = <>{settingsGroup('output')}{settingsGroup('conversationView')}{settingsGroup('quotaAlerts')}</>
+
+  const toolSwitches = (
+    <div className="dsh-claude-clean-rows" data-columns="">
+      {toolNames.map(name => (
+        <CleanRow
+          key={name}
+          dense
+          title={toolLabel(name)}
+          control={<CleanSwitch checked={tools.includes(name)} label={toolLabel(name)} disabled={configDisabled} onChange={on => { toggleTool(name, on) }} />}
+        />
+      ))}
+    </div>
+  )
+  const toolsOn = toolNames.filter(name => tools.includes(name)).length
+  const toolsSummary = t('toolsSummary', { on: toolsOn, total: toolNames.length })
+  // The tool list folds into one row and opens in place.
+  const toolsGroup = (
+    <CleanGroup label={t('groupDshTools')}>
+      {configNotice ?? <>
+        <CleanRow
+          rowKey="config:dshTools"
+          title={toolsSummary}
+          badge={t('beta')}
+          effect={effectNode(configEffect('dshTools'))}
+          modified={toolsModified}
+          reset={configReset('dshTools')}
+          control={(
+            <button
+              type="button"
+              className="dsh-claude-clean-drill"
+              aria-label={`${t('toolsManage')}: ${t('groupDshTools')}`}
+              aria-expanded={toolsOpen}
+              onClick={() => { setToolsOpen(open => !open) }}
+            >
+              {t('toolsManage')}
+              <IconChevronRightOutlineRegular />
+            </button>
+          )}
+        />
+        {toolsOpen ? toolSwitches : null}
+      </>}
+      {configFailure(['dshTools'])}
+    </CleanGroup>
+  )
+
+  const jiraConnectedNow = jiraStatus?.connected === true
+  const jiraReady = !jiraBusy && jiraSite.trim() !== '' && jiraEmail.trim() !== '' && jiraToken.trim() !== ''
+  // A form in a sheet: label above a full-width field.
+  const jiraField = (label: string, input: ReactNode): ReactNode => <label className="dsh-claude-clean-field"><span className="dsh-claude-clean-field-label">{label}</span>{input}</label>
+  const jiraFields = (
+    <>
+      {jiraField(t('jiraSite'), <Input className="dsh-claude-clean-field-input" type="url" aria-label={t('jiraSite')} value={jiraSite} placeholder={t('jiraSitePlaceholder')} disabled={jiraBusy} data-modal-autofocus="" onChange={event => { setJiraSite(event.currentTarget.value) }} />)}
+      {jiraField(t('jiraEmail'), <Input className="dsh-claude-clean-field-input" type="email" aria-label={t('jiraEmail')} value={jiraEmail} disabled={jiraBusy} onChange={event => { setJiraEmail(event.currentTarget.value) }} />)}
+      {jiraField(t('jiraToken'), <Input className="dsh-claude-clean-field-input" type="password" autoComplete="off" aria-label={t('jiraToken')} value={jiraToken} disabled={jiraBusy} onChange={event => { setJiraToken(event.currentTarget.value) }} onKeyDown={event => { if (event.key === 'Enter' && jiraReady) void connectJiraNow() }} />)}
+    </>
+  )
+  const jiraOpenToken = <Button size="sm" variant="ghost" onClick={() => { window.open('https://id.atlassian.com/manage-profile/security/api-tokens', '_blank', 'noopener,noreferrer') }}>{t('jiraTokenOpen')}</Button>
+  const jiraConnectButton = <Button size="sm" variant="primary" disabled={!jiraReady} onClick={() => { void connectJiraNow() }}>{jiraBusy ? t('jiraConnecting') : t('jiraConnect')}</Button>
+  const jiraFailure = jiraError === undefined ? null : <CleanFailure text={failureText('jiraError', jiraError)} detail={jiraError.detail} />
+  const jiraGroup = (
+    <CleanGroup
+      label={t('jiraTitle')}
+      aside={jiraConnectedNow ? <Button size="sm" variant="outline" disabled={jiraBusy} onClick={() => { void disconnectJiraNow() }}>{t('jiraDisconnect')}</Button> : undefined}
+    >
+      {jiraStatus === undefined && jiraError === undefined ? <CleanRow title={t('jiraLoading')} /> : null}
+      {jiraConnectedNow
+        ? <CleanValueRow label={t('jiraConnected')} value={`${jiraStatus.siteUrl} · ${jiraStatus.displayName ?? jiraStatus.email}`} />
+        : jiraStatus === undefined ? null
+          // The sign-in form opens in a sheet.
+          : <CleanRow rowKey="account:jira" title={t('jiraNotConnected')} control={<Button size="sm" variant="outline" aria-haspopup="dialog" onClick={() => { setJiraSheet(true) }}>{t('jiraConnect')}</Button>} />}
+      {jiraSheet ? null : jiraFailure}
+      <Modal open={jiraSheet} onClose={() => { setJiraSheet(false) }} title={t('jiraTitle')} closeLabel={t('close')} footer={<>{jiraOpenToken}{jiraConnectButton}</>}>
+          <div className="dsh-claude-clean dsh-claude-clean-sheet">
+            {jiraFields}
+            {jiraFailure}
+          </div>
+        </Modal>
+    </CleanGroup>
+  )
+
+  const connections = (
+    <>
+      {toolsGroup}
+      <CleanGroup label={t('groupGateway')}>
+        {configRows(['gatewayUrl', 'gatewayKeyFile'], <>
+          <CleanRow title={t('configGatewayUrl')} rowKey="config:gatewayUrl" effect={effectNode(configEffect('gatewayUrl'))} modified={configValue?.gatewayUrl !== undefined} reset={configReset('gatewayUrl')} disabled={configDisabled} control={<CleanTextField wide value={configValue?.gatewayUrl ?? ''} label={t('configGatewayUrl')} placeholder="http://127.0.0.1:3425" disabled={configDisabled} onCommit={next => { setConfig('gatewayUrl', next.trim()) }} />} />
+          <CleanRow title={t('configGatewayKeyFile')} rowKey="config:gatewayKeyFile" effect={effectNode(configEffect('gatewayKeyFile'))} modified={configValue?.gatewayKeyFile !== undefined} reset={configReset('gatewayKeyFile')} disabled={configDisabled} control={<CleanTextField wide value={configValue?.gatewayKeyFile ?? ''} label={t('configGatewayKeyFile')} disabled={configDisabled} onCommit={next => { setConfig('gatewayKeyFile', next.trim()) }} />} />
+        </>)}
       </CleanGroup>
       <CleanUsageGroup t={t} usage={usage} part="other" account={undefined} />
+      {jiraGroup}
+    </>
+  )
+
+  // Settings first, then the read-only status of what runs.
+  const runtime = (
+    <>
+      {settingsGroup('processes', configRows(['keeper'], keeperRow))}
+      {settingsGroup('program', configRows(['executablePath'], executableRow))}
+      <CleanGroup label={t('diagnostics')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void refresh() }}>{busy ? t('refreshing') : t('doctor')}</Button>}>
+        {statusRows.length === 0 && error === undefined ? <CleanRow title={t('diagnosticsLoading')} /> : statusRows.map(([label, rowValue]) => <CleanValueRow key={label} label={label!} value={rowValue} />)}
+        {error === undefined ? null : <CleanFailure text={failureText('error', error)} detail={error.detail} action={{ label: t('retry'), onClick: () => { void refresh() } }} />}
+      </CleanGroup>
       <CleanGroup
         label={t('pluginUpdate')}
         aside={<>
@@ -452,98 +678,41 @@ export function ClaudeCodeSettings({ t, pluginConfig }: ClaudeCodeSettingsInject
         </>}
         {updateStatus?.message === undefined ? null : <CleanRow title={updateStatus.message} />}
         {updateStatus?.restartRequired !== true ? null : <CleanRow title={t('restartRequired')} />}
-        {updateError === undefined ? null : <CleanFailure text={`${t('updateError')}: ${updateError.detail}`} />}
+        {updateError === undefined ? null : <CleanFailure text={failureText('updateError', updateError)} detail={updateError.detail} />}
       </CleanGroup>
     </>
   )
 
-  const jiraConnectedNow = jiraStatus?.connected === true
-  const integrations = (
-    <>
-      <CleanGroup
-        label={t('jiraTitle')}
-        aside={jiraConnectedNow ? <Button size="sm" variant="outline" disabled={jiraBusy} onClick={() => { void disconnectJiraNow() }}>{t('jiraDisconnect')}</Button> : undefined}
-      >
-        {jiraStatus === undefined && jiraError === undefined ? <CleanRow title={t('jiraLoading')} /> : null}
-        {jiraConnectedNow
-          ? <CleanValueRow label={t('jiraConnected')} value={`${jiraStatus.siteUrl} · ${jiraStatus.displayName ?? jiraStatus.email}`} />
-          : jiraStatus === undefined ? null : <>
-            <CleanRow title={t('jiraSite')} control={<Input className="dsh-claude-clean-input" type="url" aria-label={t('jiraSite')} value={jiraSite} placeholder={t('jiraSitePlaceholder')} disabled={jiraBusy} onChange={event => { setJiraSite(event.currentTarget.value) }} />} />
-            <CleanRow title={t('jiraEmail')} control={<Input className="dsh-claude-clean-input" type="email" aria-label={t('jiraEmail')} value={jiraEmail} disabled={jiraBusy} onChange={event => { setJiraEmail(event.currentTarget.value) }} />} />
-            <CleanRow title={t('jiraToken')} control={<Input className="dsh-claude-clean-input" type="password" autoComplete="off" aria-label={t('jiraToken')} value={jiraToken} disabled={jiraBusy} onChange={event => { setJiraToken(event.currentTarget.value) }} />} />
-            <CleanRow
-              title={t('jiraTokenHelp')}
-              control={<>
-                <Button size="sm" variant="ghost" onClick={() => { window.open('https://id.atlassian.com/manage-profile/security/api-tokens', '_blank', 'noopener,noreferrer') }}>{t('jiraTokenOpen')}</Button>
-                <Button size="sm" variant="primary" disabled={jiraBusy || jiraSite.trim() === '' || jiraEmail.trim() === '' || jiraToken.trim() === ''} onClick={() => { void connectJiraNow() }}>{jiraBusy ? t('jiraConnecting') : t('jiraConnect')}</Button>
-              </>}
-            />
-          </>}
-        {jiraError === undefined ? null : <CleanFailure text={`${t('jiraError')}: ${jiraError.detail}`} />}
-      </CleanGroup>
-      <CleanGroup label={t('groupDshTools')}>
-        {configUnavailable ?? toolNames.map(name => (
-          <CleanRow
-            key={name}
-            title={toolLabel(name)}
-            control={<CleanSwitch checked={tools.includes(name)} label={toolLabel(name)} disabled={configDisabled} onChange={on => { toggleTool(name, on) }} />}
-          />
-        ))}
-      </CleanGroup>
-      <CleanGroup label={t('groupGateway')}>
-        {configUnavailable ?? <>
-          <CleanRow title={t('configGatewayUrl')} control={<CleanTextField wide value={configValue?.gatewayUrl ?? ''} label={t('configGatewayUrl')} placeholder="http://127.0.0.1:3425" disabled={configDisabled} onCommit={next => { setConfig('gatewayUrl', next.trim()) }} />} />
-          <CleanRow title={t('configGatewayKeyFile')} control={<CleanTextField wide value={configValue?.gatewayKeyFile ?? ''} label={t('configGatewayKeyFile')} disabled={configDisabled} onCommit={next => { setConfig('gatewayKeyFile', next.trim()) }} />} />
-        </>}
-        {configFailure}
-      </CleanGroup>
-      <CleanFootnote>{t('configReloadNote')}</CleanFootnote>
-    </>
-  )
-
-  const advanced = (
-    <>
-      {settingsGroup('processes')}
-      <CleanGroup label={t('groupClaudeCode')}>
-        {configUnavailable ?? <>
-          <CleanRow title={t('configKeeper')} control={<CleanSwitch checked={configValue?.keeper !== false} label={t('configKeeper')} disabled={configDisabled} onChange={on => { setConfig('keeper', on) }} />} />
-          <CleanRow title={t('configModel')} control={<CleanTextField value={configValue?.model ?? ''} label={t('configModel')} placeholder="default" disabled={configDisabled} onCommit={next => { setConfig('model', next.trim()) }} />} />
-          <CleanRow title={t('configBashBackground')} control={<CleanTextField numeric value={bashMinutes} label={t('configBashBackground')} disabled={configDisabled} onCommit={next => {
-            if (next.trim() === '') { setConfig('foregroundBashBackgroundMs', ''); return true }
-            const minutes = Number(next.trim())
-            if (!Number.isFinite(minutes) || minutes < 0) return false
-            setConfig('foregroundBashBackgroundMs', Math.min(MAX_TIMER_MS, Math.round(minutes * 60_000)))
-            return true
-          }} />} />
-          <CleanRow title={t('configExecutablePath')} control={<CleanTextField wide value={configValue?.executablePath ?? ''} label={t('configExecutablePath')} placeholder={t('configExecutableAuto')} disabled={configDisabled} onCommit={next => { setConfig('executablePath', next.trim()) }} />} />
-        </>}
-        {configFailure}
-      </CleanGroup>
-      <CleanFootnote>{t('configRestartFieldsNote')}</CleanFootnote>
-      <CleanFootnote>{t('securityBody')}</CleanFootnote>
-    </>
-  )
-
-  const panels: Readonly<Record<SettingsTab, ReactNode>> = {
-    overview,
-    sessions: settingsGroup('session'),
-    display: settingsGroup('display'),
-    integrations,
-    advanced,
-  }
+  const panels: Readonly<Record<SettingsTab, ReactNode>> = { conversation, display, connections, runtime }
+  const tabs = SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]
   return (
     <div data-settings-tab={tab}>
       <CleanPage title={t('title')}>
-        <CleanTabs
-          tabs={SETTINGS_TABS.map(value => ({ value, label: t(TAB_LABELS[value]) })) as [{ value: SettingsTab; label: string }, ...{ value: SettingsTab; label: string }[]]}
-          value={tab}
-          label={t('title')}
-          onChange={setTab}
-        />
-        <div id={`dshc-settings-panel-${tab}`} role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
+        {/* Sign-in and Claude's own quota stay above the tabs. */}
+        <CleanUsageGroup t={t} usage={usage} part="claude" account={signIn} />
+        <CleanTabs tabs={tabs} value={tab} label={t('title')} onChange={setTab} />
+        <div id={`dshc-settings-panel-${tab}`} className="dsh-claude-clean-panel" role="tabpanel" aria-labelledby={`dshc-settings-tab-${tab}`}>
           {panels[tab]}
         </div>
       </CleanPage>
+      <RiskConfirmation
+        open={bypassPending}
+        title={t('permissionBypassTitle')}
+        description={t('permissionBypassDescription')}
+        acknowledgeLabel={t('permissionBypassAcknowledge')}
+        cancelLabel={t('permissionBypassCancel')}
+        closeLabel={t('permissionBypassClose')}
+        confirmLabel={t('permissionBypassConfirm')}
+        acknowledged={bypassAcknowledged}
+        disabled={pendingKey !== undefined}
+        onAcknowledgedChange={setBypassAcknowledged}
+        onCancel={closeBypass}
+        onConfirm={() => {
+          if (!bypassAcknowledged) return
+          closeBypass()
+          void requestGlobalSettings({ permissionMode: 'bypassPermissions' })
+        }}
+      />
     </div>
   )
 }
@@ -561,18 +730,26 @@ function CleanUsageGroup({ t, usage, part, account }: {
   const now = Date.now()
   const windows = (report?.windows ?? []).filter(usageWindow => isClaudeWindow(usageWindow) === (part === 'claude'))
   if (part === 'other' && windows.length === 0) return null
-  const rows = windows.map(usageWindow => {
+  const windowView = (usageWindow: PlanUsageWindow) => {
     const resetsIn = usageWindow.resetsAt === undefined ? undefined : Date.parse(usageWindow.resetsAt)
     const used = usageWindow.utilization
     const text = (used === undefined ? '—' : t('planUsageUsed', { percent: Math.round(used) }))
       + (resetsIn === undefined || !Number.isFinite(resetsIn) ? '' : ` · ${t('planUsageResets', { age: durationLabel(resetsIn - now) })}`)
     const label = usageWindow.label ?? (TRANSLATED_WINDOWS.has(usageWindow.id) ? t(`planWindow_${usageWindow.id}` as ClaudeCodeSettingsKey) : usageWindow.id)
-    return <CleanValueRow key={usageWindow.id} label={label} value={<CleanMeter used={used} text={text} />} />
-  })
-  if (part === 'other') return <CleanGroup label={t('planUsageOther')}>{rows}</CleanGroup>
+    return { id: usageWindow.id, label, used, text }
+  }
+  if (part === 'other') {
+    return <CleanGroup label={t('planUsageOther')}>{windows.map(windowView).map(view => <CleanValueRow key={view.id} label={view.label} value={<CleanMeter label={view.label} used={view.used} text={view.text} />} />)}</CleanGroup>
+  }
+  // Claude's own windows sit side by side in one strip, and the sign-in state
+  // rides in the label, so the first screen keeps room for settings.
+  const rows = <div className="dsh-claude-clean-quota">{windows.map(windowView).map(view => <CleanQuota key={view.id} label={view.label} used={view.used} text={view.text} />)}</div>
   return (
-    <CleanGroup label={t('planUsage')} aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}>
-      {account === undefined ? null : <CleanValueRow label={t('authentication')} value={account} />}
+    <CleanGroup
+      label={t('planUsage')}
+      meta={account}
+      aside={<Button size="sm" variant="outline" disabled={busy} onClick={() => { void request(true) }}>{busy ? t('planUsageRefreshing') : t('planUsageRefresh')}</Button>}
+    >
       {report === undefined
         ? <CleanRow title={busy ? t('planUsageLoading') : t('planUsageNever')} />
         : windows.length === 0

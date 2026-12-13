@@ -126,6 +126,8 @@ const ACTIVITY_CSS = [
   '.dsh-claude-compaction{display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
   '.dsh-claude-compaction::before,.dsh-claude-compaction::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 12%, transparent))}',
   '.dsh-claude-compaction-label{flex:none;white-space:nowrap}',
+  '.dsh-claude-recap{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}',
+  '.dsh-claude-recap-label{margin-right:6px;font-weight:600}',
   '.dsh-claude-act-running{animation:dsh-claude-act-pulse 1.2s ease-in-out infinite}',
   '@keyframes dsh-claude-act-pulse{0%,100%{opacity:1}50%{opacity:.3}}',
 ].join('')

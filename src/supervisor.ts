@@ -248,7 +248,9 @@ function liveEffortSettings(mode: ClaudeThinkingMode | undefined): ClaudeFlagSet
     case 'high':
     case 'xhigh':
     case 'max':
-      return { effortLevel: mode }
+      // ultracode false: one set at session start, or in the user's settings,
+      // would otherwise stay on.
+      return { effortLevel: mode, ultracode: false }
     default:
       return undefined
   }
@@ -283,6 +285,9 @@ export interface ClaudeSupervisorSnapshot {
   model: string
   thinkingMode?: ClaudeThinkingMode
   lastUsedAt: number
+  /** A turn is running and its Claude lives in a live keeper, so a Host
+   *  restart leaves it running and the next Host adopts it. */
+  keptTurn?: true
 }
 
 export class ClaudeTurnBusyError extends Error {
@@ -950,6 +955,10 @@ export class ClaudeSupervisor {
       model: entry.model,
       ...(entry.thinkingMode === undefined ? {} : { thinkingMode: entry.thinkingMode }),
       lastUsedAt: entry.lastUsedAt,
+      ...((entry.state === 'running' || entry.state === 'interrupting') && entry.active !== undefined
+        && entry.process instanceof KeeperClaudeProcess && entry.process.exitCode === null
+        ? { keptTurn: true as const }
+        : {}),
     }))
   }
 
@@ -1894,7 +1903,7 @@ export class ClaudeSupervisor {
         request.agent.session as never,
         () => active.cursor,
         { provider: CLAUDE_CODE_PROVIDER, model },
-        proseRecordWriter(request.agent.session),
+        pluginRecordWriter(request.agent.session),
       )
     }
     if (active.native && request.proxiedTools !== undefined && request.proxiedTools.size > 0) {
@@ -2434,11 +2443,15 @@ export class ClaudeSupervisor {
         : thinkingMode === 'off'
           ? { thinking: { type: 'disabled' } as const }
           : thinkingMode === 'ultracode'
-            ? {}
+            // The ultracode flag does not raise effort: alone it ran at the
+            // model default (medium, CLI 2.1.346, measured 2026-12-12).
+            ? { effort: 'xhigh' as const }
             : { effort: thinkingMode }),
       // Teammates run inside the CLI process: Desktop has no terminal to put
       // them in, and the team UI reads them off the task stream.
-      settings: { teammateMode: 'in-process', ...(thinkingMode === 'ultracode' ? { ultracode: true } : {}) } satisfies ClaudeSettings,
+      // A chosen mode decides ultracode both ways: a user-level ultracode would
+      // otherwise stay on at every effort.
+      settings: { teammateMode: 'in-process', ...(thinkingMode === undefined ? {} : { ultracode: thinkingMode === 'ultracode' }) } satisfies ClaudeSettings,
     }
     entry.query = this.#queryFactory({ prompt: input, options })
     entry.pump = this.#runDetached(() => this.#pump(entry))
@@ -4216,7 +4229,8 @@ void import(SESSION_STORE_PACKAGE)
     }
   })
 
-function proseRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
+/** Appends plugin records (prose, call, recap) to `session`, or undefined on a Host without them. */
+export function pluginRecordWriter(session: unknown): ((type: string, data: object) => number) | undefined {
   const append = (dshSession as { appendPluginRecord?: AppendPluginRecord }).appendPluginRecord ?? storeAppendPluginRecord
   return typeof append === 'function' ? (type, data) => append(session as never, type as never, data as never) : undefined
 }
