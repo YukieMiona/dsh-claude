@@ -97,7 +97,7 @@ Cleanup removes only installer-written content and refuses to delete user-modifi
 - **Goals** — while a `/goal` holds the session, the composer dock shows the condition, how many times Claude was sent back to work, and a button that clears it.
 - **Send later** — the opened dock has a form that schedules a message for this session: once after a delay or at a chosen time, or repeating hourly or daily. Pending messages are kept on disk, survive a Host restart, and are sent as ordinary user messages; one that falls due while the session has no live agent goes out when the session is next opened.
 - **Long commands** — a blocking Bash call is moved to the background after 5 minutes (`foregroundBashBackgroundMs` in the plugin config; `0` never moves it).
-- **Restarting the Host** — `scripts/restart-dsh-when-idle.sh` waits until no Claude turn is running before it restarts the DSH service, because a restart aborts every open turn.
+- **Restarting the Host** — `scripts/restart-dsh-when-idle.sh` waits until no session is running a turn before it restarts the DSH service, because a restart aborts open turns. A Claude turn in a keeper outside the service cgroup does not count. The restart leaves it running, and the plugin adopts it mid-turn. Set `DSH_RESTART_WAIT_KEPT=1` to wait for those turns as well.
 - **Bilingual interface** — Ships every user-facing string in both English and Chinese.
 
 ### 3.2 Repository, worktrees, and pull requests
