@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
 import {
@@ -56,10 +56,12 @@ export function toolPathEnv(env: NodeJS.ProcessEnv = process.env): Record<string
 }
 
 /** The git config a DSH host keeps for its forge credentials, from env
- *  DSH_CLAUDE_GIT_CONFIG_GLOBAL; undefined when it is unset or empty. */
+ *  DSH_CLAUDE_GIT_CONFIG_GLOBAL; undefined when it is unset, empty or
+ *  relative. A relative path would be checked from the Host's directory but
+ *  read by the CLI's git from the session repository. */
 export function hostGitConfigGlobal(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const path = env.DSH_CLAUDE_GIT_CONFIG_GLOBAL
-  return path === undefined || path.length === 0 ? undefined : path
+  return path === undefined || !isAbsolute(path) ? undefined : path
 }
 
 /** What `hostSpawnEnv` looks at, injectable so tests do not depend on the
@@ -173,8 +175,8 @@ export function createManagedClaudeSpawner(
    *  key. They are added after the scrub that keeps the Host's own secrets
    *  out of Claude Code, so a `*_TOKEN` name here still arrives. */
   trustedEnv: Readonly<Record<string, string>> = {},
-  /** Start Claude through a keeper, outside the Host's service (keeper plan,
-   *  step 2). Undefined: the Host's subprocess runtime owns it, as before. */
+  /** Start Claude through a keeper, outside the Host's service.
+   *  Undefined: the Host's subprocess runtime owns it, as before. */
   /** `attach`: the directory of a keeper that already runs this session's
    *  Claude (after a Host restart); the SDK's arguments are then not used. */
   keeper?: KeeperLaunch & { readonly sessionId: string; readonly attach?: string },
