@@ -841,9 +841,9 @@ describe('inputs Claude receives through the adapter after a restart', { timeout
     expect(sent.join('\n')).not.toContain('deploy X')
   })
 
-  it('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on', async () => {
+  it.each(RECORDS)('M5: the adoption init fails (the keeper died after the scan); the auto-resume still asks the resumed Claude to go on: %s', async (_record, legacy) => {
     const root = fixtureRoot()
-    const { log, Q, A, DEPLOY } = await keptDeployX(root, false)
+    const { log, Q, A, DEPLOY } = await keptDeployX(root, legacy)
     const [kept] = detachedKeepers(join(root, 'keepers'))
     const claudePid = readKeeperInfo(kept!.dir)!.claudePid!
     const second = harness(root, false, {

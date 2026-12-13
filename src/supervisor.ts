@@ -1261,8 +1261,9 @@ export class ClaudeSupervisor {
     } catch (error) {
       // No kept Claude goes on with the cut-short turn: its auto-resume is
       // sent. The acknowledged ids stay; the Claude session's transcript has them.
+      // #legacyKept stays too: for a record without ids it is the only mark
+      // that the kept Claude already has the parts of the cut-short turn.
       this.#keptMidTurn.delete(sessionId)
-      this.#legacyKept.delete(sessionId)
       if (this.#entries.get(sessionId) === entry) this.#entries.delete(sessionId)
       await this.#disposeEntry(entry, 'keeper adoption failed')
       throw error
