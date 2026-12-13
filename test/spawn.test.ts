@@ -182,6 +182,13 @@ describe('managed spawner', () => {
     expect(hostGitConfigGlobal({ DSH_CLAUDE_GIT_CONFIG_GLOBAL: '/x' })).toBe('/x')
   })
 
+  it('ignores a relative DSH_CLAUDE_GIT_CONFIG_GLOBAL', () => {
+    // The Host would find it from its own directory, the CLI's git from the
+    // session repository: a file the CLI cannot find drops the user's config.
+    expect(hostGitConfigGlobal({ DSH_CLAUDE_GIT_CONFIG_GLOBAL: 'myconfig' })).toBeUndefined()
+    expect(hostGitConfigGlobal({ DSH_CLAUDE_GIT_CONFIG_GLOBAL: './forge/gitconfig' })).toBeUndefined()
+  })
+
   it('rejects an SDK request to spawn a different executable', () => {
     const fake = fakeHandle()
     const spawn = createManagedClaudeSpawner({ spawn: () => fake.handle }, '/local/claude')
