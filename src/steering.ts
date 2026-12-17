@@ -15,6 +15,13 @@ interface SteeringTarget {
 
 type SteeringAttachments = Parameters<typeof resolveDirectUserPrompt>[1]
 
+/** Whether input may join a running Claude turn: the owner's words and DSH
+ *  notices (a subagent finished). A sentinel wakeup waits for the turn
+ *  boundary, so watch work does not merge into unrelated work. */
+function joinsRunningTurn(message: { readonly role: string; readonly source?: { readonly kind?: unknown } }): boolean {
+  return message.role === 'user' && (message.source?.kind === 'user' || isNoticeMessage(message))
+}
+
 /** Carry a steered message into the Claude turn that is already running.
  *
  *  DSH steers by putting the message in the agent's next-step inbox, which its
@@ -101,11 +108,8 @@ export function mountClaudeSteering(
   }
 
   const steerable = (agent: Agent, message: UserMessage): boolean =>
-    message.role === 'user'
+    joinsRunningTurn(message)
     && !kept.has(message.id as string)
-    // The owner's words and DSH notices (a subagent finished) both reach the
-    // running turn; a sentinel wakeup still waits for the turn boundary.
-    && (message.source.kind === 'user' || isNoticeMessage(message))
     && supervisor.canSteer(agent.id as string)
     && agent.inbox.nextStep.some(pending => pending.id === message.id)
 
@@ -117,11 +121,12 @@ export function mountClaudeSteering(
   })
 }
 
-/** What the step hook needs: the supervisor's steering, and whether the
- *  adapter holds more of a Claude turn for the step (adapter `holdsSteps`). */
+/** What the step hook needs: the supervisor's steering, and the steps the
+ *  adapter holds of a Claude turn (adapter `holdsSteps`, `dropSteps`). */
 interface LateInputTarget extends SteeringTarget {
   wasSteered: ClaudeSupervisor['wasSteered']
   holdsSteps(sessionId: string): boolean
+  dropSteps(sessionId: string): void
 }
 
 /** Decide, before DSH opens a step, where the input it claimed for the next
@@ -137,9 +142,14 @@ interface LateInputTarget extends SteeringTarget {
  *  DSH showed it twice, the first time above the answer it came after (PR
  *  #10 review, 2026-12-17).
  *
- *  DSH looks at the queue again only after a turn that ends without an error
- *  (dsh-agent-loop `kick`). Input left for a turn that failed is sent again
- *  once the agent is idle, which opens that turn. */
+ *  A DSH turn can also end between two steps (a stop, a failure) while the
+ *  adapter holds the next one. The first step of the next turn then decides
+ *  whether the held steps go on or are dropped.
+ *
+ *  DSH looks at the queue again only after a turn that completes
+ *  (dsh-agent-loop `kick`). A stopped turn keeps its queue for the owner,
+ *  and a restart leaves it to the next Host. After a failed turn nothing
+ *  opens the queue, so the hook opens it once the agent is idle. */
 export function mountLateStepInputs(
   ctx: Context,
   target: LateInputTarget,
@@ -149,38 +159,74 @@ export function mountLateStepInputs(
   /** Input this hook left for the next turn, by session, until the agent is
    *  idle again. */
   const left = new Map<string, Set<string>>()
-  /** Sessions with input left whose last turn a restart or a disposal cut
-   *  short: the next Host, not this hook, picks up their queue. */
-  const cutShort = new Set<string>()
+  /** Sessions with input left whose last turn failed. Only these get a wake:
+   *  after a stop the owner keeps the queue (DSH Stop passes `keepInbox`),
+   *  and after a restart the next Host picks it up. */
+  const failed = new Set<string>()
+
+  /** Queue each message for the next turn, and give back the ones queued. */
+  const queueNextTurn = (agent: Agent, messages: readonly UserMessage[]): UserMessage[] => {
+    const queued: UserMessage[] = []
+    for (const message of messages) {
+      try {
+        agent.inbox.append('next-turn', message)
+        queued.push(message)
+      } catch (error) {
+        onError(`dsh-claude: input for the next turn of ${agent.id as string} was not queued: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return queued
+  }
 
   const leave = (agent: Agent, messages: readonly UserMessage[]): void => {
     const sessionId = agent.id as string
     const ids = left.get(sessionId) ?? new Set<string>()
-    for (const message of messages) {
-      try {
-        agent.inbox.append('next-turn', message)
-        ids.add(message.id as string)
-      } catch (error) {
-        onError(`dsh-claude: input for the next turn of ${sessionId} was not queued: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
+    for (const message of queueNextTurn(agent, messages)) ids.add(message.id as string)
     if (ids.size > 0) left.set(sessionId, ids)
   }
 
-  /** An idle agent with input left in its queue: send the first again, which
-   *  opens a turn; DSH's own loop takes what follows it. */
+  /** An idle agent whose last turn failed, with input left in its queue: open
+   *  a turn for the first queued message; DSH's own loop takes the rest.
+   *  `followup` queues its message last and the turn it opens takes the
+   *  first, so the whole queue comes out and goes back behind its first
+   *  message, in its order. */
   const wake = (agent: Agent): void => {
     const sessionId = agent.id as string
     const ids = left.get(sessionId)
-    const ended = cutShort.delete(sessionId)
+    const turnFailed = failed.delete(sessionId)
     left.delete(sessionId)
-    if (ids === undefined || ended || agent.status !== 'idle') return
-    const first = agent.inbox.nextTurn.find(message => ids.has(message.id as string))
-    if (first === undefined || !agent.inbox.remove(first.id)) return
+    if (ids === undefined || !turnFailed || agent.status !== 'idle') return
+    const queue = [...agent.inbox.nextTurn]
+    if (!queue.some(message => ids.has(message.id as string))) return
+    const taken: UserMessage[] = []
+    let opened = false
     try {
-      agent.followup(first)
+      for (const message of queue) if (agent.inbox.remove(message.id)) taken.push(message)
+      const [first] = taken
+      if (first !== undefined) {
+        agent.followup(first)
+        opened = true
+      }
     } catch (error) {
       onError(`dsh-claude: queued input of ${sessionId} could not open its turn: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    // The opened turn took the first message. Put back the rest, and on a
+    // failure every message that is no longer queued.
+    const pending = new Set(agent.inbox.nextTurn.map(message => message.id))
+    queueNextTurn(agent, taken.filter((message, index) => !(opened && index === 0) && !pending.has(message.id)))
+  }
+
+  /** Hand `messages` to the session's running Claude turn; whether it took
+   *  them. `otherwise` says in a warning where input that failed goes. */
+  const steer = async (sessionId: string, messages: UserMessage[], signal: AbortSignal, otherwise: string): Promise<boolean> => {
+    if (!target.canSteer(sessionId)) return false
+    try {
+      const prompt = await resolveInputs(messages, attachments as SteeringAttachments, signal)
+      return target.deliverSteering(sessionId, prompt, messages.map(message => message.id as string)) === 'delivered'
+    } catch (error) {
+      if (signal.aborted) throw error
+      onError(`dsh-claude: input of ${sessionId} ${otherwise}: ${error instanceof Error ? error.message : String(error)}`)
+      return false
     }
   }
 
@@ -189,23 +235,32 @@ export function mountLateStepInputs(
     if (decision.kind !== 'enter') return decision
     const { agent } = event
     const sessionId = agent.id as string
-    // Step 1 opens a turn: input claimed for it is that turn's prompt. A later
-    // step follows a step of the same turn, so the steps the adapter holds
-    // are this turn's.
-    if (event.step <= 1 || !target.holdsSteps(sessionId)) return decision
-    const late = event.messages.filter(message => isPromptMessage(message) && !target.wasSteered(sessionId, message.id as string))
-    if (late.length === 0) return decision
-    if (target.canSteer(sessionId)) {
-      try {
-        const prompt = await resolveInputs(late, attachments as SteeringAttachments, event.signal)
-        if (target.deliverSteering(sessionId, prompt, late.map(message => message.id as string)) === 'delivered') return decision
-      } catch (error) {
-        if (event.signal.aborted) throw error
-        onError(`dsh-claude: input kept for the next turn of ${sessionId}: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    if (!target.holdsSteps(sessionId)) return decision
+    const prompts = event.messages.filter(message => isPromptMessage(message) && !target.wasSteered(sessionId, message.id as string))
+    if (event.step <= 1) {
+      // Step 1 opens a turn, and its input is that turn's prompt. Steps still
+      // held belong to a turn that DSH ended between two steps (a stop, a
+      // failure). They go on only while that Claude turn runs and takes this
+      // prompt as steering. Otherwise they are dropped and the prompt starts
+      // a Claude turn: drawn as a continuation, they swallowed the prompt
+      // sent after a stop (PR #10 review, 2026-12-17).
+      const joined = target.canSteer(sessionId)
+        && (prompts.length === 0 || await steer(sessionId, prompts, event.signal, 'starts a turn of its own'))
+      if (!joined) target.dropSteps(sessionId)
+      return decision
     }
-    leave(agent, late)
-    const moved = new Set(late.map(message => message.id))
+    // A later step follows a step of the same turn, so the held steps are
+    // this turn's, and input claimed for the step comes late.
+    if (prompts.length === 0) return decision
+    // The same split as the steering bridge: a sentinel wakeup waits for the
+    // next turn even while Claude can take input.
+    const joining = prompts.filter(joinsRunningTurn)
+    const waiting = joining.length > 0 && await steer(sessionId, joining, event.signal, 'is kept for the next turn')
+      ? prompts.filter(message => !joining.includes(message))
+      : prompts
+    if (waiting.length === 0) return decision
+    leave(agent, waiting)
+    const moved = new Set(waiting.map(message => message.id))
     return { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
   })
 
@@ -213,9 +268,9 @@ export function mountLateStepInputs(
     if (event.type !== 'turn/end') return
     const sessionId = session.id as string
     if (!left.has(sessionId)) return
-    const reason = (event.data as { reason?: { kind?: string; reason?: { kind?: string } } }).reason
-    if (reason?.kind === 'interrupted' || (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed')) cutShort.add(sessionId)
-    else cutShort.delete(sessionId)
+    const reason = (event.data as { reason?: { kind?: string } }).reason
+    if (reason?.kind === 'error') failed.add(sessionId)
+    else failed.delete(sessionId)
   })
 
   const stopStatus = ctx.on('agent/status', ({ agent, status }) => {
@@ -229,6 +284,6 @@ export function mountLateStepInputs(
     stopTurn()
     stopStatus()
     left.clear()
-    cutShort.clear()
+    failed.clear()
   }
 }

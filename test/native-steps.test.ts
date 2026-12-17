@@ -241,6 +241,21 @@ describe('native steps: adapter', () => {
     expect(steered).toEqual([])
   })
 
+  it('starts a Claude turn for the next prompt once the held steps are dropped', async () => {
+    // DSH stopped the turn between two steps; the step hook dropped the held
+    // steps before the next turn's first step (steering.ts).
+    const { adapter, queue, turns, continued } = harness(true)
+    queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
+    await collect(adapter.stream(request([user('look')])))
+    adapter.dropSteps('session-1')
+    expect(adapter.holdsSteps('session-1')).toBe(false)
+    queue.push({ type: 'complete', text: 'answer' })
+    queue.close()
+    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), user('new question')])))
+    expect(turns).toHaveLength(2)
+    expect(continued()).toBe(0)
+  })
+
   it('hands a steered message to the next turn with its id, so the supervisor does not send it again', async () => {
     // The turn ended just after the steer: the message sits after its last answer.
     const { adapter, queue, turns } = harness(true)

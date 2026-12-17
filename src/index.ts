@@ -467,6 +467,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         deliverSteering: (sessionId, prompt, messageIds) => supervisor.deliverSteering(sessionId, prompt, messageIds),
         wasSteered: (sessionId, messageId) => supervisor.wasSteered(sessionId, messageId),
         holdsSteps: sessionId => adapter.holdsSteps(sessionId),
+        dropSteps: sessionId => { adapter.dropSteps(sessionId) },
       },
       ctx.attachments,
       message => { ctx.logger.warn(message) },

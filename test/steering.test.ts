@@ -230,10 +230,13 @@ describe('input between Claude steps', () => {
 
   const context = { ...userMessage('runtime context', 'ctx-1'), source: { kind: 'runtime-context' } } as unknown as UserMessage
 
-  /** An agent with the inbox calls the hook uses, and a status it reports. */
+  /** An agent with the inbox calls the hook uses, and a status it reports.
+   *  `followup` works as DSH's does on an idle agent: it queues the message
+   *  last, and the turn it opens takes the first queued message at once. */
   function stepAgent() {
     const nextTurn: UserMessage[] = []
     const followups: UserMessage[] = []
+    const opened: UserMessage[] = []
     const agent = {
       id: 'dsh-session-1',
       status: 'running' as 'running' | 'idle',
@@ -250,9 +253,14 @@ describe('input between Claude steps', () => {
           return true
         }),
       },
-      followup: vi.fn((message: UserMessage) => { followups.push(message) }),
+      followup: vi.fn((message: UserMessage) => {
+        followups.push(message)
+        nextTurn.push(message)
+        const first = nextTurn.shift()
+        if (first !== undefined) opened.push(first)
+      }),
     }
-    return { agent: agent as unknown as Agent, raw: agent, nextTurn, followups }
+    return { agent: agent as unknown as Agent, raw: agent, nextTurn, followups, opened }
   }
 
   function mountStep(target: { holds?: boolean; canSteer?: boolean; delivery?: 'delivered' | 'unavailable'; steered?: readonly string[] } = {}) {
@@ -271,8 +279,10 @@ describe('input between Claude steps', () => {
       readImage: vi.fn(),
       fileHostPath: vi.fn(() => '/var/attachments/file'),
     }
+    const dropSteps = vi.fn((_sessionId: string) => {})
     const dispose = mountLateStepInputs(ctx as never, {
       holdsSteps: () => target.holds ?? true,
+      dropSteps,
       canSteer: () => target.canSteer ?? false,
       deliverSteering: deliverSteering as never,
       wasSteered: (_sessionId: string, messageId: string) => (target.steered ?? []).includes(messageId),
@@ -285,18 +295,54 @@ describe('input between Claude steps', () => {
       { id: 'dsh-session-1' }, { type: 'turn/end', data: { turn: 1, reason } },
     )
     const idle = (agent: Agent) => (handlers['agent/status'] as unknown as (payload: unknown) => void)({ agent, status: 'idle' })
-    return { preStep, turnEnded, idle, deliverSteering, warnings, dispose, stops }
+    return { preStep, turnEnded, idle, deliverSteering, dropSteps, warnings, dispose, stops }
   }
 
   const ids = (decision: Decision) => decision.kind === 'enter' ? decision.messages.map(message => message.id) : decision.kind
 
-  it('leaves the first step of a turn alone: its input is the prompt', async () => {
+  it('leaves the first step of a turn alone when the adapter holds no Claude steps', async () => {
     const { agent, nextTurn } = stepAgent()
-    const { preStep, deliverSteering } = mountStep()
+    const { preStep, deliverSteering, dropSteps } = mountStep({ holds: false })
     const prompt = userMessage('new question', 'm-1')
     expect(ids(await preStep(agent, [prompt], 1))).toEqual(['m-1', 'ctx-1'])
     expect(nextTurn).toEqual([])
     expect(deliverSteering).not.toHaveBeenCalled()
+    expect(dropSteps).not.toHaveBeenCalled()
+  })
+
+  it('drops the steps of a turn DSH stopped between two steps, so the next prompt starts a Claude turn', async () => {
+    // PR #10 review (2026-12-17): the next turn's first request still showed
+    // the held calls and results, and the adapter drew the stopped turn's
+    // events in place of the new prompt.
+    for (const target of [{ canSteer: false }, { canSteer: true, delivery: 'unavailable' as const }]) {
+      const { agent, nextTurn } = stepAgent()
+      const { preStep, dropSteps } = mountStep(target)
+      const prompt = userMessage('new question', 'm-1')
+      expect(ids(await preStep(agent, [prompt], 1))).toEqual(['m-1', 'ctx-1'])
+      expect(dropSteps).toHaveBeenCalledWith('dsh-session-1')
+      expect(nextTurn).toEqual([])
+    }
+  })
+
+  it('keeps the held steps when the Claude turn still runs and takes the next prompt', async () => {
+    // DSH ended its turn on a failure between two steps while Claude worked
+    // on: the next turn's prompt goes into that Claude turn, and the step
+    // draws the rest of it.
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering, dropSteps } = mountStep({ canSteer: true })
+    const prompt = userMessage('new question', 'm-1')
+    expect(ids(await preStep(agent, [prompt], 1))).toEqual(['m-1', 'ctx-1'])
+    expect(deliverSteering.mock.calls[0]?.[2]).toEqual(['m-1'])
+    expect(dropSteps).not.toHaveBeenCalled()
+    expect(nextTurn).toEqual([])
+  })
+
+  it('keeps the held steps of a running Claude turn for a first step with no prompt', async () => {
+    const { agent } = stepAgent()
+    const { preStep, deliverSteering, dropSteps } = mountStep({ canSteer: true })
+    expect(ids(await preStep(agent, [], 1))).toEqual(['ctx-1'])
+    expect(deliverSteering).not.toHaveBeenCalled()
+    expect(dropSteps).not.toHaveBeenCalled()
   })
 
   it('leaves a step alone when the adapter holds no Claude steps', async () => {
@@ -323,6 +369,24 @@ describe('input between Claude steps', () => {
     expect(ids(await preStep(agent, [notice]))).toEqual(['ctx-1'])
     expect(nextTurn).toEqual([notice])
     expect(deliverSteering).not.toHaveBeenCalled()
+  })
+
+  it('leaves a sentinel wakeup for the next turn while it steers the owner\'s words', async () => {
+    // Codex on PR #10 (2026-12-17): the step steered a sentinel wakeup into
+    // unrelated running work; the steering bridge keeps it for the turn boundary.
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep({ canSteer: true })
+    const wakeup = { ...userMessage('CI finished', 's-1'), source: { kind: 'sentinel' } } as unknown as UserMessage
+    const words = userMessage('also check X', 'm-1')
+    expect(ids(await preStep(agent, [wakeup, words]))).toEqual(['m-1', 'ctx-1'])
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', 'also check X', ['m-1'])
+    expect(nextTurn).toEqual([wakeup])
+    // Alone, it waits as well and steers nothing.
+    const alone = stepAgent()
+    const second = mountStep({ canSteer: true })
+    expect(ids(await second.preStep(alone.agent, [wakeup]))).toEqual(['ctx-1'])
+    expect(second.deliverSteering).not.toHaveBeenCalled()
+    expect(alone.nextTurn).toEqual([wakeup])
   })
 
   it('leaves late input for the next DSH turn when the running turn refuses it', async () => {
@@ -388,8 +452,35 @@ describe('input between Claude steps', () => {
     expect(followups).toEqual([])
   })
 
-  it('leaves the queue to the next Host after a restart or disposal', async () => {
-    for (const reason of [{ kind: 'interrupted' }, { kind: 'aborted', reason: { kind: 'disposed' } }]) {
+  it('keeps the queue in order when it opens the turn after a failure', async () => {
+    // PR #10 review (2026-12-17): `followup` queues its message last, so
+    // sending the first left message again put the second one ahead of it.
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    const earlier = userMessage('queued before', 'q-1')
+    nextTurn.push(earlier)
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    nextTurn.push(userMessage('queued after', 'q-2'))
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([earlier])
+    expect(nextTurn.map(message => message.id)).toEqual(['m-1', 'm-2', 'q-2'])
+  })
+
+  it('opens no turn after a stop, a block, a restart or a disposal', async () => {
+    // PR #10 review (2026-12-17): DSH's Stop ends the turn as aborted by the
+    // user and keeps the queue; the hook opened a turn for it all the same.
+    const reasons = [
+      { kind: 'aborted', reason: { kind: 'user' } },
+      { kind: 'aborted', reason: { kind: 'parent' } },
+      { kind: 'aborted', reason: { kind: 'hook' } },
+      { kind: 'blocked' },
+      { kind: 'interrupted' },
+      { kind: 'aborted', reason: { kind: 'disposed' } },
+    ]
+    for (const reason of reasons) {
       const { agent, raw, nextTurn, followups } = stepAgent()
       const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
       const late = userMessage('follow up', 'm-1')

@@ -409,6 +409,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     return this.#pendingSteps.has(agentId)
   }
 
+  /** Native steps: forget the steps held for this agent. DSH ended their turn
+   *  between two steps, and the next request starts a Claude turn. */
+  dropSteps(agentId: string): void {
+    this.#pendingSteps.delete(agentId)
+  }
+
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: claudeProviderName(provider) }
   }
@@ -523,8 +529,10 @@ export class ClaudeCodeAdapter extends LlmAdapter {
       // no continuation starts a turn below. A continuation never sends a
       // prompt: input DSH claimed for the step was steered into the turn, or
       // left for the next DSH turn, before the step began (steering.ts
-      // `mountLateStepInputs`). When the turn ended in between (Stop,
-      // failure), its events end this step the same way.
+      // `mountLateStepInputs`). When the Claude turn ended in between (Stop,
+      // failure), its events end this step the same way. Steps of a DSH turn
+      // that ended are dropped before the next turn's first step, unless the
+      // Claude turn still runs and took that turn's prompt.
       if (continuesStep(options.messages, pending.callIds)) {
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
