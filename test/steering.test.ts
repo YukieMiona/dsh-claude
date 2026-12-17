@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import { mountClaudeSteering } from '../src/steering.ts'
+import { mountClaudeSteering, mountLateStepInputs } from '../src/steering.ts'
 
 type InboxListener = (payload: { agent: Agent; message: UserMessage }) => void
 
@@ -221,5 +221,191 @@ describe('steering bridge', () => {
     const { dispose, stop } = mount({ canSteer: () => true, deliverSteering: () => 'delivered' })
     dispose()
     expect(stop).toHaveBeenCalledOnce()
+  })
+})
+
+describe('input between Claude steps', () => {
+  type Decision = { kind: 'enter'; messages: UserMessage[] } | { kind: 'reject' }
+  type PreStep = (event: { agent: Agent; messages: UserMessage[]; step: number; signal: AbortSignal }, next: () => Promise<Decision>) => Promise<Decision>
+
+  const context = { ...userMessage('runtime context', 'ctx-1'), source: { kind: 'runtime-context' } } as unknown as UserMessage
+
+  /** An agent with the inbox calls the hook uses, and a status it reports. */
+  function stepAgent() {
+    const nextTurn: UserMessage[] = []
+    const followups: UserMessage[] = []
+    const agent = {
+      id: 'dsh-session-1',
+      status: 'running' as 'running' | 'idle',
+      inbox: {
+        get nextTurn() { return nextTurn },
+        append: vi.fn((target: string, message: UserMessage) => {
+          expect(target).toBe('next-turn')
+          nextTurn.push(message)
+        }),
+        remove: vi.fn((messageId: string) => {
+          const index = nextTurn.findIndex(item => item.id === messageId)
+          if (index === -1) return false
+          nextTurn.splice(index, 1)
+          return true
+        }),
+      },
+      followup: vi.fn((message: UserMessage) => { followups.push(message) }),
+    }
+    return { agent: agent as unknown as Agent, raw: agent, nextTurn, followups }
+  }
+
+  function mountStep(target: { holds?: boolean; canSteer?: boolean; delivery?: 'delivered' | 'unavailable'; steered?: readonly string[] } = {}) {
+    const handlers: Record<string, (...args: never[]) => unknown> = {}
+    const stops: string[] = []
+    const ctx = {
+      on: (event: string, handler: (...args: never[]) => unknown) => {
+        handlers[event] = handler
+        return () => { stops.push(event) }
+      },
+    }
+    const deliverSteering = vi.fn((_sessionId: string, _prompt: unknown, _ids: readonly string[]) => target.delivery ?? 'delivered')
+    const warnings: string[] = []
+    const attachments = {
+      imageLimits: { maxImagesPerMessage: 4, maxImageBytes: 1_000, maxTotalImageBytes: 4_000 },
+      readImage: vi.fn(),
+      fileHostPath: vi.fn(() => '/var/attachments/file'),
+    }
+    const dispose = mountLateStepInputs(ctx as never, {
+      holdsSteps: () => target.holds ?? true,
+      canSteer: () => target.canSteer ?? false,
+      deliverSteering: deliverSteering as never,
+      wasSteered: (_sessionId: string, messageId: string) => (target.steered ?? []).includes(messageId),
+    }, attachments as never, message => { warnings.push(message) })
+    const preStep = (agent: Agent, messages: UserMessage[], step = 2, decision?: Decision) => (handlers['agent/pre-step'] as unknown as PreStep)(
+      { agent, messages, step, signal: new AbortController().signal },
+      async () => decision ?? { kind: 'enter', messages: [...messages, context] },
+    )
+    const turnEnded = (reason: unknown) => (handlers['session/event'] as unknown as (session: unknown, event: unknown) => void)(
+      { id: 'dsh-session-1' }, { type: 'turn/end', data: { turn: 1, reason } },
+    )
+    const idle = (agent: Agent) => (handlers['agent/status'] as unknown as (payload: unknown) => void)({ agent, status: 'idle' })
+    return { preStep, turnEnded, idle, deliverSteering, warnings, dispose, stops }
+  }
+
+  const ids = (decision: Decision) => decision.kind === 'enter' ? decision.messages.map(message => message.id) : decision.kind
+
+  it('leaves the first step of a turn alone: its input is the prompt', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep()
+    const prompt = userMessage('new question', 'm-1')
+    expect(ids(await preStep(agent, [prompt], 1))).toEqual(['m-1', 'ctx-1'])
+    expect(nextTurn).toEqual([])
+    expect(deliverSteering).not.toHaveBeenCalled()
+  })
+
+  it('leaves a step alone when the adapter holds no Claude steps', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep } = mountStep({ holds: false })
+    expect(ids(await preStep(agent, [userMessage('late', 'm-1')]))).toEqual(['m-1', 'ctx-1'])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('steers late input into the running Claude turn, and the step draws it', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep({ canSteer: true })
+    expect(ids(await preStep(agent, [userMessage('also check X', 'm-1')]))).toEqual(['m-1', 'ctx-1'])
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', 'also check X', ['m-1'])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('leaves late input for the next DSH turn when the Claude turn ended', async () => {
+    // PR #10 review (2026-12-17): put back after the step opened, the input
+    // showed twice, the first time above the answer it came after.
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep({ canSteer: false })
+    const notice = { ...userMessage('subagent finished', 'n-1'), source: { kind: 'subagent-settled' } } as unknown as UserMessage
+    expect(ids(await preStep(agent, [notice]))).toEqual(['ctx-1'])
+    expect(nextTurn).toEqual([notice])
+    expect(deliverSteering).not.toHaveBeenCalled()
+  })
+
+  it('leaves late input for the next DSH turn when the running turn refuses it', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep } = mountStep({ canSteer: true, delivery: 'unavailable' })
+    const late = userMessage('one more', 'm-1')
+    expect(ids(await preStep(agent, [late]))).toEqual(['ctx-1'])
+    expect(nextTurn).toEqual([late])
+  })
+
+  it('does not steer again input Claude already has, and keeps it in the step', async () => {
+    // 2026-12-10: the bridge put two notices on DSH's surface after handing
+    // them to Claude, and the next step steered them a second time.
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering } = mountStep({ canSteer: true, steered: ['m-early'] })
+    const early = userMessage('notice already delivered', 'm-early')
+    const late = userMessage('new one', 'm-2')
+    expect(ids(await preStep(agent, [early, late]))).toEqual(['m-early', 'm-2', 'ctx-1'])
+    expect(deliverSteering).toHaveBeenCalledWith('dsh-session-1', 'new one', ['m-2'])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('keeps input Claude does not read in the step', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep } = mountStep({ canSteer: false })
+    const recall = { ...userMessage('memory recall', 'r-1'), source: { kind: 'memory-recall' } } as unknown as UserMessage
+    expect(ids(await preStep(agent, [recall]))).toEqual(['r-1', 'ctx-1'])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('queues nothing for a step another hook rejected', async () => {
+    const { agent, nextTurn } = stepAgent()
+    const { preStep } = mountStep({ canSteer: false })
+    expect(ids(await preStep(agent, [userMessage('late', 'm-1')], 2, { kind: 'reject' }))).toBe('reject')
+    expect(nextTurn).toEqual([])
+  })
+
+  it('opens the turn for input it left once a failed turn leaves the agent idle', async () => {
+    // PR #10 review (2026-12-17): after an error DSH does not look at the
+    // queue again, and the input waited for the owner's next message.
+    const { agent, raw, nextTurn, followups } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    const late = userMessage('follow up', 'm-1')
+    await preStep(agent, [late])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(raw.inbox.remove).toHaveBeenCalledWith('m-1')
+    expect(followups).toEqual([late])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('sends nothing again when DSH took the input itself', async () => {
+    const { agent, raw, nextTurn, followups } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('follow up', 'm-1')])
+    turnEnded({ kind: 'completed' })
+    nextTurn.splice(0)
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(followups).toEqual([])
+  })
+
+  it('leaves the queue to the next Host after a restart or disposal', async () => {
+    for (const reason of [{ kind: 'interrupted' }, { kind: 'aborted', reason: { kind: 'disposed' } }]) {
+      const { agent, raw, nextTurn, followups } = stepAgent()
+      const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+      const late = userMessage('follow up', 'm-1')
+      await preStep(agent, [late])
+      turnEnded(reason)
+      raw.status = 'idle'
+      idle(agent)
+      await settle()
+      expect(followups).toEqual([])
+      expect(nextTurn).toEqual([late])
+    }
+  })
+
+  it('stops every listener on dispose', () => {
+    const { dispose, stops } = mountStep()
+    dispose()
+    expect(stops.sort()).toEqual(['agent/pre-step', 'agent/status', 'session/event'])
   })
 })

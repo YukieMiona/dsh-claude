@@ -17,7 +17,7 @@ import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deeps
 import type { ModelInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { CLAUDE_CODE_PRESET_ID, CLAUDE_CODE_PROVIDER, DEFAULT_CLAUDE_RENDER_MODE, type ClaudeRenderMode } from './constants.ts'
 import type { ClaudeSupervisor, ClaudeThinkingMode, ClaudeTurnInput, ClaudeTurnStreamEvent } from './supervisor.ts'
-import { nativeStepsEnabled, proxiedClaudeTools, stepContinuation } from './native-steps.ts'
+import { continuesStep, nativeStepsEnabled, proxiedClaudeTools } from './native-steps.ts'
 import type { ClaudeUsage } from './events.ts'
 import { claudeBrandedName, claudeModelRow, claudeModelsOf, claudeProviderName, ensureClaudeModels } from './model-catalog.ts'
 import { formatReviewComments, type ReviewComment } from './review-comments.ts'
@@ -403,6 +403,12 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     this.#reportTimeline = reportTimeline
   }
 
+  /** Native steps: whether this agent's last step ended on Claude's proxied
+   *  calls, so its next step draws more of the same Claude turn. */
+  holdsSteps(agentId: string): boolean {
+    return this.#pendingSteps.has(agentId)
+  }
+
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: claudeProviderName(provider) }
   }
@@ -513,35 +519,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     if (pending !== undefined) {
       this.#pendingSteps.delete(agentId)
       // The loop runs the next step after the proxied calls: the same Claude
-      // turn goes on. A request that is no continuation starts a turn below.
-      // A continuation never sends the prompt again: when the turn ended in
-      // between (Stop, failure), its events end this step the same way.
-      const next = stepContinuation(options.messages, pending.callIds)
-      // A message sent during the turn reaches DSH's step boundary before the
-      // steering bridge takes it (2026-12-10: "already has an active or
-      // interrupting turn" when it went out as a new prompt). It goes to
-      // Claude as steering; only a turn that already ended takes it as a new
-      // prompt below.
-      // The steering bridge already handed some of them to Claude and put
-      // them on DSH's surface, where this step sees them again.
-      const fresh = next?.steered.filter(message => typeof message.id !== 'string' || !this.#supervisor.wasSteered(agentId, message.id)) ?? []
-      const steered = fresh.length === 0 ? 'none'
-        : this.#supervisor.deliverSteering(
-          agentId,
-          await resolveInputs(fresh, this.#attachments, options.signal),
-          fresh.flatMap(message => typeof message.id === 'string' ? [message.id] : []),
-        )
-      if (next !== undefined) {
-        // Unavailable: the Claude turn refused the steer (the steering bound),
-        // or it ended while DSH still drew its steps. Either way the rest of
-        // that turn, its closing answer too, is still in these events: draw
-        // it, and let the messages open the next DSH turn. Taken as a new
-        // prompt while Claude ran, they failed the DSH turn with "already has
-        // an active or interrupting turn" (2026-12-10); taken as a new prompt
-        // after Claude ended, they dropped the queued answer (2026-12-15).
-        if (steered === 'unavailable') {
-          for (const message of fresh) if (message.role === 'user') agent.inbox.append('next-turn', message as never)
-        }
+      // turn goes on, and this step draws its next events. A request that is
+      // no continuation starts a turn below. A continuation never sends a
+      // prompt: input DSH claimed for the step was steered into the turn, or
+      // left for the next DSH turn, before the step began (steering.ts
+      // `mountLateStepInputs`). When the turn ended in between (Stop,
+      // failure), its events end this step the same way.
+      if (continuesStep(options.messages, pending.callIds)) {
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
         return
