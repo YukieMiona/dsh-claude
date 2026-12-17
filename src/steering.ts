@@ -186,34 +186,40 @@ export function mountLateStepInputs(
   }
 
   /** An idle agent whose last turn failed, with input left in its queue: open
-   *  a turn for the first queued message; DSH's own loop takes the rest.
-   *  `followup` queues its message last and the turn it opens takes the
-   *  first, so the whole queue comes out and goes back behind its first
-   *  message, in its order. */
+   *  a turn, which takes the first queued message; DSH's own loop takes the
+   *  rest. `followup` queues its message last and opens the turn at once, so
+   *  the wake sends the last queued message again: one removal and one
+   *  insertion, and the queue keeps its order. Taking the whole queue out
+   *  let a message sent meanwhile go ahead of it, and a failed write lose
+   *  or reorder it (PR #10 review, 2026-12-17). */
   const wake = (agent: Agent): void => {
     const sessionId = agent.id as string
+    // A turn runs already: another listener of the same idle event opened
+    // it. Its own end decides, and the left input stays tracked.
+    if (agent.status !== 'idle') return
     const ids = left.get(sessionId)
     const turnFailed = failed.delete(sessionId)
     left.delete(sessionId)
-    if (ids === undefined || !turnFailed || agent.status !== 'idle') return
-    const queue = [...agent.inbox.nextTurn]
-    if (!queue.some(message => ids.has(message.id as string))) return
-    const taken: UserMessage[] = []
-    let opened = false
+    if (ids === undefined || !turnFailed) return
+    const queue = agent.inbox.nextTurn
+    const last = queue.at(-1)
+    if (last === undefined || !queue.some(message => ids.has(message.id as string))) return
+    let removed = false
     try {
-      for (const message of queue) if (agent.inbox.remove(message.id)) taken.push(message)
-      const [first] = taken
-      if (first !== undefined) {
-        agent.followup(first)
-        opened = true
-      }
+      removed = agent.inbox.remove(last.id)
+      if (removed) agent.followup(last)
     } catch (error) {
       onError(`dsh-claude: queued input of ${sessionId} could not open its turn: ${error instanceof Error ? error.message : String(error)}`)
+      // `followup` throws only from its insertion or from the events before
+      // its turn starts; the turn's own errors do not reach this call. So the
+      // message is queued, or it went nowhere and goes back.
+      if (removed && !agent.inbox.nextTurn.some(message => message.id === last.id)) queueNextTurn(agent, [last])
     }
-    // The opened turn took the first message. Put back the rest, and on a
-    // failure every message that is no longer queued.
-    const pending = new Set(agent.inbox.nextTurn.map(message => message.id))
-    queueNextTurn(agent, taken.filter((message, index) => !(opened && index === 0) && !pending.has(message.id)))
+    // Left input still queued keeps its wake: the turn just opened can fail
+    // too, and then nothing opens a turn for it (PR #10 review, 2026-12-17).
+    // Each wake opens one turn, so a run of failures ends with the queue.
+    const still = new Set(agent.inbox.nextTurn.map(message => message.id as string).filter(id => ids.has(id)))
+    if (still.size > 0) left.set(sessionId, still)
   }
 
   /** Hand `messages` to the session's running Claude turn; whether it took

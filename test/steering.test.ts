@@ -469,6 +469,120 @@ describe('input between Claude steps', () => {
     expect(nextTurn.map(message => message.id)).toEqual(['m-1', 'm-2', 'q-2'])
   })
 
+  it('opens a turn for the rest of the left input when the opened turn fails too', async () => {
+    // PR #10 review (2026-12-17): the wake forgot the input it put back, so
+    // a second failure left the next message queued with no turn to take it.
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    const first = userMessage('first', 'm-1')
+    const second = userMessage('second', 'm-2')
+    await preStep(agent, [first, second])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([first])
+    raw.status = 'running'
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed again', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([first, second])
+    expect(nextTurn).toEqual([])
+  })
+
+  it('opens no second turn when the opened turn completes', async () => {
+    const { agent, raw, nextTurn, followups } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(followups).toHaveLength(1)
+    // DSH's own loop takes the next message after a turn that completes.
+    raw.status = 'running'
+    turnEnded({ kind: 'completed' })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    turnEnded({ kind: 'error', error: { message: 'a later turn failed', code: 'UNKNOWN' } })
+    idle(agent)
+    await settle()
+    expect(followups).toHaveLength(1)
+    expect(nextTurn.map(message => message.id)).toEqual(['m-2'])
+  })
+
+  it('keeps the queue order when a message comes in while the turn opens', async () => {
+    // PR #10 review (2026-12-17): the wake took the whole queue out, so a
+    // message sent from a listener of the turn's start went ahead of it.
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    const meanwhile = userMessage('sent meanwhile', 'live')
+    raw.followup.mockImplementation((message: UserMessage) => {
+      nextTurn.push(message)
+      nextTurn.push(meanwhile)
+      const first = nextTurn.shift()
+      if (first !== undefined) opened.push(first)
+    })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened.map(message => message.id)).toEqual(['m-1'])
+    expect(nextTurn.map(message => message.id)).toEqual(['m-2', 'live'])
+  })
+
+  it('keeps the left input tracked when another listener opened a turn first', async () => {
+    // PR #10 review (2026-12-17): the wake dropped what it tracked before it
+    // saw the running turn, so that turn's failure stranded the rest.
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    raw.followup(userMessage('other', 'other'))
+    raw.status = 'running'
+    await settle()
+    expect(opened.map(message => message.id)).toEqual(['m-1'])
+    turnEnded({ kind: 'error', error: { message: 'that turn failed too', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened.map(message => message.id)).toEqual(['m-1', 'm-2'])
+    expect(nextTurn.map(message => message.id)).toEqual(['other'])
+  })
+
+  it('keeps the queue when the inbox refuses to take a message out', async () => {
+    const { agent, raw, nextTurn, followups } = stepAgent()
+    const { preStep, turnEnded, idle, warnings } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.inbox.remove.mockImplementation(() => { throw new Error('session write failed') })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(followups).toEqual([])
+    expect(nextTurn.map(message => message.id)).toEqual(['m-1', 'm-2'])
+    expect(warnings).toEqual([expect.stringContaining('could not open its turn')])
+  })
+
+  it('puts the message back when the inbox refuses to queue it for the turn', async () => {
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle, warnings } = mountStep({ canSteer: false })
+    await preStep(agent, [userMessage('first', 'm-1'), userMessage('second', 'm-2')])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.followup.mockImplementation(() => { throw new Error('session write failed') })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([])
+    expect(nextTurn.map(message => message.id)).toEqual(['m-1', 'm-2'])
+    expect(warnings).toEqual([expect.stringContaining('could not open its turn')])
+  })
+
   it('opens no turn after a stop, a block, a restart or a disposal', async () => {
     // PR #10 review (2026-12-17): DSH's Stop ends the turn as aborted by the
     // user and keeps the queue; the hook opened a turn for it all the same.
