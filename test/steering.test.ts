@@ -252,6 +252,10 @@ describe('input between Claude steps', () => {
           nextTurn.splice(index, 1)
           return true
         }),
+        splice: vi.fn((target: string, start: number, deleteCount: number, inserted: UserMessage[]) => {
+          expect(target).toBe('next-turn')
+          return nextTurn.splice(start, deleteCount, ...inserted)
+        }),
       },
       followup: vi.fn((message: UserMessage) => {
         followups.push(message)
@@ -424,17 +428,28 @@ describe('input between Claude steps', () => {
     expect(nextTurn).toEqual([late])
   })
 
-  it('keeps late input in the step when the inbox refuses to queue it', async () => {
+  it('fails the step when the inbox refuses to queue late input', async () => {
     // Codex on PR #10 (2026-12-17): the step lost input that the inbox did
-    // not take. It stays in the step, so Claude still gets it.
-    const { agent, raw, nextTurn } = stepAgent()
-    const { preStep, warnings } = mountStep({ canSteer: false })
+    // not take. Kept in the step, it was lost all the same: the adapter
+    // continues a held step without reading its input (PR #10 review,
+    // 2026-12-17). Failed before it starts, the step's input goes back to
+    // DSH's queue (inbox `returnClaims`).
+    const { agent, raw, nextTurn, followups } = stepAgent()
+    const { preStep, turnEnded, idle, warnings } = mountStep({ canSteer: false })
     const first = userMessage('one more', 'm-1')
     const second = userMessage('and another', 'm-2')
-    raw.inbox.append.mockImplementationOnce(() => { throw new Error('session write failed') })
-    expect(ids(await preStep(agent, [first, second]))).toEqual(['m-1', 'ctx-1'])
-    expect(nextTurn).toEqual([second])
-    expect(warnings.some(warning => warning.includes('was not queued'))).toBe(true)
+    raw.inbox.splice.mockImplementationOnce(() => { throw new Error('session write failed') })
+    await expect(preStep(agent, [first, second])).rejects.toThrow('session write failed')
+    expect(nextTurn).toEqual([])
+    // DSH puts the claimed input back; the hook left nothing, so it opens no
+    // turn after the failure.
+    nextTurn.push(first, second)
+    turnEnded({ kind: 'error', error: { message: 'session write failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(followups).toEqual([])
+    expect(warnings).toEqual([])
   })
 
   it('does not steer again input Claude already has, and keeps it in the step', async () => {
@@ -529,6 +544,32 @@ describe('input between Claude steps', () => {
     await settle()
     expect(opened).toEqual([first, second])
     expect(nextTurn).toEqual([])
+  })
+
+  it('opens no second turn when the opened turn fails before it takes its first message', async () => {
+    // PR #10 review (2026-12-17): a turn that fails before its first step
+    // starts (no model, a failed system prompt, a failed step hook) gives its
+    // message back to the head of the queue. The wake sent the next message
+    // again and again, and each turn took the same head and failed.
+    const { agent, raw, nextTurn, opened } = stepAgent()
+    const { preStep, turnEnded, idle } = mountStep({ canSteer: false })
+    const first = userMessage('first', 'm-1')
+    const second = userMessage('second', 'm-2')
+    await preStep(agent, [first, second])
+    turnEnded({ kind: 'error', error: { message: 'Claude Code turn failed', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([first])
+    raw.status = 'running'
+    nextTurn.unshift(first)
+    turnEnded({ kind: 'error', error: { message: 'no model selected', code: 'UNKNOWN' } })
+    raw.status = 'idle'
+    idle(agent)
+    await settle()
+    expect(opened).toEqual([first])
+    expect(raw.followup).toHaveBeenCalledTimes(1)
+    expect(nextTurn.map(message => message.id)).toEqual(['m-1', 'm-2'])
   })
 
   it('opens no second turn when the opened turn completes', async () => {

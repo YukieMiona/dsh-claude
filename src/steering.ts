@@ -163,30 +163,22 @@ export function mountLateStepInputs(
    *  after a stop the owner keeps the queue (DSH Stop passes `keepInbox`),
    *  and after a restart the next Host picks it up. */
   const failed = new Set<string>()
+  /** The first queued message when a wake opened its turn, by session. */
+  const woken = new Map<string, string>()
 
-  /** Queue each message for the next turn, and give back the ones queued. */
-  const queueNextTurn = (agent: Agent, messages: readonly UserMessage[]): UserMessage[] => {
-    const queued: UserMessage[] = []
-    for (const message of messages) {
-      try {
-        agent.inbox.append('next-turn', message)
-        queued.push(message)
-      } catch (error) {
-        onError(`dsh-claude: input for the next turn of ${agent.id as string} was not queued: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-    return queued
-  }
-
-  /** Queue `messages` for the next turn and track them; give back the ids
-   *  queued. */
-  const leave = (agent: Agent, messages: readonly UserMessage[]): Set<unknown> => {
+  /** Queue `messages` for the next turn in one write, and track them.
+   *
+   *  A write the inbox refuses throws out of the step hook: the step fails
+   *  before it starts, and DSH puts the input it claimed back in the queue
+   *  (inbox `returnClaims`). Caught here, the input stayed in a step that
+   *  the adapter continues without reading it, and no Claude turn got it
+   *  (PR #10 review, 2026-12-17). */
+  const leave = (agent: Agent, messages: readonly UserMessage[]): void => {
+    agent.inbox.splice('next-turn', agent.inbox.nextTurn.length, 0, [...messages])
     const sessionId = agent.id as string
     const ids = left.get(sessionId) ?? new Set<string>()
-    const queued = queueNextTurn(agent, messages).map(message => message.id)
-    for (const id of queued) ids.add(id as string)
-    if (ids.size > 0) left.set(sessionId, ids)
-    return new Set(queued)
+    for (const message of messages) ids.add(message.id as string)
+    left.set(sessionId, ids)
   }
 
   /** An idle agent whose last turn failed, with input left in its queue: open
@@ -203,11 +195,20 @@ export function mountLateStepInputs(
     if (agent.status !== 'idle') return
     const ids = left.get(sessionId)
     const turnFailed = failed.delete(sessionId)
+    const opened = woken.get(sessionId)
     left.delete(sessionId)
+    woken.delete(sessionId)
     if (ids === undefined || !turnFailed) return
     const queue = agent.inbox.nextTurn
+    const first = queue[0]
     const last = queue.at(-1)
-    if (last === undefined || !queue.some(message => ids.has(message.id as string))) return
+    if (first === undefined || last === undefined || !queue.some(message => ids.has(message.id as string))) return
+    // The turn the last wake opened failed before it took its first message
+    // (no model, a failed system prompt, a failed step hook), and DSH put the
+    // message back first. Another wake would fail the same way without end,
+    // so the queue waits for the owner, as after a stop (PR #10 review,
+    // 2026-12-17).
+    if (first.id === opened) return
     let removed = false
     try {
       removed = agent.inbox.remove(last.id)
@@ -217,13 +218,22 @@ export function mountLateStepInputs(
       // `followup` throws only from its insertion or from the events before
       // its turn starts; the turn's own errors do not reach this call. So the
       // message is queued, or it went nowhere and goes back.
-      if (removed && !agent.inbox.nextTurn.some(message => message.id === last.id)) queueNextTurn(agent, [last])
+      if (removed && !agent.inbox.nextTurn.some(message => message.id === last.id)) {
+        try {
+          agent.inbox.append('next-turn', last)
+        } catch (error) {
+          onError(`dsh-claude: input for the next turn of ${sessionId} was not queued: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
     }
     // Left input still queued keeps its wake: the turn just opened can fail
     // too, and then nothing opens a turn for it (PR #10 review, 2026-12-17).
-    // Each wake opens one turn, so a run of failures ends with the queue.
+    // A wake opens a turn only when the last one took its first message, so
+    // a run of failures ends with the queue or with that check.
     const still = new Set(agent.inbox.nextTurn.map(message => message.id as string).filter(id => ids.has(id)))
-    if (still.size > 0) left.set(sessionId, still)
+    if (still.size === 0) return
+    left.set(sessionId, still)
+    woken.set(sessionId, first.id as string)
   }
 
   /** Hand `messages` to the session's running Claude turn; whether it took
@@ -250,13 +260,12 @@ export function mountLateStepInputs(
     // The same split as the steering bridge: a sentinel wakeup waits for the
     // next turn even while Claude can take input.
     const joining = prompts.filter(joinsRunningTurn)
-    /** The step without the input queued for the next turn. Input the inbox
-     *  refused stays in the step, so Claude still gets it (Codex on PR #10,
-     *  2026-12-17). */
+    /** The step without the input queued for the next turn. */
     const without = (waiting: readonly UserMessage[]) => {
       if (waiting.length === 0) return decision
-      const moved = leave(agent, waiting)
-      return moved.size === 0 ? decision : { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
+      leave(agent, waiting)
+      const moved = new Set(waiting.map(message => message.id))
+      return { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
     }
     if (event.step <= 1) {
       // Step 1 opens a turn, and its input is that turn's prompt. Steps still
@@ -303,5 +312,6 @@ export function mountLateStepInputs(
     stopStatus()
     left.clear()
     failed.clear()
+    woken.clear()
   }
 }
