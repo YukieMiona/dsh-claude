@@ -798,8 +798,6 @@ declare class ClaudeSupervisor {
    *  it (DSH ended it on an error while Claude worked on) stops writing rows
    *  there; Claude itself goes on. */
   dshTurnEnded(sessionId: string, turn: number): void;
-  /** Whether a Claude turn is still running for the session, steerable or not. */
-  hasRunningTurn(sessionId: string): boolean;
   canSteer(sessionId: string): boolean;
   /** Start the schedules an earlier run saved.
    *

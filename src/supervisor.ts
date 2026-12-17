@@ -1118,12 +1118,6 @@ export class ClaudeSupervisor {
     this.#logger?.warn(`dsh-claude: DSH ended turn ${turn} of ${sessionId} while Claude Code still runs it; no more rows go into that turn`)
   }
 
-  /** Whether a Claude turn is still running for the session, steerable or not. */
-  hasRunningTurn(sessionId: string): boolean {
-    const entry = this.#entries.get(sessionId)
-    return entry?.active !== undefined && entry.state === 'running' && !entry.active.aborted
-  }
-
   canSteer(sessionId: string): boolean {
     const entry = this.#entries.get(sessionId)
     const active = entry?.active

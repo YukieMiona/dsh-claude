@@ -159,7 +159,7 @@ describe('native steps: adapter', () => {
   } as unknown as Pick<AttachmentStore, 'imageLimits' | 'readImage' | 'fileHostPath'>
   const request = (messages: Message[]): GenerateOptions => ({ provider: 'claude', model: 'default', messages, sessionId: 'session-1' as never, tools: proxySchemas })
 
-  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered', bridged: readonly string[] = [], running = false) {
+  function harness(enabled: boolean, steering: 'delivered' | 'unavailable' = 'delivered', bridged: readonly string[] = [], later?: AsyncQueue<ClaudeTurnStreamEvent>) {
     const queue = new AsyncQueue<ClaudeTurnStreamEvent>()
     const turns: { proxiedTools?: ReadonlySet<string> }[] = []
     const steered: unknown[] = []
@@ -170,11 +170,11 @@ describe('native steps: adapter', () => {
         return steering
       },
       wasSteered: (_id: string, messageId: string) => bridged.includes(messageId),
-      hasRunningTurn: () => running,
       contextWindow: () => undefined,
       runTurn: async (turn: { proxiedTools?: ReadonlySet<string> }) => {
         turns.push(turn)
-        return queue
+        // A second Claude turn gets events of its own when the test gives them.
+        return turns.length > 1 && later !== undefined ? later : queue
       },
       continueTurn: () => {
         continued += 1
@@ -271,7 +271,7 @@ describe('native steps: adapter', () => {
     // a new turn, and the whole DSH turn failed with "already has an active turn".
     const appended: unknown[] = []
     ;(agent as unknown as { inbox: unknown }).inbox = { append: (target: string, message: unknown) => { appended.push([target, message]) } }
-    const { adapter, queue, turns, continued } = harness(true, 'unavailable', [], true)
+    const { adapter, queue, turns, continued } = harness(true, 'unavailable')
     queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
     await collect(adapter.stream(request([user('look')])))
     queue.push({ type: 'complete', text: 'ok' })
@@ -285,15 +285,34 @@ describe('native steps: adapter', () => {
     delete (agent as unknown as { inbox?: unknown }).inbox
   })
 
-  it('starts a new turn when the Claude turn ended before the message', async () => {
-    const { adapter, queue, turns, continued } = harness(true, 'unavailable')
+  it('draws the rest of an ended Claude turn before a message that came at the step boundary', async () => {
+    // 2026-12-15, a Work session: DSH ran 1868 s behind Claude. Claude had
+    // ended its turn with a 1200-character answer; a subagent notice reached
+    // the step boundary, the step started a new Claude turn, and the queued
+    // answer never reached DSH.
+    const appended: unknown[] = []
+    ;(agent as unknown as { inbox: unknown }).inbox = { append: (target: string, message: unknown) => { appended.push([target, message]) } }
+    const later = new AsyncQueue<ClaudeTurnStreamEvent>()
+    later.push({ type: 'blocks', blocks: [{ type: 'text', text: 'Answer to the notice.' }] })
+    later.push({ type: 'complete', text: 'Answer to the notice.' })
+    later.close()
+    const { adapter, queue, turns, continued } = harness(true, 'unavailable', [], later)
     queue.push({ type: 'tool-calls', calls: [{ id: 't1', name: 'bash', arguments: '{}' }] })
     await collect(adapter.stream(request([user('look')])))
-    queue.push({ type: 'complete', text: 'ok' })
+    // Claude ends its turn before DSH starts the next step.
+    queue.push({ type: 'blocks', blocks: [{ type: 'text', text: 'Final answer.' }] })
+    queue.push({ type: 'complete', text: 'Final answer.' })
     queue.close()
-    await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), user('new prompt')])))
-    expect(turns).toHaveLength(2)
-    expect(continued()).toBe(0)
+    const notice = { ...user('subagent finished'), id: 'n-1' }
+    const chunks = await collect(adapter.stream(request([user('look'), assistantCalls('t1'), toolResult('t1'), notice] as never)))
+    const blocks = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: unknown }).block)
+    expect(blocks).toEqual([{ type: 'text', text: 'Final answer.' }])
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    // The notice opens the next DSH turn instead of replacing this one.
+    expect(turns).toHaveLength(1)
+    expect(continued()).toBe(1)
+    expect(appended).toEqual([['next-turn', notice]])
+    delete (agent as unknown as { inbox?: unknown }).inbox
   })
 
   it('starts a new turn when the next request is not a continuation', async () => {

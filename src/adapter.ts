@@ -513,8 +513,7 @@ export class ClaudeCodeAdapter extends LlmAdapter {
     if (pending !== undefined) {
       this.#pendingSteps.delete(agentId)
       // The loop runs the next step after the proxied calls: the same Claude
-      // turn goes on. Anything else (a new prompt after a turn that ended
-      // between steps) starts a turn as before.
+      // turn goes on. A request that is no continuation starts a turn below.
       // A continuation never sends the prompt again: when the turn ended in
       // between (Stop, failure), its events end this step the same way.
       const next = stepContinuation(options.messages, pending.callIds)
@@ -532,18 +531,17 @@ export class ClaudeCodeAdapter extends LlmAdapter {
           await resolveInputs(fresh, this.#attachments, options.signal),
           fresh.flatMap(message => typeof message.id === 'string' ? [message.id] : []),
         )
-      if (next !== undefined && steered !== 'unavailable') {
-        this.#supervisor.continueTurn(agent)
-        yield* this.#drain(pending.events, true, options.signal, agentId)
-        return
-      }
-      // Refused while the Claude turn still runs (the steering bound): the
-      // turn goes on, and the messages open the next one. Taken as a new
-      // prompt instead, they failed the whole DSH turn with "already has an
-      // active or interrupting turn", and Claude worked on with no DSH turn
-      // to show it (2026-12-10, after a restart).
-      if (next !== undefined && this.#supervisor.hasRunningTurn(agentId)) {
-        for (const message of fresh) if (message.role === 'user') agent.inbox.append('next-turn', message as never)
+      if (next !== undefined) {
+        // Unavailable: the Claude turn refused the steer (the steering bound),
+        // or it ended while DSH still drew its steps. Either way the rest of
+        // that turn, its closing answer too, is still in these events: draw
+        // it, and let the messages open the next DSH turn. Taken as a new
+        // prompt while Claude ran, they failed the DSH turn with "already has
+        // an active or interrupting turn" (2026-12-10); taken as a new prompt
+        // after Claude ended, they dropped the queued answer (2026-12-15).
+        if (steered === 'unavailable') {
+          for (const message of fresh) if (message.role === 'user') agent.inbox.append('next-turn', message as never)
+        }
         this.#supervisor.continueTurn(agent)
         yield* this.#drain(pending.events, true, options.signal, agentId)
         return
