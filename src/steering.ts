@@ -178,11 +178,15 @@ export function mountLateStepInputs(
     return queued
   }
 
-  const leave = (agent: Agent, messages: readonly UserMessage[]): void => {
+  /** Queue `messages` for the next turn and track them; give back the ids
+   *  queued. */
+  const leave = (agent: Agent, messages: readonly UserMessage[]): Set<unknown> => {
     const sessionId = agent.id as string
     const ids = left.get(sessionId) ?? new Set<string>()
-    for (const message of queueNextTurn(agent, messages)) ids.add(message.id as string)
+    const queued = queueNextTurn(agent, messages).map(message => message.id)
+    for (const id of queued) ids.add(id as string)
     if (ids.size > 0) left.set(sessionId, ids)
+    return new Set(queued)
   }
 
   /** An idle agent whose last turn failed, with input left in its queue: open
@@ -243,31 +247,39 @@ export function mountLateStepInputs(
     const sessionId = agent.id as string
     if (!target.holdsSteps(sessionId)) return decision
     const prompts = event.messages.filter(message => isPromptMessage(message) && !target.wasSteered(sessionId, message.id as string))
+    // The same split as the steering bridge: a sentinel wakeup waits for the
+    // next turn even while Claude can take input.
+    const joining = prompts.filter(joinsRunningTurn)
+    /** The step without the input queued for the next turn. Input the inbox
+     *  refused stays in the step, so Claude still gets it (Codex on PR #10,
+     *  2026-12-17). */
+    const without = (waiting: readonly UserMessage[]) => {
+      if (waiting.length === 0) return decision
+      const moved = leave(agent, waiting)
+      return moved.size === 0 ? decision : { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
+    }
     if (event.step <= 1) {
       // Step 1 opens a turn, and its input is that turn's prompt. Steps still
       // held belong to a turn that DSH ended between two steps (a stop, a
       // failure). They go on only while that Claude turn runs and takes this
       // prompt as steering. Otherwise they are dropped and the prompt starts
       // a Claude turn: drawn as a continuation, they swallowed the prompt
-      // sent after a stop (PR #10 review, 2026-12-17).
+      // sent after a stop (PR #10 review, 2026-12-17). A sentinel wakeup
+      // waits for that turn's end here too (Codex on PR #10, 2026-12-17).
       const joined = target.canSteer(sessionId)
-        && (prompts.length === 0 || await steer(sessionId, prompts, event.signal, 'starts a turn of its own'))
-      if (!joined) target.dropSteps(sessionId)
-      return decision
+        && (joining.length === 0 || await steer(sessionId, joining, event.signal, 'starts a turn of its own'))
+      if (!joined) {
+        target.dropSteps(sessionId)
+        return decision
+      }
+      return without(prompts.filter(message => !joining.includes(message)))
     }
     // A later step follows a step of the same turn, so the held steps are
     // this turn's, and input claimed for the step comes late.
     if (prompts.length === 0) return decision
-    // The same split as the steering bridge: a sentinel wakeup waits for the
-    // next turn even while Claude can take input.
-    const joining = prompts.filter(joinsRunningTurn)
-    const waiting = joining.length > 0 && await steer(sessionId, joining, event.signal, 'is kept for the next turn')
+    return without(joining.length > 0 && await steer(sessionId, joining, event.signal, 'is kept for the next turn')
       ? prompts.filter(message => !joining.includes(message))
-      : prompts
-    if (waiting.length === 0) return decision
-    leave(agent, waiting)
-    const moved = new Set(waiting.map(message => message.id))
-    return { ...decision, messages: decision.messages.filter(message => !moved.has(message.id)) }
+      : prompts)
   })
 
   const stopTurn = ctx.on('session/event', (session, event) => {

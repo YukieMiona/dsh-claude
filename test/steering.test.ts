@@ -345,6 +345,33 @@ describe('input between Claude steps', () => {
     expect(dropSteps).not.toHaveBeenCalled()
   })
 
+  it('leaves a sentinel wakeup of a first step for the next turn while the Claude turn runs', async () => {
+    // Codex on PR #10 (2026-12-17): the first step steered the wakeup into the
+    // Claude turn that DSH ended between two steps. It waits for the turn
+    // boundary, as on a later step, and the held steps go on.
+    const { agent, nextTurn } = stepAgent()
+    const { preStep, deliverSteering, dropSteps } = mountStep({ canSteer: true })
+    const wakeup = { ...userMessage('CI finished', 's-1'), source: { kind: 'sentinel' } } as unknown as UserMessage
+    expect(ids(await preStep(agent, [wakeup], 1))).toEqual(['ctx-1'])
+    expect(deliverSteering).not.toHaveBeenCalled()
+    expect(dropSteps).not.toHaveBeenCalled()
+    expect(nextTurn).toEqual([wakeup])
+    // The owner's words join the turn, and the wakeup still waits.
+    const second = stepAgent()
+    const mounted = mountStep({ canSteer: true })
+    const words = userMessage('new question', 'm-1')
+    expect(ids(await mounted.preStep(second.agent, [wakeup, words], 1))).toEqual(['m-1', 'ctx-1'])
+    expect(mounted.deliverSteering.mock.calls[0]?.[2]).toEqual(['m-1'])
+    expect(mounted.dropSteps).not.toHaveBeenCalled()
+    expect(second.nextTurn).toEqual([wakeup])
+    // Once the Claude turn ended, the wakeup starts a Claude turn of its own.
+    const third = stepAgent()
+    const ended = mountStep({ canSteer: false })
+    expect(ids(await ended.preStep(third.agent, [wakeup], 1))).toEqual(['s-1', 'ctx-1'])
+    expect(ended.dropSteps).toHaveBeenCalledWith('dsh-session-1')
+    expect(third.nextTurn).toEqual([])
+  })
+
   it('leaves a step alone when the adapter holds no Claude steps', async () => {
     const { agent, nextTurn } = stepAgent()
     const { preStep } = mountStep({ holds: false })
@@ -395,6 +422,19 @@ describe('input between Claude steps', () => {
     const late = userMessage('one more', 'm-1')
     expect(ids(await preStep(agent, [late]))).toEqual(['ctx-1'])
     expect(nextTurn).toEqual([late])
+  })
+
+  it('keeps late input in the step when the inbox refuses to queue it', async () => {
+    // Codex on PR #10 (2026-12-17): the step lost input that the inbox did
+    // not take. It stays in the step, so Claude still gets it.
+    const { agent, raw, nextTurn } = stepAgent()
+    const { preStep, warnings } = mountStep({ canSteer: false })
+    const first = userMessage('one more', 'm-1')
+    const second = userMessage('and another', 'm-2')
+    raw.inbox.append.mockImplementationOnce(() => { throw new Error('session write failed') })
+    expect(ids(await preStep(agent, [first, second]))).toEqual(['m-1', 'ctx-1'])
+    expect(nextTurn).toEqual([second])
+    expect(warnings.some(warning => warning.includes('was not queued'))).toBe(true)
   })
 
   it('does not steer again input Claude already has, and keeps it in the step', async () => {
