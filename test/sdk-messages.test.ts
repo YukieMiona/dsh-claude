@@ -429,6 +429,11 @@ describe('Stop hook feedback', () => {
     '最终回复是英文。请用中文重写。',
     '重新撰写最终回复。',
     'Do not add notes. Rewrite the reply.',
+    'The reply must be rewritten in Chinese.',
+    'The final reply is not in Chinese and needs rewriting.',
+    'Do not add notes — rewrite the reply.',
+    'Do not add notes - rewrite the reply.',
+    'Do not add notes (rewrite the reply).',
   ])('asks for a rewrite: %s', feedback => {
     expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: true }])
   })
@@ -440,6 +445,12 @@ describe('Stop hook feedback', () => {
     'No need to rewrite the reply. Add the missing link.',
     '不要重写，只补充一句。',
     '无需重写回复，补上链接即可。',
+    'No rewrite needed; add a note.',
+    'Cannot rewrite the reply; add a note.',
+    "You shouldn't rewrite the reply; add a note.",
+    'Don’t rewrite the reply; add a note.',
+    'Do not try to rewrite the reply; add a note.',
+    '不用再重写，补一句即可。',
     '[all tests pass]: two still fail',
   ])('asks for something else: %s', feedback => {
     expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: false }])
