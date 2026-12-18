@@ -3749,6 +3749,35 @@ describe('Claude native renderer mirroring', () => {
 
   // With a /goal set, a refused stop is one more round: the text before it
   // is progress toward the goal, not a reply to rewrite.
+  // Session 7e3af452, 2026-12-18: the hook asked only to add what English
+  // notes said; dropping the refused reply lost a 2406-character answer and
+  // kept the 224-character supplement. Only a request to rewrite replaces it.
+  it('keeps a refused reply when the Stop hook asks for something other than a rewrite', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'answer' })
+    const query = transport.queries[0]!
+    const start = { type: 'stream_event', event: { type: 'message_start', message: {} } } as unknown as SDKMessage
+    const said = (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } } as SDKMessage)
+    query.push(init())
+    query.push(start)
+    query.push(delta('Full answer.'))
+    query.push(said('Full answer.'))
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nProgress notes were in English. Write any later notes in Chinese; give in Chinese what the notes said.' }] } } as SDKMessage)
+    query.push(start)
+    query.push(delta('Supplement.'))
+    query.push(said('Supplement.'))
+    query.push(result('Supplement.'))
+    const events = await collect(output)
+
+    expect(events.filter(event => event.type === 'live-reset')).toEqual([])
+    const settled = JSON.stringify(events.filter(event => event.type !== 'live-text'))
+    expect(settled).toContain('Full answer.')
+    expect(settled).toContain('Supplement.')
+    await runtime.dispose()
+  })
+
   it('keeps the text before a refused stop while a goal runs', async () => {
     const transport = factory()
     const owner = fakeAgent()

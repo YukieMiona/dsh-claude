@@ -19,8 +19,10 @@ export type NormalizedSdkMessage =
   }
   | {
     /** A Stop hook refused to let Claude stop and sent it back to work; with a
-     *  `/goal` set, that is one more round toward the goal. */
+     *  `/goal` set, that is one more round toward the goal. `rewrite`: the
+     *  feedback asks Claude to rewrite its reply, so the next reply replaces it. */
     kind: 'stop-refused'
+    rewrite: boolean
   }
   | { kind: 'text-delta'; text: string; parentToolUseId?: string }
   | { kind: 'assistant-text'; text: string; parentToolUseId?: string }
@@ -249,6 +251,11 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
   return normalized
 }
 
+/** Stop hook feedback that asks for the reply again. Other feedback (add a
+ *  note, run the tests) leaves the reply standing: dropping it lost a whole
+ *  answer when the hook asked only for a supplement (2026-12-18, 7e3af452). */
+const REWRITE_REQUEST = /\brewrit(?:e|ing)\b|重写|改写/i
+
 function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[] {
   // CLI ≥ 2.1.238 replays prior user messages (including local-command output
   // echoes with plain string content) when resuming a session. Replays and
@@ -264,7 +271,7 @@ function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[]
   for (const item of content) {
     const block = record(item)
     if (block?.type === 'text' && parentToolUseId === undefined && typeof block.text === 'string' && block.text.startsWith('Stop hook feedback:')) {
-      normalized.push({ kind: 'stop-refused' })
+      normalized.push({ kind: 'stop-refused', rewrite: REWRITE_REQUEST.test(block.text) })
       continue
     }
     if (block?.type !== 'tool_result') continue
