@@ -176,7 +176,9 @@ export type ClaudeTurnStreamEvent =
    *  its thinking before the text starts; held for the final blocks, it
    *  pushed the streamed text out and drew it again below (2026-12-10). */
   | { type: 'live-reasoning'; text: string }
-  | { type: 'live-reset' }
+  /** `retracted`: a cut dropped this many characters from the end of the
+   *  turn's streamed prose (a retried or refused response). */
+  | { type: 'live-reset'; retracted?: number }
   /** The segment broke (a tool call) but kept its prose: a paragraph break. */
   | { type: 'live-break' }
   /** Claude started its first output of the turn (a thinking, text or tool
@@ -4058,17 +4060,18 @@ export class ClaudeSupervisor {
       active.segment[active.segment.length - 1] = restored
       if (active.liveDrawn.delete(last)) active.liveDrawn.add(restored)
     }
+    const retracted = active.text.length - request.textLength
     active.text = active.text.slice(0, request.textLength)
     active.transcriptText = active.transcriptText.slice(0, request.transcriptTextLength)
     active.sawTextDelta = request.sawTextDelta
-    this.#liveReset(active)
+    this.#liveReset(active, retracted)
     await this.#upsertTranscriptText(active)
   }
 
   /** The live block ends empty: its prose is drawn elsewhere now. */
-  #liveReset(active: ActiveTurn): void {
+  #liveReset(active: ActiveTurn, retracted?: number): void {
     active.liveText.clear()
-    active.output.push({ type: 'live-reset' })
+    active.output.push(retracted === undefined ? { type: 'live-reset' } : { type: 'live-reset', retracted })
   }
 
   /** Send Claude's prose or thinking toward the Host. With native tool rows

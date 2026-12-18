@@ -3642,7 +3642,7 @@ describe('Claude native renderer mirroring', () => {
     expect(JSON.stringify(events.filter(event => event.type !== 'live-text'))).not.toContain('invoke')
     expect(events.filter(event => event.type === 'live-text' || event.type === 'live-reset').slice(0, 3)).toEqual([
       { type: 'live-text', text: '<invoke name="Bash">' },
-      { type: 'live-reset' },
+      { type: 'live-reset', retracted: 20 },
       { type: 'live-text', text: 'Listing first.' },
     ])
     await runtime.dispose()
@@ -3677,10 +3677,44 @@ describe('Claude native renderer mirroring', () => {
     expect(JSON.stringify(events.filter(event => event.type !== 'live-text'))).not.toContain('Draft')
     expect(events.filter(event => event.type === 'live-text' || event.type === 'live-reset').slice(-3)).toEqual([
       { type: 'live-text', text: 'Draft answer.' },
-      { type: 'live-reset' },
+      { type: 'live-reset', retracted: 13 },
       { type: 'live-text', text: 'Final answer.' },
     ])
     expect(JSON.stringify(owner.events)).not.toContain('Draft')
+    await runtime.dispose()
+  })
+
+  // Without tool rows the prose streams as text deltas into the adapter's
+  // buffer: the reset says how much of its tail the refused reply was, so
+  // the prose of earlier requests stays.
+  it('tells the adapter how much prose a refused reply retracts without tool rows', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = native(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'answer' })
+    const query = transport.queries[0]!
+    const start = { type: 'stream_event', event: { type: 'message_start', message: {} } } as unknown as SDKMessage
+    const said = (text: string) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } } as SDKMessage)
+    query.push(init())
+    query.push(start)
+    query.push(delta('Let me check.'))
+    query.push(said('Let me check.'))
+    query.push(start)
+    query.push(delta('Draft answer.'))
+    query.push(said('Draft answer.'))
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.' }] } } as SDKMessage)
+    query.push(start)
+    query.push(delta('Final answer.'))
+    query.push(said('Final answer.'))
+    query.push(result('Final answer.'))
+    const events = await collect(output)
+
+    expect(events.filter(event => event.type === 'text-delta' || event.type === 'live-reset')).toEqual([
+      { type: 'text-delta', text: 'Let me check.' },
+      { type: 'text-delta', text: 'Draft answer.' },
+      { type: 'live-reset', retracted: 13 },
+      { type: 'text-delta', text: 'Final answer.' },
+    ])
     await runtime.dispose()
   })
 
