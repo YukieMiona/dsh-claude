@@ -793,6 +793,13 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         }
         if (event.type === 'live-reset') {
           yield* endLive('')
+          // Without tool rows the same prose waits in the text buffer: cut
+          // only the retracted tail (left there, a refused reply came back
+          // in the next settled block), and draw what stays again.
+          if (native && event.retracted !== undefined) {
+            text = text.slice(0, Math.max(0, text.length - event.retracted))
+            yield* streamLive(text)
+          }
           continue
         }
         if (event.type === 'live-break') {
