@@ -3667,7 +3667,7 @@ describe('Claude native renderer mirroring', () => {
     query.push(start)
     query.push(delta('Draft answer.'))
     query.push(said('Draft answer.'))
-    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.' }] } } as SDKMessage)
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.\n[dsh-claude replace-reply]' }] } } as SDKMessage)
     query.push(start)
     query.push(delta('Final answer.'))
     query.push(said('Final answer.'))
@@ -3702,7 +3702,7 @@ describe('Claude native renderer mirroring', () => {
     query.push(start)
     query.push(delta('Draft answer.'))
     query.push(said('Draft answer.'))
-    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.' }] } } as SDKMessage)
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.\n[dsh-claude replace-reply]' }] } } as SDKMessage)
     query.push(start)
     query.push(delta('Final answer.'))
     query.push(said('Final answer.'))
@@ -3731,7 +3731,7 @@ describe('Claude native renderer mirroring', () => {
     query.push(start)
     query.push(delta('Draft answer.'))
     query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Draft answer.' }] } } as SDKMessage)
-    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.' }] } } as SDKMessage)
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.\n[dsh-claude replace-reply]' }] } } as SDKMessage)
     query.push(start)
     query.push(toolCallMessage)
     query.push(toolResultMessage)
@@ -3749,7 +3749,7 @@ describe('Claude native renderer mirroring', () => {
 
   // Session 7e3af452, 2026-12-18: the hook asked only to add what English
   // notes said; dropping the refused reply lost a 2406-character answer and
-  // kept the 224-character supplement. Only a request to rewrite replaces it.
+  // kept the 224-character supplement. Only the replace-reply mark replaces it.
   it('keeps a refused reply when the Stop hook asks for something other than a rewrite', async () => {
     const transport = factory()
     const owner = fakeAgent()
@@ -3770,11 +3770,11 @@ describe('Claude native renderer mirroring', () => {
     const events = await collect(output)
 
     expect(events.filter(event => event.type === 'live-reset')).toEqual([])
-    const settled = JSON.stringify(events.filter(event => event.type !== 'live-text'))
-    // Each reply is drawn as often as the other: kept once, not twice.
-    const count = (text: string) => settled.split(text).length - 1
-    expect(count('Full answer.')).toBeGreaterThan(0)
-    expect(count('Full answer.')).toBe(count('Supplement.'))
+    // The turn's final text holds each reply once.
+    const complete = events.find(event => event.type === 'complete')
+    const text = complete !== undefined && 'text' in complete ? String(complete.text) : ''
+    expect(text.split('Full answer.').length - 1).toBe(1)
+    expect(text.split('Supplement.').length - 1).toBe(1)
     await runtime.dispose()
   })
 

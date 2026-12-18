@@ -251,26 +251,15 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
   return normalized
 }
 
-/** An English segment that orders a rewrite: "Rewrite the same reply…",
- *  "Please regenerate…". A rewrite word anywhere else ("must be rewritten",
- *  "do not rewrite") does not count. */
-const EN_REWRITE_ORDER = /^(?:(?:please|now|then|so|and|just|instead|kindly)[\s,]+)*(?:re-?write|regenerate)\b/i
-const EN_NEGATION = /\b(?:not|never|no|nothing|none|cannot)\b|n['’]t\b/i
-const ZH_REWRITE = /重写|改写|重新(?:撰写|写|生成)/
-const ZH_NEGATION = /不要|不用|不必|不需|不能|无需|无须|用不着|别|勿/
-const SEGMENT_END = /[.!?;:。！？；：\n]/
+/** The line a Stop hook adds when its next reply replaces the refused one.
+ *  Only this mark retracts the refused reply: guessing it from the wording
+ *  failed both ways in review, and a wrong guess deletes the reply. Without
+ *  the mark the reply stays, and the next reply is drawn after it. The
+ *  owner's reply_language_guard hook adds it to its three rewrite verdicts. */
+const REPLACE_REPLY_MARK = '[dsh-claude replace-reply]'
 
-/** Whether Stop hook feedback asks for the reply again. Other feedback (add a
- *  note, run the tests) leaves the reply standing: dropping it lost a whole
- *  answer when the hook asked only for a supplement (2026-12-18, 7e3af452).
- *  A segment with any negation never counts. The rule errs one way only: a
- *  missed request draws the reply twice, a false match would lose it. */
-export function asksForRewrite(feedback: string): boolean {
-  return feedback.split(SEGMENT_END).some((raw) => {
-    const segment = raw.trim()
-    if (ZH_REWRITE.test(segment)) return !ZH_NEGATION.test(segment)
-    return EN_REWRITE_ORDER.test(segment) && !EN_NEGATION.test(segment)
-  })
+function asksForRewrite(feedback: string): boolean {
+  return feedback.split(/\r?\n/).some(line => line.trim() === REPLACE_REPLY_MARK)
 }
 
 function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[] {

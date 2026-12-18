@@ -419,48 +419,29 @@ describe('Stop hook feedback', () => {
     type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Stop hook feedback:\n${feedback}` }] },
   } as unknown as SDKMessage)
 
-  // A rewrite request replaces the refused reply; anything else adds to it
-  // (session 7e3af452, 2026-12-18: a supplement request lost the answer).
+  // Only the hook's replace-reply mark replaces the refused reply; any other
+  // feedback adds to it (session 7e3af452, 2026-12-18: a supplement request
+  // lost the answer). The wording is never read: guesses failed both ways.
+  const MODAL = 'The final reply uses modal or degree words: 很. language-standard core rules 5 and 6: write 必须 / 建议 / 可以 (must / can / will), "预计" or "推断" for a guess, and a number in place of 很 / 非常 / 尽快 / very. Rewrite the same reply without them.'
+
   it.each([
-    // The three verdicts of the owner's reply_language_guard hook.
-    'The final reply uses modal or degree words: 别, should. language-standard core rules 5 and 6: write 必须 / 建议 / 可以 (must / can / will), "预计" or "推断" for a guess, and a number in place of 很 / 非常 / 尽快 / very. Rewrite the same reply without them.',
-    'The final reply is in English. Reply in Chinese. Rewrite the same reply in Chinese (keep code, paths and quoted text as they are).',
-    'Progress notes in this turn were in English. Rewrite the whole final reply: keep all of its content, and add in Chinese what the English notes said that it does not. Write any later notes in Chinese.',
-    '[python3 /root/.claude/hooks/guard.py]: The final reply is in English. Rewrite the same reply in Chinese.',
-    'Please re-write the reply in Chinese.',
-    'Regenerate the final reply in Chinese.',
-    'Now, rewrite the reply.',
-    'The final reply is in English with no Chinese. Rewrite it in Chinese.',
-    'Do not add notes. Rewrite the reply.',
-    '最终回复是英文。请用中文重写。',
-    '重新撰写最终回复。',
-  ])('asks for a rewrite: %s', feedback => {
+    `${MODAL}\n[dsh-claude replace-reply]`,
+    'Rewrite the same reply in Chinese.\r\n[dsh-claude replace-reply]\r\n',
+    '  [dsh-claude replace-reply]  \nRewrite the reply.',
+  ])('replaces the reply on the mark: %j', feedback => {
     expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: true }])
   })
 
   it.each([
-    'Progress notes were in English. Write any later notes in Chinese; give in Chinese what the notes said.',
-    'Do not rewrite the reply; add a note.',
-    "Don't rewrite anything, just add the test count.",
-    'Don’t rewrite the reply; add a note.',
-    "You shouldn't rewrite the reply; add a note.",
-    'No need to rewrite the reply. Add the missing link.',
-    'No rewrite needed; add a note.',
-    'Cannot rewrite the reply; add a note.',
-    'Rewrite nothing; add a note.',
-    'Do not ever try to rewrite the reply; add a note.',
-    'Do not add any notes or rewrite the reply.',
-    'Do not under any circumstances rewrite the reply.',
-    '不要重写，只补充一句。',
-    '不要 重写，只补一句。',
-    '无需 重写，补上即可。',
-    '不用再重写，补一句即可。',
+    MODAL,
+    'Rewrite the same reply in Chinese.',
+    'Progress notes were in English. Write any later notes in Chinese.',
+    '不重写回复，只补充一句。',
+    'Rewrite the failing test and run the suite again.',
+    'Do not print [dsh-claude replace-reply] in the reply.',
+    '[dsh-claude replace-reply] is not needed.',
     '[all tests pass]: two still fail',
-    // Not an order to rewrite, so the reply stays; at worst it shows twice.
-    'The reply must be rewritten in Chinese.',
-    'The final reply is not in Chinese and needs rewriting.',
-    'Do not add notes — rewrite the reply.',
-  ])('asks for something else: %s', feedback => {
+  ])('keeps the reply without the mark: %j', feedback => {
     expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: false }])
   })
 })
