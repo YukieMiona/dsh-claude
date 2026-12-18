@@ -2899,6 +2899,10 @@ export class ClaudeSupervisor {
     if (message.kind === 'stop-refused') {
       const goal = this.#goals.get(entry.sessionId)
       if (goal !== undefined) goal.rounds += 1
+      // Without a goal, a refused stop rejects the reply Claude just gave
+      // (a reply check hook asks for a rewrite); left in place, DSH drew the
+      // draft and its rewrite one after the other (2026-12-17, 7e3af452).
+      else if (entry.active !== undefined) await this.#retractRefusedReply(entry.active)
       return
     }
     // Claude Code lets a turn end in success only once the goal's hook lets it
@@ -4029,6 +4033,22 @@ export class ClaudeSupervisor {
     const request = active.request
     active.request = undefined
     if (request === undefined || !request.streamed || request.kept) return
+    await this.#retractRequestProse(active, request)
+  }
+
+  /** Drop the prose of the reply a Stop hook refused: Claude answers again
+   *  in the next request, so only that answer stays. The refused reply was
+   *  the response's whole output (a stop comes only after a response with no
+   *  tool call). Without request marks there is nothing to cut back to. */
+  async #retractRefusedReply(active: ActiveTurn): Promise<void> {
+    const request = active.request
+    active.request = undefined
+    if (request === undefined) return
+    await this.#retractRequestProse(active, request)
+  }
+
+  /** Cut the turn's prose back to where `request` started. */
+  async #retractRequestProse(active: ActiveTurn, request: RequestProse): Promise<void> {
     active.segment.length = Math.min(active.segment.length, request.segmentLength)
     if (request.lastText !== undefined && active.segment.length > 0) {
       const last = active.segment[active.segment.length - 1]!
