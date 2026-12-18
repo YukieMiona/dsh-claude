@@ -167,6 +167,8 @@ export function isClaudeLinkedRepositoriesMode(value: unknown): value is ClaudeL
  *  config names others; the Settings page offers one switch per tool. */
 export const DEFAULT_BRIDGED_DSH_TOOLS: readonly string[] = [
   'sentinel_watch', 'sentinel_list', 'sentinel_cancel', 'timeline_tree', 'timeline_tasks',
+  // Read the plan back: the turn-start runtime context is a snapshot only.
+  'timeline_read', 'timeline_pull',
   // DSH delegation (the preset loads it, cordis.patch.yml): children on DSH
   // models, shown in the agent team panel.
   'subagent', 'wait_agent', 'list_agents', 'list_subagent_models', 'send_message',
