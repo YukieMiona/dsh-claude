@@ -2901,10 +2901,10 @@ export class ClaudeSupervisor {
     if (message.kind === 'stop-refused') {
       const goal = this.#goals.get(entry.sessionId)
       if (goal !== undefined) goal.rounds += 1
-      // Without a goal, a refused stop rejects the reply Claude just gave
-      // (a reply check hook asks for a rewrite); left in place, DSH drew the
-      // draft and its rewrite one after the other (2026-12-17, 7e3af452).
-      else if (entry.active !== undefined) await this.#retractRefusedReply(entry.active)
+      // Without a goal, feedback that asks for a rewrite rejects the reply
+      // Claude just gave; left in place, DSH drew the draft and its rewrite
+      // one after the other (2026-12-17, 7e3af452). Other feedback keeps it.
+      else if (message.rewrite && entry.active !== undefined) await this.#retractRefusedReply(entry.active)
       return
     }
     // Claude Code lets a turn end in success only once the goal's hook lets it

@@ -413,3 +413,35 @@ describe('Claude SDK message normalization', () => {
     expect(blocked).toMatchObject([{ kind: 'status', title: 'Claude rate limit is blocking requests' }])
   })
 })
+
+describe('Stop hook feedback', () => {
+  const refusal = (feedback: string) => normalizeSdkMessage({
+    type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Stop hook feedback:\n${feedback}` }] },
+  } as unknown as SDKMessage)
+
+  // Only the hook's replace-reply mark replaces the refused reply; any other
+  // feedback adds to it (session 7e3af452, 2026-12-18: a supplement request
+  // lost the answer). The wording is never read: guesses failed both ways.
+  const MODAL = 'The final reply uses modal or degree words: 很. language-standard core rules 5 and 6: write 必须 / 建议 / 可以 (must / can / will), "预计" or "推断" for a guess, and a number in place of 很 / 非常 / 尽快 / very. Rewrite the same reply without them.'
+
+  it.each([
+    `${MODAL}\n[dsh-claude replace-reply]`,
+    'Rewrite the same reply in Chinese.\r\n[dsh-claude replace-reply]\r\n',
+    '  [dsh-claude replace-reply]  \nRewrite the reply.',
+  ])('replaces the reply on the mark: %j', feedback => {
+    expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: true }])
+  })
+
+  it.each([
+    MODAL,
+    'Rewrite the same reply in Chinese.',
+    'Progress notes were in English. Write any later notes in Chinese.',
+    '不重写回复，只补充一句。',
+    'Rewrite the failing test and run the suite again.',
+    'Do not print [dsh-claude replace-reply] in the reply.',
+    '[dsh-claude replace-reply] is not needed.',
+    '[all tests pass]: two still fail',
+  ])('keeps the reply without the mark: %j', feedback => {
+    expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: false }])
+  })
+})
