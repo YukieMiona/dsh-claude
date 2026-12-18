@@ -3747,8 +3747,6 @@ describe('Claude native renderer mirroring', () => {
     await runtime.dispose()
   })
 
-  // With a /goal set, a refused stop is one more round: the text before it
-  // is progress toward the goal, not a reply to rewrite.
   // Session 7e3af452, 2026-12-18: the hook asked only to add what English
   // notes said; dropping the refused reply lost a 2406-character answer and
   // kept the 224-character supplement. Only a request to rewrite replaces it.
@@ -3773,11 +3771,15 @@ describe('Claude native renderer mirroring', () => {
 
     expect(events.filter(event => event.type === 'live-reset')).toEqual([])
     const settled = JSON.stringify(events.filter(event => event.type !== 'live-text'))
-    expect(settled).toContain('Full answer.')
-    expect(settled).toContain('Supplement.')
+    // Each reply is drawn as often as the other: kept once, not twice.
+    const count = (text: string) => settled.split(text).length - 1
+    expect(count('Full answer.')).toBeGreaterThan(0)
+    expect(count('Full answer.')).toBe(count('Supplement.'))
     await runtime.dispose()
   })
 
+  // With a /goal set, a refused stop is one more round: the text before it
+  // is progress toward the goal, not a reply to rewrite.
   it('keeps the text before a refused stop while a goal runs', async () => {
     const transport = factory()
     const owner = fakeAgent()

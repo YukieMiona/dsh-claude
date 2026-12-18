@@ -251,10 +251,25 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
   return normalized
 }
 
-/** Stop hook feedback that asks for the reply again. Other feedback (add a
+/** Words that ask for the reply again. `revise` is left out: it also asks
+ *  for a change to notes, and a false match loses the reply, while a miss
+ *  only draws it twice. */
+const REWRITE_WORD = /\bre-?writ(?:e|ing)\b|\bregenerat(?:e|ing)\b|重写|改写|重新(?:撰写|写|生成)/gi
+/** A negation earlier in the same clause: "do not rewrite", "不要重写". */
+const NEGATION = /\b(?:not|don't|never|no need to)\b|不要|别|无需|不用|不必|勿/i
+const CLAUSE_END = /[.;:!?,。；：！？，\n]/g
+
+/** Whether Stop hook feedback asks for the reply again. Other feedback (add a
  *  note, run the tests) leaves the reply standing: dropping it lost a whole
  *  answer when the hook asked only for a supplement (2026-12-18, 7e3af452). */
-const REWRITE_REQUEST = /\brewrit(?:e|ing)\b|重写|改写/i
+export function asksForRewrite(feedback: string): boolean {
+  for (const match of feedback.matchAll(REWRITE_WORD)) {
+    const before = feedback.slice(0, match.index)
+    const clauseStart = Math.max(0, ...[...before.matchAll(CLAUSE_END)].map(end => end.index + 1))
+    if (!NEGATION.test(before.slice(clauseStart))) return true
+  }
+  return false
+}
 
 function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[] {
   // CLI ≥ 2.1.238 replays prior user messages (including local-command output
@@ -271,7 +286,7 @@ function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[]
   for (const item of content) {
     const block = record(item)
     if (block?.type === 'text' && parentToolUseId === undefined && typeof block.text === 'string' && block.text.startsWith('Stop hook feedback:')) {
-      normalized.push({ kind: 'stop-refused', rewrite: REWRITE_REQUEST.test(block.text) })
+      normalized.push({ kind: 'stop-refused', rewrite: asksForRewrite(block.text) })
       continue
     }
     if (block?.type !== 'tool_result') continue

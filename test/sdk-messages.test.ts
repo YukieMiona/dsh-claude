@@ -413,3 +413,35 @@ describe('Claude SDK message normalization', () => {
     expect(blocked).toMatchObject([{ kind: 'status', title: 'Claude rate limit is blocking requests' }])
   })
 })
+
+describe('Stop hook feedback', () => {
+  const refusal = (feedback: string) => normalizeSdkMessage({
+    type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Stop hook feedback:\n${feedback}` }] },
+  } as unknown as SDKMessage)
+
+  // A rewrite request replaces the refused reply; anything else adds to it
+  // (session 7e3af452, 2026-12-18: a supplement request lost the answer).
+  it.each([
+    'The final reply uses modal or degree words: should. Rewrite the same reply without them.',
+    'Rewrite the whole final reply: keep all of its content, and add what the notes said.',
+    'Please re-write the reply in Chinese.',
+    'Regenerate the final reply in Chinese.',
+    '最终回复是英文。请用中文重写。',
+    '重新撰写最终回复。',
+    'Do not add notes. Rewrite the reply.',
+  ])('asks for a rewrite: %s', feedback => {
+    expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: true }])
+  })
+
+  it.each([
+    'Progress notes were in English. Write any later notes in Chinese; give in Chinese what the notes said.',
+    'Do not rewrite the reply; add a note.',
+    "Don't rewrite anything, just add the test count.",
+    'No need to rewrite the reply. Add the missing link.',
+    '不要重写，只补充一句。',
+    '无需重写回复，补上链接即可。',
+    '[all tests pass]: two still fail',
+  ])('asks for something else: %s', feedback => {
+    expect(refusal(feedback)).toEqual([{ kind: 'stop-refused', rewrite: false }])
+  })
+})
