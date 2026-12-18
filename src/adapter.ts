@@ -793,6 +793,9 @@ export class ClaudeCodeAdapter extends LlmAdapter {
         }
         if (event.type === 'live-reset') {
           yield* endLive('')
+          // Without tool rows the same prose waits in the text buffer; left
+          // there, a retracted reply came back in the next settled block.
+          text = ''
           continue
         }
         if (event.type === 'live-break') {

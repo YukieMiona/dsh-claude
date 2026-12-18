@@ -3684,6 +3684,35 @@ describe('Claude native renderer mirroring', () => {
     await runtime.dispose()
   })
 
+  // The rewrite can start with a tool call, which closes the transcript
+  // segment: the refused draft must not stay in that segment's text row.
+  it('clears the transcript row of a refused reply when the rewrite starts with a tool call', async () => {
+    const transport = factory()
+    const owner = fakeAgent()
+    const runtime = nativeRows(transport.create)
+    const output = await runtime.runTurn({ agent: owner.agent, prompt: 'answer' })
+    const query = transport.queries[0]!
+    const start = { type: 'stream_event', event: { type: 'message_start', message: {} } } as unknown as SDKMessage
+    query.push(init())
+    query.push(start)
+    query.push(delta('Draft answer.'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Draft answer.' }] } } as SDKMessage)
+    query.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Stop hook feedback:\nRewrite the same reply.' }] } } as SDKMessage)
+    query.push(start)
+    query.push(toolCallMessage)
+    query.push(toolResultMessage)
+    query.push(start)
+    query.push(delta('Final answer.'))
+    query.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Final answer.' }] } } as SDKMessage)
+    query.push(result('Final answer.'))
+    await collect(output)
+
+    const view = JSON.stringify(await projection(runtime))
+    expect(view).not.toContain('Draft')
+    expect(view).toContain('Final answer.')
+    await runtime.dispose()
+  })
+
   // With a /goal set, a refused stop is one more round: the text before it
   // is progress toward the goal, not a reply to rewrite.
   it('keeps the text before a refused stop while a goal runs', async () => {

@@ -3979,7 +3979,9 @@ export class ClaudeSupervisor {
   }
 
   async #upsertTranscriptText(active: ActiveTurn): Promise<void> {
-    if (active.transcriptText.length === 0) return
+    // Empty text still clears a row already written: a retraction can cut
+    // the segment's whole prose.
+    if (active.transcriptText.length === 0 && active.transcriptTextOrdinal === undefined) return
     const ordinal = active.transcriptTextOrdinal ?? active.cursor.nextOrdinal++
     active.transcriptTextOrdinal = ordinal
     try {

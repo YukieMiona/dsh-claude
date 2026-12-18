@@ -936,6 +936,19 @@ describe('DSH stream mapping under the native renderer', () => {
     ])
   })
 
+  it('drops retracted prose from the text buffer when no tool rows draw the turn', async () => {
+    const adapter = nativeAdapter([
+      { type: 'text-delta', text: 'Draft answer.' },
+      { type: 'live-reset' },
+      { type: 'text-delta', text: 'Final answer.' },
+      { type: 'complete', text: 'Final answer.' },
+    ])
+    const chunks = []
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk)
+    const settled = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => (chunk as { block: { text: string } }).block.text)
+    expect(settled).toEqual(['', 'Final answer.'])
+  })
+
   it('puts a paragraph break in the live block after a call that kept its prose', async () => {
     const adapter = nativeAdapter([
       { type: 'live-text', text: 'Done.' },
