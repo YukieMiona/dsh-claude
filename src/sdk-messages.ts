@@ -251,27 +251,26 @@ function normalizeAssistant(message: Record<string, unknown>): NormalizedSdkMess
   return normalized
 }
 
-/** Words that ask for the reply again. `revise` is left out: it also asks
- *  for a change to notes, and a false match loses the reply, while a miss
- *  only draws it twice. */
-const REWRITE_WORD = /\bre-?writ(?:e|es|ing|ten)\b|\bregenerat(?:e|es|ing)\b|重写|改写|重新(?:撰写|写|生成)/gi
-/** A negation that governs the word after it: "do not rewrite", "no rewrite
- *  needed", "不用再重写". At most 2 words (3 characters in Chinese) may stand
- *  between, so "is not in Chinese and needs rewriting" still asks. */
-const NEGATED_TAIL = /(?:\b(?:not|cannot|never|no|without)\b|\b\w+n['’]t\b)(?:\s+\S+){0,2}\s*$|(?:不要|不用|不必|不需要|不能|无需|无须|别|勿)\S{0,3}$/i
-/** Clause borders: punctuation, a dash, a spaced hyphen or a parenthesis. */
-const CLAUSE_END = /[.;:!?,。；：！？，\n—–()（）]|\s-\s/g
+/** An English segment that orders a rewrite: "Rewrite the same reply…",
+ *  "Please regenerate…". A rewrite word anywhere else ("must be rewritten",
+ *  "do not rewrite") does not count. */
+const EN_REWRITE_ORDER = /^(?:(?:please|now|then|so|and|just|instead|kindly)[\s,]+)*(?:re-?write|regenerate)\b/i
+const EN_NEGATION = /\b(?:not|never|no|nothing|none|cannot)\b|n['’]t\b/i
+const ZH_REWRITE = /重写|改写|重新(?:撰写|写|生成)/
+const ZH_NEGATION = /不要|不用|不必|不需|不能|无需|无须|用不着|别|勿/
+const SEGMENT_END = /[.!?;:。！？；：\n]/
 
 /** Whether Stop hook feedback asks for the reply again. Other feedback (add a
  *  note, run the tests) leaves the reply standing: dropping it lost a whole
- *  answer when the hook asked only for a supplement (2026-12-18, 7e3af452). */
+ *  answer when the hook asked only for a supplement (2026-12-18, 7e3af452).
+ *  A segment with any negation never counts. The rule errs one way only: a
+ *  missed request draws the reply twice, a false match would lose it. */
 export function asksForRewrite(feedback: string): boolean {
-  for (const match of feedback.matchAll(REWRITE_WORD)) {
-    const before = feedback.slice(0, match.index)
-    const clauseStart = Math.max(0, ...[...before.matchAll(CLAUSE_END)].map(end => end.index + end[0].length))
-    if (!NEGATED_TAIL.test(before.slice(clauseStart))) return true
-  }
-  return false
+  return feedback.split(SEGMENT_END).some((raw) => {
+    const segment = raw.trim()
+    if (ZH_REWRITE.test(segment)) return !ZH_NEGATION.test(segment)
+    return EN_REWRITE_ORDER.test(segment) && !EN_NEGATION.test(segment)
+  })
 }
 
 function normalizeUser(message: Record<string, unknown>): NormalizedSdkMessage[] {
